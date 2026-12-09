@@ -1,0 +1,169 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`reviews list pages the queue with an opaque cursor and filters by automation and age 1`] = `
+{
+  "items": [
+    {
+      "automation": "payment-review",
+      "decidedAt": null,
+      "fields": {
+        "confirmed": 1,
+        "required": 2,
+      },
+      "id": "hrt_1",
+      "project": "finance-ops",
+      "reviewer": null,
+      "run": "run_1",
+      "runSource": null,
+      "runStartedAt": null,
+      "status": "pending",
+      "subject": null,
+      "url": "http://eigenpal.test/finance-ops/reviews/hrt_1",
+      "version": 3,
+      "waitingSince": "2026-11-20T10:00:00.000Z",
+    },
+  ],
+  "nextCursor": "eyJjIjoic3J2XzIifQ",
+  "warnings": [],
+}
+`;
+
+exports[`reviews get prints the task with its fields and files 1`] = `
+{
+  "automation": "payment-review",
+  "automationId": "wf_1",
+  "completedAt": null,
+  "confirmed": 1,
+  "decidedAt": null,
+  "fields": [
+    {
+      "confirmed": true,
+      "originalValue": "Acme",
+      "path": "/vendor",
+      "reason": "always",
+      "reasonText": "The step always asks a person to confirm this field.",
+      "required": true,
+      "value": "Acme",
+    },
+    {
+      "confirmed": false,
+      "originalValue": 100,
+      "path": "/amount",
+      "reason": "low_confidence",
+      "reasonText": "Its confidence is below the step threshold, so a person must confirm it.",
+      "required": true,
+      "value": 100,
+    },
+  ],
+  "files": [
+    {
+      "bytes": 9,
+      "contentType": "application/pdf",
+      "field": "document",
+      "id": "file_1",
+      "name": "invoice.pdf",
+    },
+  ],
+  "id": "hrt_1",
+  "instructions": "Confirm the vendor and the amount.",
+  "outcomeReason": null,
+  "project": "finance-ops",
+  "required": 2,
+  "reviewer": null,
+  "run": "run_1",
+  "runSource": null,
+  "runStartedAt": null,
+  "status": "pending",
+  "subject": null,
+  "updatedAt": "2026-11-20T10:05:00.000Z",
+  "url": "http://eigenpal.test/finance-ops/reviews/hrt_1",
+  "version": 3,
+  "waitingSince": "2026-11-20T10:00:00.000Z",
+  "warnings": [],
+}
+`;
+
+exports[`reviews set types the value like the field and sends the version it read 1`] = `
+{
+  "changed": true,
+  "field": {
+    "confirmed": true,
+    "path": "/amount",
+    "value": 7200,
+  },
+  "fields": {
+    "confirmed": 2,
+    "required": 2,
+  },
+  "id": "hrt_1",
+  "next": [
+    "eigenpal reviews approve hrt_1",
+  ],
+  "status": "pending",
+  "url": "http://eigenpal.test/finance-ops/reviews/hrt_1",
+  "version": 4,
+  "warnings": [],
+}
+`;
+
+exports[`reviews approve and reject approve without --yes and without a terminal shows the plan and exits 2 1`] = `
+{
+  "error": {
+    "applied": false,
+    "code": "confirmation_required",
+    "docs": null,
+    "exitCode": 2,
+    "hint": "Read the plan, then run the same command with --yes to apply it (or --dry-run to only see it).",
+    "issues": [],
+    "message": "Approve review task hrt_1 of payment-review (run run_1): this needs a yes. Nothing changed.",
+    "next": [
+      "eigenpal reviews approve hrt_1 --yes",
+    ],
+    "plan": {
+      "automation": "payment-review",
+      "confirmed": 1,
+      "required": 2,
+      "run": "run_1",
+      "summary": "Approve review task hrt_1 of payment-review (run run_1)",
+      "task": "hrt_1",
+      "unconfirmed": [
+        "/amount",
+      ],
+    },
+    "requestId": null,
+    "status": null,
+  },
+  "warnings": [],
+}
+`;
+
+exports[`reviews approve and reject approve --yes posts the version and says what follows 1`] = `
+{
+  "automation": "payment-review",
+  "changed": true,
+  "id": "hrt_1",
+  "next": [
+    "eigenpal runs get run_1 --wait",
+  ],
+  "run": "run_1",
+  "status": "approved",
+  "url": "http://eigenpal.test/finance-ops/reviews/hrt_1",
+  "warnings": [],
+}
+`;
+
+exports[`reviews approve and reject reject --yes sends the reason 1`] = `
+{
+  "automation": "payment-review",
+  "changed": true,
+  "id": "hrt_1",
+  "next": [
+    "eigenpal runs get run_1",
+  ],
+  "reason": "Wrong vendor",
+  "run": "run_1",
+  "status": "rejected",
+  "url": "http://eigenpal.test/finance-ops/reviews/hrt_1",
+  "warnings": [],
+}
+`;

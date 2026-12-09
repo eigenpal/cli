@@ -1,154 +1,301 @@
 # eigenpal reviews
 
-Work the live human-review queue for paused runs: list pending tasks, confirm fields, approve, reject, and download attachments.
+Runs that wait for a person: list them, read one, edit a field, approve, reject and download its files.
 
-## Contents
+| Command                                                | What it does                                                                              |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `eigenpal reviews list`                                | Review tasks waiting for a person, oldest first, or decided ones by status, newest first. |
+| `eigenpal reviews get <task>`                          | A review task: what it asks, its fields and its files.                                    |
+| `eigenpal reviews set <task> <path> <value\|@file\|->` | Set one field of a review task. Does not approve it.                                      |
+| `eigenpal reviews approve <task>`                      | Approve a review task so its run continues. A human gate: only when you were asked to.    |
+| `eigenpal reviews reject <task>`                       | Reject a review task; its run ends as failed.                                             |
+| `eigenpal reviews download <task> <file>`              | Download a file of a review task.                                                         |
 
-- [Surface](#surface)
-- [Commands](#commands)
-  - [Core](#core)
-- [Details](#details)
-  - [`eigenpal reviews|rv list|ls [options]`](#eigenpal-reviewsrv-listls-options)
-  - [`eigenpal reviews|rv get [options] <task-id>`](#eigenpal-reviewsrv-get-options-task-id)
-  - [`eigenpal reviews|rv confirm [options] <task-id>`](#eigenpal-reviewsrv-confirm-options-task-id)
-  - [`eigenpal reviews|rv approve [options] <task-id>`](#eigenpal-reviewsrv-approve-options-task-id)
-  - [`eigenpal reviews|rv reject [options] <task-id>`](#eigenpal-reviewsrv-reject-options-task-id)
-  - [`eigenpal reviews|rv download [options] <task-id> <file-id>`](#eigenpal-reviewsrv-download-options-task-id-file-id)
+## eigenpal reviews list
 
-## Surface
+Review tasks waiting for a person, oldest first, or decided ones by status, newest first.
 
-```
-reviews
-├── list|ls
-├── get <task-id>
-├── confirm <task-id>
-├── approve <task-id>
-├── reject <task-id>
-└── download <task-id> <file-id>
+```text
+eigenpal reviews list
 ```
 
-## Commands
+### Examples
 
-### Core
+```bash
+eigenpal reviews list
+eigenpal reviews list --automation payment-review
+eigenpal reviews list --waiting-since 1d
+eigenpal reviews list --status approved
+```
 
-| Command                                                       | Description                                                                                         |
-| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `eigenpal reviews\|rv list\|ls [options]`                     | List pending human-review tasks (oldest first, cursor-paginated).                                   |
-| `eigenpal reviews\|rv get [options] <task-id>`                | Get one human-review task with its field decisions and attached files.                              |
-| `eigenpal reviews\|rv confirm [options] <task-id>`            | Confirm or edit one scalar review field. Use --withdraw to persist a draft edit without confirming. |
-| `eigenpal reviews\|rv approve [options] <task-id>`            | Approve a review task after all required fields are confirmed.                                      |
-| `eigenpal reviews\|rv reject [options] <task-id>`             | Reject a review task and fail the paused run with a reason.                                         |
-| `eigenpal reviews\|rv download [options] <task-id> <file-id>` | Download one file attached to a review task.                                                        |
+### Flags
 
-## Details
+| Flag                                                     | Meaning                                                           |
+| -------------------------------------------------------- | ----------------------------------------------------------------- |
+| `--automation <name>`                                    | Only this automation                                              |
+| `--status <pending\|approved\|rejected\|cancelled\|all>` | Which tasks: waiting (pending, the default), decided ones, or all |
+| `--waiting-since <duration>`                             | Only tasks waiting at least this long                             |
+| `--limit <n>`                                            | How many items (default 30, at most 100)                          |
+| `--cursor <token>`                                       | Continue a list where the last page ended                         |
+| `--all`                                                  | Follow every page (up to 10,000 items)                            |
 
-### `eigenpal reviews|rv list|ls [options]`
+### Output
 
-List pending human-review tasks (oldest first, cursor-paginated).
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### Options
+```text
+{ items[]{id,status,run,automation,subject,runSource,runStartedAt,fields,waitingSince,reviewer,decidedAt,url}, nextCursor }
+```
 
-| Flag                     | Required | Default | Description                                                     |
-| ------------------------ | -------- | ------- | --------------------------------------------------------------- |
-| `--automation-id <id>`   | no       |         | Filter to one automation id                                     |
-| `--waiting-before <iso>` | no       |         | Only tasks created before this ISO timestamp (queue age filter) |
-| `--cursor <token>`       | no       |         | Pagination cursor from a previous list response                 |
-| `--limit <n>`            | no       | `50`    | Page size (1–100)                                               |
-| `--base-url <url>`       | no       |         | Server base URL                                                 |
-| `--json`                 | no       |         | Emit machine-readable JSON on stdout                            |
+### Exit codes
 
-### `eigenpal reviews|rv get [options] <task-id>`
+| Code | Meaning |
+| ---- | ------- |
+| 0    | listed  |
 
-Get one human-review task with its field decisions and attached files.
+Reads only; never asks.
 
-### Arguments
+See also: `eigenpal reviews get <task>`.
 
-| Name      | Required | Variadic | Description |
-| --------- | -------- | -------- | ----------- |
-| `task-id` | yes      | no       |             |
+## eigenpal reviews get
 
-### Options
+A review task: what it asks, its fields and its files.
 
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
+```text
+eigenpal reviews get <task>
+```
 
-### `eigenpal reviews|rv confirm [options] <task-id>`
+### Examples
 
-Confirm or edit one scalar review field. Use --withdraw to persist a draft edit without confirming.
-
-### Arguments
-
-| Name      | Required | Variadic | Description |
-| --------- | -------- | -------- | ----------- |
-| `task-id` | yes      | no       |             |
-
-### Options
-
-| Flag                      | Required | Default | Description                                               |
-| ------------------------- | -------- | ------- | --------------------------------------------------------- |
-| `--path <json-pointer>`   | yes      |         | Field JSON pointer (for example /vendor or /items/0/name) |
-| `--value <scalar>`        | no       |         | Scalar value: string, number, true, false, or null        |
-| `--value-json <json>`     | no       |         | Scalar JSON literal (alternative to --value)              |
-| `--expected-version <n>`  | yes      |         | Optimistic concurrency version from get/list              |
-| `--idempotency-key <key>` | no       |         | Durable idempotency key (auto-generated when omitted)     |
-| `--withdraw`              | no       |         | Persist the edit without confirming (confirmed=false)     |
-| `--base-url <url>`        | no       |         | Server base URL                                           |
-| `--json`                  | no       |         | Emit machine-readable JSON on stdout                      |
-
-### `eigenpal reviews|rv approve [options] <task-id>`
-
-Approve a review task after all required fields are confirmed.
+```bash
+eigenpal reviews get hrt_12
+eigenpal reviews get hrt_12 --json
+eigenpal reviews get hrt_12 --project finance-ops
+```
 
 ### Arguments
 
-| Name      | Required | Variadic | Description |
-| --------- | -------- | -------- | ----------- |
-| `task-id` | yes      | no       |             |
+| Argument | Meaning                              |
+| -------- | ------------------------------------ |
+| `task`   | Review task id (hrt\_...) (required) |
 
-### Options
+### Output
 
-| Flag                     | Required | Default | Description                                  |
-| ------------------------ | -------- | ------- | -------------------------------------------- |
-| `--expected-version <n>` | yes      |         | Optimistic concurrency version from get/list |
-| `--base-url <url>`       | no       |         | Server base URL                              |
-| `--json`                 | no       |         | Emit machine-readable JSON on stdout         |
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### `eigenpal reviews|rv reject [options] <task-id>`
+```text
+{ id, run, automation, subject, runSource, runStartedAt, fields[]{path,value,confirmed,reason,reasonText}, files[], status, reviewer, decidedAt, url }
+```
 
-Reject a review task and fail the paused run with a reason.
+### Exit codes
+
+| Code | Meaning                             |
+| ---- | ----------------------------------- |
+| 0    | shown                               |
+| 5    | no such task: eigenpal reviews list |
+
+Reads only; never asks.
+
+See also: `eigenpal reviews set <task> <path> <value>`, `eigenpal reviews approve <task>`.
+
+## eigenpal reviews set
+
+Set one field of a review task. Does not approve it.
+
+```text
+eigenpal reviews set <task> <path> <value|@file|->
+```
+
+### Examples
+
+```bash
+eigenpal reviews set hrt_12 amount 7200
+eigenpal reviews set hrt_12 po_number '"0042"' --json-value
+eigenpal reviews set hrt_12 currency EUR --draft
+eigenpal reviews set hrt_12 negotiation_email @email.txt
+```
 
 ### Arguments
 
-| Name      | Required | Variadic | Description |
-| --------- | -------- | -------- | ----------- |
-| `task-id` | yes      | no       |             |
+| Argument | Meaning                                                                                                                                                     |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `task`   | Review task id (hrt\_...) (required)                                                                                                                        |
+| `path`   | Field path (required)                                                                                                                                       |
+| `value`  | New value: text, @<path> to read a file (a long email, a JSON object with --json-value), - for stdin, or @@<text> for a value that starts with @ (required) |
 
-### Options
+### Flags
 
-| Flag                      | Required | Default | Description                                           |
-| ------------------------- | -------- | ------- | ----------------------------------------------------- |
-| `--reason <text>`         | yes      |         | Human-readable rejection reason                       |
-| `--expected-version <n>`  | yes      |         | Optimistic concurrency version from get/list          |
-| `--idempotency-key <key>` | no       |         | Durable idempotency key (auto-generated when omitted) |
-| `--base-url <url>`        | no       |         | Server base URL                                       |
-| `--json`                  | no       |         | Emit machine-readable JSON on stdout                  |
+| Flag           | Meaning                                    |
+| -------------- | ------------------------------------------ |
+| `--json-value` | The value (or the file) is a JSON literal  |
+| `--draft`      | Save the edit without confirming the field |
 
-### `eigenpal reviews|rv download [options] <task-id> <file-id>`
+### Output
 
-Download one file attached to a review task.
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ id, field{path,value,confirmed}, changed, url }
+```
+
+### Exit codes
+
+| Code | Meaning                                                       |
+| ---- | ------------------------------------------------------------- |
+| 0    | set                                                           |
+| 2    | not valid JSON with --json-value, or the @file cannot be read |
+| 5    | no such task or field                                         |
+| 6    | changed meanwhile: get it again                               |
+
+Changes nothing that cannot be undone; never asks.
+
+See also: `eigenpal reviews approve <task>`.
+
+## eigenpal reviews approve
+
+Approve a review task so its run continues. A human gate: only when you were asked to.
+
+```text
+eigenpal reviews approve <task>
+```
+
+### Examples
+
+```bash
+eigenpal reviews approve hrt_12 --dry-run
+eigenpal reviews approve hrt_12 --yes
+eigenpal reviews approve hrt_12 --yes --json
+```
 
 ### Arguments
 
-| Name      | Required | Variadic | Description |
-| --------- | -------- | -------- | ----------- |
-| `task-id` | yes      | no       |             |
-| `file-id` | yes      | no       |             |
+| Argument | Meaning                              |
+| -------- | ------------------------------------ |
+| `task`   | Review task id (hrt\_...) (required) |
 
-### Options
+### Flags
 
-| Flag               | Required | Default | Description                   |
-| ------------------ | -------- | ------- | ----------------------------- |
-| `--out <path>`     | yes      |         | Write bytes to this file path |
-| `--base-url <url>` | no       |         | Server base URL               |
+| Flag        | Meaning                               |
+| ----------- | ------------------------------------- |
+| `--dry-run` | Show the plan, change nothing, exit 0 |
+
+### Output
+
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ id, status, run, changed, url }
+```
+
+### Exit codes
+
+| Code | Meaning                        |
+| ---- | ------------------------------ |
+| 0    | approved                       |
+| 2    | needs --yes without a terminal |
+| 5    | no such task                   |
+| 6    | already decided                |
+
+Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
+
+See also: `eigenpal runs get <run>`.
+
+## eigenpal reviews reject
+
+Reject a review task; its run ends as failed.
+
+```text
+eigenpal reviews reject <task>
+```
+
+### Examples
+
+```bash
+eigenpal reviews reject hrt_12 --reason "Wrong vendor" --yes
+eigenpal reviews reject hrt_12 --dry-run
+eigenpal reviews reject hrt_12 --yes
+```
+
+### Arguments
+
+| Argument | Meaning                              |
+| -------- | ------------------------------------ |
+| `task`   | Review task id (hrt\_...) (required) |
+
+### Flags
+
+| Flag                        | Meaning                               |
+| --------------------------- | ------------------------------------- |
+| `--reason <text\|@file\|->` | Why it is rejected                    |
+| `--dry-run`                 | Show the plan, change nothing, exit 0 |
+
+### Output
+
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ id, status, run, reason, changed, url }
+```
+
+### Exit codes
+
+| Code | Meaning                        |
+| ---- | ------------------------------ |
+| 0    | rejected                       |
+| 2    | needs --yes without a terminal |
+| 5    | no such task                   |
+| 6    | already decided                |
+
+Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
+
+See also: `eigenpal reviews list`.
+
+## eigenpal reviews download
+
+Download a file of a review task.
+
+```text
+eigenpal reviews download <task> <file>
+```
+
+### Examples
+
+```bash
+eigenpal reviews download hrt_12 invoice.pdf
+eigenpal reviews download hrt_12 invoice.pdf --out ./review/
+eigenpal reviews download hrt_12 invoice.pdf --out -
+```
+
+### Arguments
+
+| Argument | Meaning                                  |
+| -------- | ---------------------------------------- |
+| `task`   | Review task id (hrt\_...) (required)     |
+| `file`   | File name or path in the task (required) |
+
+### Flags
+
+| Flag           | Meaning                                           |
+| -------------- | ------------------------------------------------- |
+| `--out <path>` | Where to write: a file, a folder, or - for stdout |
+
+### Output
+
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ id, files[]{path,bytes,savedTo (absolute)} }
+```
+
+### Exit codes
+
+| Code | Meaning              |
+| ---- | -------------------- |
+| 0    | downloaded           |
+| 5    | no such task or file |
+
+Reads only; never asks.
+
+See also: `eigenpal reviews get <task>`.
+
+Global flags (`--json`, `--yes`, `--project`, `--env` and others): `eigenpal docs read cli/global-flags`.

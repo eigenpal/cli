@@ -1,0 +1,1 @@
+Follow the repository's AGENTS.md and read node_modules/@eigenpal/automations/AUTHORING.md before editing workflows. Use installed SDK types. Run npm run typecheck and npm test. Use only the development instance for draft runs; never infer authorization to deploy to production.

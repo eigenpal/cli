@@ -7,7 +7,7 @@ import { z } from 'zod';
  *
  * Two kinds:
  * - a **deployment certificate**: named in the deployment configuration
- *   (`clientCertificates.<name>` in eigenpal.config.yaml, mounted from a
+ *   (`clientCertificates.<name>` in eigenpal.installation.yaml, mounted from a
  *   Kubernetes TLS Secret by the Helm chart). Its key never enters the
  *   database; connections refer to it by name.
  * - a **custom certificate**: a PEM certificate and key pasted into a file

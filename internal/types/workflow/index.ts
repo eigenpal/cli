@@ -23,8 +23,8 @@ export {
   ActionEmailOutputSchema,
   ActionHttpConfigSchema,
   ActionHttpOutputSchema,
-  ActionInvokeWorkflowConfigSchema,
-  ActionInvokeWorkflowOutputSchema,
+  ActionInvokeConfigSchema,
+  ActionInvokeOutputSchema,
   AiExtractConfigSchema,
   AiExtractOutputSchema,
   AiFigureCropsConfigSchema,
@@ -55,7 +55,11 @@ export {
   CropRegionSpecListSchema,
   CropRegionSpecSchema,
   CropRegionsProcessorConfigSchema,
+  FILE_TEMPLATE_HOW,
+  FILE_TEMPLATE_SYNTAX,
   HTTP_SECRET_VARIABLE_REFERENCE,
+  MAX_INVOKE_TIMEOUT_MS,
+  SANDBOX_BUNDLE_MAX_BYTES,
   // Registry and utilities
   STEP_RETRY_CAPABILITIES,
   STEP_SCHEMAS,
@@ -70,6 +74,8 @@ export {
   TransformCropRegionsConfigSchema,
   TransformCropRegionsCropSchema,
   TransformCropRegionsOutputSchema,
+  TransformCustomConfigSchema,
+  TransformCustomOutputSchema,
   TransformMergeConfigSchema,
   TransformMergeDocumentsConfigSchema,
   TransformMergeDocumentsOutputSchema,
@@ -98,11 +104,13 @@ export {
   isLocalTemplatePath,
   isOutputSchemaUnknown,
   listStepTypes,
+  parseFileTemplateReference,
   // Types
   type AiSearchFilesCitation,
   type AiSearchFilesOutput,
   type CropRegionSpec,
   type CropRegionsProcessorConfig,
+  type FileTemplateReference,
   type StepCategory,
   type StepSchemaDefinition,
   type TransformArchiveExtractConfig,
@@ -193,6 +201,47 @@ export {
   type WorkflowRetryPolicy,
 } from './retry';
 
+export {
+  SDK_WEBHOOK_VALUES,
+  WEBHOOK_AUTH_MODES,
+  WEBHOOK_CHALLENGE_PRESETS,
+  WEBHOOK_FILTER_ENV_PATTERN,
+  WEBHOOK_PROVIDER_PRESETS,
+  WEBHOOK_VERIFY_PRESETS,
+  WebhookAuthModeSchema,
+  WebhookBodyChallengeRuleSchema,
+  WebhookDedupeSchema,
+  WebhookFilterConditionSchema,
+  WebhookHmacConfigSchema,
+  WebhookInputMappingEntrySchema,
+  WebhookJsonPointerSchema,
+  WebhookQueryChallengeRuleSchema,
+  WebhookTriggerOptionsSchema,
+  engineWebhookOptions,
+  resolveWebhookHmac,
+  resolveWebhookTrigger,
+  webhookFilterEnvName,
+  webhookFilterEnvNames,
+  webhookSigningSecretVariable,
+  webhookTriggerIssues,
+  type ResolvedWebhookHmac,
+  type ResolvedWebhookTrigger,
+  type WebhookAuthMode,
+  type WebhookBodyChallengeRule,
+  type WebhookChallengePreset,
+  type WebhookChallengeRule,
+  type WebhookDedupe,
+  type WebhookFilterCondition,
+  type WebhookHmacConfig,
+  type WebhookInputMappingEntry,
+  type WebhookProviderPreset,
+  type WebhookQueryChallengeRule,
+  type WebhookScalar,
+  type WebhookTriggerMethod,
+  type WebhookTriggerOptions,
+  type WebhookVerifyPreset,
+} from './webhook-trigger';
+
 // Workflow types
 export {
   // Trigger method schemas
@@ -206,6 +255,7 @@ export {
   TriggerTypeSchema,
   TriggerTypeValue,
   WORKFLOW_NAME_PATTERN,
+  WebhookTriggerMethodSchema,
   WorkflowDefinitionSchema,
   WorkflowInputDefSchema,
   WorkflowInputPropertySchema,
@@ -303,6 +353,8 @@ export {
 
 // Invoke-workflow typed contract helpers (shared by app publish + worker runtime)
 export {
+  INVOKE_MAX_TURNS_HEADER,
+  INVOKE_PARENT_HEADER,
   buildWorkflowInputsJsonSchema,
   buildWorkflowOutputContractSchema,
   collectInvokeWorkflowTargetIds,
@@ -310,20 +362,37 @@ export {
   collectInvokeWorkflowTargets,
   definitionContainsHumanReview,
   findInlineSnapshot,
+  getInvokeAgentTarget,
   getInvokeExecutionMode,
   getInvokeWorkflowRef,
   getInvokeWorkflowVersion,
   hasDeclaredOutput,
+  isAgentInvokeConfig,
   isDynamicWorkflowRef,
   isWorkflowIdRef,
+  parseInvokeTarget,
+  upgradeLegacyInvokeStep,
+  upgradeLegacyInvokeSteps,
   workflowInputAcceptsType,
+  workflowInvokeTarget,
   type InvokeExecutionMode,
+  type InvokeTarget,
+  type InvokeTargetKind,
   type InvokeWorkflowTargetRef,
 } from './invoke-workflow-contract';
 
-// action.email server-id collection (publish gate batch lookup)
+export { isDevDraftVersion, releaseNumber, workflowVersionLabel } from './version-label';
+
+export { sdkStepOutput, type SdkStepOutput } from './sdk-step-output';
 export {
-  collectActionEmailServerIds,
-  collectActionEmailServerRefs,
-  type ActionEmailServerRef,
-} from './email-action-refs';
+  SDK_PAGE_REASONS,
+  SDK_REGEX_VALUES,
+  SDK_STEP_VALUES,
+  SDK_STEP_VALUE_SETTINGS,
+  engineSpelling,
+  engineStepSettings,
+  isUnsafePathKey,
+  sdkSpelling,
+  sdkStepSettings,
+  type SdkPageReason,
+} from './sdk-values';

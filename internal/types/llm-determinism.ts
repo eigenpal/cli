@@ -15,6 +15,14 @@
 export const DETERMINISTIC_TEMPERATURE = 0;
 
 /**
+ * Seed sent with every extraction and judge call. Providers that take one (OpenAI chat models) then answer
+ * the same prompt the same way more often. Only OpenAI's own Chat Completions get it: the client leaves it out
+ * for the Responses API models, Anthropic, Google and `openai-compatible` gateways, which give no capability
+ * metadata and may reject a parameter their model lacks.
+ */
+export const DETERMINISTIC_SEED = 0;
+
+/**
  * Reasoning models reject any temperature but 1, and gateways in front of them
  * (LiteLLM, vLLM) reject it on the model's behalf. Since we always send
  * `DETERMINISTIC_TEMPERATURE`, every caller needs the same "was this a

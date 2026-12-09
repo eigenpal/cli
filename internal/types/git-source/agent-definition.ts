@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ExactDiffConfigSchema } from '../eval/evaluator-config';
 import { AgentPackageManifestSchema } from './manifests';
+import { INSTRUCTIONS_MAX_CHARS } from './project-files';
 import { AgentResourcesSchema } from './resources';
 
 // No defaults or transforms: captured evaluator metadata must remain byte-for-byte data.
@@ -12,7 +13,7 @@ const compiledExactOptions = z
         z.strictObject({
           ignore: z.literal(true).optional(),
           order: z.enum(['ordered', 'unordered']).optional(),
-          items: z.enum(['at-least', 'at-most', 'exactly']).optional(),
+          items: z.enum(['at_least', 'at_most', 'exactly']).optional(),
           matchBy: z.union([z.string(), z.array(z.string())]).optional(),
           allowExtraFields: z.boolean().optional(),
           numericTolerance: z.number().finite().nonnegative().optional(),
@@ -35,7 +36,11 @@ const evaluatorName = z
   .string()
   .regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/)
   .refine((name) => !['constructor', 'prototype', '__proto__'].includes(name));
-export const CompiledAgentEvaluationSchema = z
+/**
+ * The compiled evaluator plan of any automation kind (an agent's `evaluation`, a workflow manifest's
+ * `evaluation`): evaluator kinds and declarative options, never a callback.
+ */
+export const CompiledEvaluationSchema = z
   .strictObject({
     evaluators: z
       .record(
@@ -43,16 +48,20 @@ export const CompiledAgentEvaluationSchema = z
         z.discriminatedUnion('kind', [
           z.strictObject({ kind: z.literal('custom') }),
           z.strictObject({
-            kind: z.literal('exact-diff'),
+            kind: z.literal('exact_diff'),
             options: compiledExactOptions.optional(),
           }),
           z.strictObject({
-            kind: z.literal('llm-judge'),
+            kind: z.literal('llm_judge'),
             prompt: z
               .string()
               .min(10)
               .max(128 * 1024),
             model: z.string().min(1).optional(),
+            /** Output fields only this judge grades: expected.json may leave them out. */
+            judgedOnly: z.array(z.string().min(1).max(256)).max(64).optional(),
+            /** `false`: the judge sees only what its `select` returns, not the run's input too. */
+            input: z.literal(false).optional(),
           }),
         ])
       )
@@ -90,7 +99,26 @@ export const CompiledAgentEvaluationSchema = z
         });
     }
   });
-export type CompiledAgentEvaluation = z.infer<typeof CompiledAgentEvaluationSchema>;
+export type CompiledEvaluation = z.infer<typeof CompiledEvaluationSchema>;
+/**
+ * A stored evaluator type (`exact-diff`, `schema-valid`, ...) as the API and exports spell it: snake_case,
+ * the rule for every value a caller reads.
+ */
+export const apiEvaluatorType = (type: string): string => type.replace(/-/g, '_');
+/** An evaluator kind of a compiled plan (`exact_diff`, ...). */
+export type CompiledEvaluatorKind = CompiledEvaluation['evaluators'][string]['kind'];
+/**
+ * The evaluator type the stored evaluation shape and the eval result rows use (`exact-diff`, ...) for a
+ * compiled plan's kind. The plan is the 1.0 spelling; the rows keep theirs, and the API answers in snake_case.
+ */
+export function evaluatorTypeOfKind(
+  kind: CompiledEvaluatorKind
+): 'exact-diff' | 'llm-judge' | 'custom-script' {
+  return kind === 'custom' ? 'custom-script' : kind === 'exact_diff' ? 'exact-diff' : 'llm-judge';
+}
+/** The agent name of {@link CompiledEvaluationSchema}. */
+export const CompiledAgentEvaluationSchema = CompiledEvaluationSchema;
+export type CompiledAgentEvaluation = CompiledEvaluation;
 
 /** Data only. Validation must not insert defaults into a captured definition. */
 export const CompiledAgentDataSchema = z
@@ -106,7 +134,7 @@ export const CompiledAgentDataSchema = z
     instructions: z
       .string()
       .min(1)
-      .max(128 * 1024)
+      .max(INSTRUCTIONS_MAX_CHARS)
       .refine((v) => v.trim().length > 0)
       .optional(),
     resources: AgentResourcesSchema.optional(),
@@ -163,14 +191,34 @@ export const CompiledAgentDataSchema = z
   );
 export type CompiledAgentData = z.infer<typeof CompiledAgentDataSchema>;
 
+/**
+ * A compiled agent: its definition and the hash of the source it came from.
+ * Nothing about the platform that compiled it (its Bun, SDK or Zod versions):
+ * a build's `agent.json` is this snapshot, and the build digest covers it, so
+ * one project folder must compile to the same bytes on every environment
+ * running the same compiler. When the platform changes what an agent compiles
+ * to, the compiled bytes (the definition and its executable code) change, and
+ * with them the digest.
+ */
 export const CompiledAgentSnapshotSchema = z.strictObject({
   definition: CompiledAgentDataSchema,
   sourceSha256: z.string().regex(/^[a-f0-9]{64}$/),
-  bundleSha256: z.string().regex(/^[a-f0-9]{64}$/),
-  toolchain: z.strictObject({
-    sdkVersion: z.string().min(1),
-    zodVersion: z.string().min(1),
-    bunVersion: z.string().min(1),
-  }),
+  /**
+   * Written by compilers before project compiler 1.2.0 and still read from
+   * stored lockfiles and published builds. Never written now: the bundle's
+   * hash and the platform's versions were provenance nothing read, and they
+   * made one project's digest differ between platform releases.
+   */
+  bundleSha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  toolchain: z
+    .strictObject({
+      sdkVersion: z.string().min(1),
+      zodVersion: z.string().min(1),
+      bunVersion: z.string().min(1),
+    })
+    .optional(),
 });
 export type CompiledAgentSnapshot = z.infer<typeof CompiledAgentSnapshotSchema>;

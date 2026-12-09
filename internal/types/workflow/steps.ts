@@ -38,6 +38,7 @@ export const TRANSFORM_STEP_TYPES = [
   'transform.xlsx-to-json',
   'transform.json-to-xlsx',
   'transform.script',
+  'transform.custom',
   'transform.text-chunker',
   'transform.regex-extract',
   'transform.archive-list',
@@ -48,7 +49,7 @@ export const TRANSFORM_STEP_TYPES = [
 // Action step types
 export const ACTION_STEP_TYPES = [
   'action.http',
-  'action.invoke-workflow',
+  'action.invoke',
   'action.website-reader',
   'action.email',
 ] as const;
@@ -102,6 +103,7 @@ export const StepTypeValue = {
   TRANSFORM_XLSX_TO_JSON: 'transform.xlsx-to-json',
   TRANSFORM_JSON_TO_XLSX: 'transform.json-to-xlsx',
   TRANSFORM_SCRIPT: 'transform.script',
+  TRANSFORM_CUSTOM: 'transform.custom',
   TRANSFORM_TEXT_CHUNKER: 'transform.text-chunker',
   TRANSFORM_REGEX_EXTRACT: 'transform.regex-extract',
   TRANSFORM_ARCHIVE_LIST: 'transform.archive-list',
@@ -109,7 +111,7 @@ export const StepTypeValue = {
   TRANSFORM_MERGE_DOCUMENTS: 'transform.merge-documents',
   // Action
   ACTION_HTTP: 'action.http',
-  ACTION_INVOKE_WORKFLOW: 'action.invoke-workflow',
+  ACTION_INVOKE: 'action.invoke',
   ACTION_WEBSITE_READER: 'action.website-reader',
   ACTION_EMAIL: 'action.email',
   // Control

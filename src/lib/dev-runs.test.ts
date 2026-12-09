@@ -1,0 +1,45 @@
+import { describe, expect, test } from 'bun:test';
+import { createDevRunFollower, sessionRunNames } from './dev-runs';
+import type { SessionAutomation } from './dev-session';
+
+const automation = (
+  name: string,
+  target: string | null,
+  kind: SessionAutomation['kind'] = 'workflow'
+): SessionAutomation => ({
+  kind,
+  name,
+  target,
+  error: null,
+  updatedAt: '2026-01-01T00:00:00.000Z',
+});
+
+describe('eigenpal dev run follower', () => {
+  test("asks the server for runs of the session's automations only", async () => {
+    const queries: Array<Record<string, string> | undefined> = [];
+    const client = {
+      get: async (path: string, query?: Record<string, string>) => {
+        if (path === '/v1/runs') queries.push(query);
+        return { data: [] };
+      },
+    };
+    const sessions = [
+      automation('loan-intake', 'workflows.wf_abc@0.0.1794400000000'),
+      automation('triage', 'agents.triage@abc123', 'agent'),
+      automation('broken', null),
+    ];
+    const follower = createDevRunFollower(client as never, () => sessions, '2026-01-01T00:00:00Z');
+    await follower.tick();
+    expect(queries).toEqual([
+      { createdAfter: '2026-01-01T00:00:00Z', automation: 'loan-intake,triage', limit: '50' },
+    ]);
+    expect(sessionRunNames([automation('broken', null)])).toEqual([]);
+  });
+
+  test('lists nothing while no draft exists', async () => {
+    let listed = 0;
+    const client = { get: async () => void listed++ };
+    await createDevRunFollower(client as never, () => [automation('x', null)]).tick();
+    expect(listed).toBe(0);
+  });
+});

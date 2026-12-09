@@ -1,7 +1,7 @@
 {
   "name": "@eigenpal/cli",
-  "version": "0.25.26",
-  "description": "Eigenpal CLI — author and run document workflows from your terminal. Agent-ready.",
+  "version": "1.0.0",
+  "description": "EigenPal CLI: check, run, evaluate and release document workflows and agents from your terminal. Agent-ready.",
   "keywords": [
     "eigenpal",
     "cli",
@@ -32,16 +32,16 @@
     "eigenpal": "dist/cli.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "publishConfig": {
     "access": "public"
   },
   "scripts": {
     "dev": "bun src/cli.ts",
-    "build": "bun build src/cli.ts --outdir dist --target node --format esm && rm -rf dist/templates dist/skill && cp -R src/templates dist/templates && cp -R src/skill dist/skill && cp src/docs-bundle.json dist/docs-bundle.json",
+    "build": "bun scripts/build.ts",
     "test": "bun test src/ scripts/",
-    "typecheck": "bun check"
+    "typecheck": "bun check && bun check -p tsconfig.templates.json"
   },
   "dependencies": {},
   "devDependencies": {
@@ -49,7 +49,6 @@
     "@babel/types": "8.1.0",
     "@clack/prompts": "^1.8.1",
     "@fumari/image-size": "0.1.1",
-    "@hey-api/client-fetch": "^0.13.1",
     "@kant2002/jszip": "2.7.1",
     "@noble/hashes": "^2.0.1",
     "@opentelemetry/api": "^1.10.0",
@@ -63,7 +62,9 @@
     "commander": "^15.1.0",
     "docxtemplater": "^3.71.1",
     "elementtree": "0.1.7",
+    "esbuild": "0.28.2",
     "fflate": "0.8.3",
+    "jsonc-parser": "^3.3.1",
     "lodash": "4.18.1",
     "nanoid": "5.1.16",
     "picocolors": "^1.1.1",
@@ -72,6 +73,8 @@
     "semver": "7.8.5",
     "sucrase": "3.35.1",
     "typescript": "^7.0.2",
+    "typescript-api": "npm:typescript@6.0.3",
+    "vitest": "5.1.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "yaml": "2.9.1",
     "zod": "^4.4.3"
@@ -81,5 +84,23 @@
     "LICENSE",
     "README.md",
     "CHANGELOG.md"
-  ]
+  ],
+  "exports": {
+    "./vitest": {
+      "types": "./dist/vitest.d.ts",
+      "import": "./dist/vitest.js"
+    },
+    "./vitest/config": {
+      "types": "./dist/eval-config.d.ts",
+      "import": "./dist/eval-config.js"
+    }
+  },
+  "peerDependencies": {
+    "vitest": "^5.1.0"
+  },
+  "peerDependenciesMeta": {
+    "vitest": {
+      "optional": true
+    }
+  }
 }

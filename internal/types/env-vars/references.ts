@@ -1,4 +1,5 @@
 import { isRecord } from '../core/is-record';
+import { isSdkWorkflowDefinition } from '../workflow/sdk-definition';
 /**
  * Static detection of `env.NAME` references in a workflow definition.
  *
@@ -38,11 +39,57 @@ const SKIPPED_KEYS = new Set(['description']);
 
 /**
  * Every variable a definition references, sorted by name, with the steps that
- * use it. `transform.script` function bodies are skipped: scripts receive
- * variables through their `inputs`, which are scanned.
+ * use it. `transform.script` function bodies and `transform.custom` bundles
+ * are skipped: scripts receive variables through their `inputs`, code steps
+ * through their declared `env`, and both are scanned.
  */
 export function collectEnvReferences(definition: unknown): EnvReference[] {
   return collect(definition, envNamesIn);
+}
+
+/**
+ * What a workflow needs defined, for the screens that list and flag variables:
+ * {@link collectEnvReferences}, plus, for an SDK 1.0.0 definition
+ * (`engine: 'sdk'`), the names its steps declare in `manifest.env`, which its
+ * runs resolve (`sdkWorkflowEnvNames`) but which hold no `env.NAME` text. They
+ * count at the workflow level, once each. Run-time readers keep using
+ * {@link collectEnvReferences}: SDK runs pass the manifest names themselves.
+ */
+export function collectRequiredEnvReferences(definition: unknown): EnvReference[] {
+  const references = collectEnvReferences(definition);
+  const declared = sdkManifestEnv(definition);
+  if (!declared.length) return references;
+  const byName = new Map(references.map((reference) => [reference.name, reference]));
+  for (const name of declared) {
+    const existing = byName.get(name);
+    if (!existing) byName.set(name, { name, steps: [WORKFLOW_LEVEL] });
+    else if (!existing.steps.includes(WORKFLOW_LEVEL)) existing.steps.push(WORKFLOW_LEVEL);
+  }
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * An SDK manifest without its display copies: `outline`, `outputFields` and `evaluationCode` preview the selectors for Studio
+ * (`{{ env.X }}` where a selector reads a variable), and a variable a step uses is already in `manifest.env`.
+ * Scanning them would make that preview a requirement.
+ */
+function sdkManifestScanned(manifest: unknown): unknown {
+  if (!isRecord(manifest)) return manifest;
+  const {
+    outline: _outline,
+    outputFields: _outputFields,
+    evaluationCode: _evaluationCode,
+    ...rest
+  } = manifest;
+  return rest;
+}
+
+/** Names an SDK definition's manifest declares, as its runs read them (no name filter). */
+function sdkManifestEnv(definition: unknown): string[] {
+  if (!isSdkWorkflowDefinition(definition)) return [];
+  const manifest: unknown = definition.manifest;
+  if (!isRecord(manifest) || !Array.isArray(manifest.env)) return [];
+  return [...new Set(manifest.env.filter((name): name is string => typeof name === 'string'))];
 }
 
 const LOWERCASE_REFERENCE = /(?<![\w.\]$])env\s*\.\s*([a-z_][A-Za-z0-9_]*)\b/g;
@@ -99,6 +146,11 @@ function collect(definition: unknown, namesIn: (text: string) => string[]): EnvR
         // Scripts get variables through their inputs; the function body is code.
         const { function: _code, ...config } = value;
         visit(config, name);
+      } else if (key === 'with' && record.type === 'transform.custom' && isRecord(value)) {
+        // Code steps declare their variables in `env`; the bundle is code,
+        // including npm packages that read their own process.env defaults.
+        const { bundle: _code, ...config } = value;
+        visit(config, name);
       } else {
         visit(value, name);
       }
@@ -116,8 +168,11 @@ function collect(definition: unknown, namesIn: (text: string) => string[]): EnvR
 
   if (isRecord(definition)) {
     for (const [key, value] of Object.entries(definition)) {
-      if (key === 'name' || SKIPPED_KEYS.has(key)) continue;
+      // `bundles` is compiled code, like a code step's `bundle`.
+      if (key === 'name' || key === 'bundles' || SKIPPED_KEYS.has(key)) continue;
       if (key === 'steps' && Array.isArray(value)) value.forEach(visitStep);
+      else if (key === 'manifest' && isSdkWorkflowDefinition(definition))
+        visit(sdkManifestScanned(value), WORKFLOW_LEVEL);
       else visit(value, WORKFLOW_LEVEL);
     }
   }

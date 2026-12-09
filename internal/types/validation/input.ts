@@ -43,6 +43,7 @@ export interface WorkflowInputPropertyLike {
   type: string;
   description?: string;
   required?: boolean;
+  nullable?: boolean;
   values?: string[];
   items?: { type: string; values?: string[]; properties?: WorkflowInputPropertyLike[] };
   properties?: WorkflowInputPropertyLike[];
@@ -53,6 +54,7 @@ export interface WorkflowInputDefLike {
   type: string;
   description?: string;
   required?: boolean;
+  nullable?: boolean;
   default?: unknown;
   values?: string[];
   items?: { type: string; values?: string[]; properties?: WorkflowInputPropertyLike[] };
@@ -207,7 +209,19 @@ export function inputPropertyToJsonSchema(
     }
   })();
   if (prop.description) base.description = prop.description;
-  return base;
+  return prop.nullable ? withNull(base) : base;
+}
+
+/**
+ * Let a declared schema also accept `null`. `type` becomes `[type, 'null']`
+ * (properties, items and required only constrain values of their own type);
+ * an enum lists `null` too. The permissive `{}` already accepts it.
+ */
+function withNull(schema: Record<string, unknown>): Record<string, unknown> {
+  if (typeof schema.type !== 'string') return schema;
+  const out: Record<string, unknown> = { ...schema, type: [schema.type, 'null'] };
+  if (Array.isArray(schema.enum)) out.enum = [...schema.enum, null];
+  return out;
 }
 
 /**

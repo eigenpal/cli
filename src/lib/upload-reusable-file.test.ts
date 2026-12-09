@@ -98,7 +98,7 @@ describe('uploadReusableFile presigned-multipart', () => {
             if (path.endsWith('/files/uploads')) {
               expect((body as { size: number }).size).toBe(12);
               return {
-                transport: 'presigned-multipart',
+                transport: 'presigned_multipart',
                 uploadId: 'upl_path',
                 fileId: 'file_path',
                 partSizeBytes: 5,
@@ -152,7 +152,7 @@ describe('uploadReusableFile presigned-multipart', () => {
         post: async (path) => {
           if (path.endsWith('/files/uploads')) {
             return {
-              transport: 'presigned-put',
+              transport: 'presigned_put',
               uploadId: 'upl_put',
               fileId: 'file_put',
               url: 'https://storage.test/pending',
@@ -206,7 +206,7 @@ describe('uploadReusableFile presigned-multipart', () => {
           post: async (path) => {
             if (path.endsWith('/files/uploads')) {
               return {
-                transport: 'presigned-put',
+                transport: 'presigned_put',
                 uploadId: 'upl_early_fetch',
                 fileId: 'file_early_fetch',
                 url: 'https://storage.test/pending',
@@ -243,7 +243,7 @@ describe('uploadReusableFile presigned-multipart', () => {
           post: async (path) => {
             if (path.endsWith('/files/uploads')) {
               return {
-                transport: 'presigned-put',
+                transport: 'presigned_put',
                 uploadId: 'upl_put_fail',
                 fileId: 'file_put_fail',
                 url: 'https://storage.test/pending',
@@ -271,7 +271,7 @@ describe('uploadReusableFile presigned-multipart', () => {
           post: async (path) => {
             if (path.endsWith('/files/uploads')) {
               return {
-                transport: 'presigned-put',
+                transport: 'presigned_put',
                 uploadId: 'upl_put_complete_fail',
                 fileId: 'file_put_complete_fail',
                 url: 'https://storage.test/pending',
@@ -308,7 +308,7 @@ describe('uploadReusableFile presigned-multipart', () => {
           post: async (path) => {
             if (path.endsWith('/files/uploads')) {
               return {
-                transport: 'presigned-multipart',
+                transport: 'presigned_multipart',
                 uploadId: 'upl_complete_fail',
                 fileId: 'file_complete_fail',
                 partSizeBytes: 4,
@@ -357,7 +357,7 @@ describe('uploadReusableFile presigned-multipart', () => {
           post: async (path) => {
             if (path.endsWith('/files/uploads')) {
               return {
-                transport: 'presigned-multipart',
+                transport: 'presigned_multipart',
                 uploadId: 'upl_abort',
                 fileId: 'file_abort',
                 partSizeBytes: 4,
@@ -399,7 +399,7 @@ describe('uploadReusableFile presigned-multipart', () => {
         post: async (path) => {
           if (path.endsWith('/files/uploads')) {
             return {
-              transport: 'presigned-multipart',
+              transport: 'presigned_multipart',
               uploadId: 'upl_nosize',
               fileId: 'file_nosize',
               partSizeBytes: 4,
@@ -442,7 +442,7 @@ describe('uploadReusableFile http-chunked', () => {
       post: async (path) => {
         if (path === '/v1/files/uploads') {
           return {
-            transport: 'http-chunked',
+            transport: 'http_chunked',
             uploadId: 'upl_chunk',
             fileId: 'file_chunk',
             chunkSizeBytes: 5,

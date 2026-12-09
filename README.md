@@ -1,6 +1,6 @@
 # @eigenpal/cli
 
-Create, evaluate, and deploy workflows from your terminal. Agent-ready.
+Check, run, evaluate and release EigenPal workflows and agents from your terminal. Agent-ready.
 
 [![npm](https://img.shields.io/npm/v/@eigenpal/cli?color=3B5BDB&labelColor=555&label=npm)](https://www.npmjs.com/package/@eigenpal/cli)
 [![downloads](https://img.shields.io/npm/dm/@eigenpal/cli?color=3B5BDB&labelColor=555&label=downloads)](https://www.npmjs.com/package/@eigenpal/cli)
@@ -12,63 +12,89 @@ Create, evaluate, and deploy workflows from your terminal. Agent-ready.
 ```bash
 npm i -g @eigenpal/cli
 eigenpal auth login            # or set EIGENPAL_API_KEY in CI
-eigenpal skill install         # install skill for your agent
+eigenpal skill install         # install the skill for your coding agent
 eigenpal docs search evaluator # search release-matched docs offline
 ```
 
-## Commands
+Needs Node.js 22 or newer, and [Git LFS](https://git-lfs.com) for dataset
+files. The CLI bundles workflow code with [esbuild](https://esbuild.github.io),
+which installs a native binary for your platform (an `@esbuild/<platform>`
+optional package of about 10 MB). Behind a registry mirror or offline, mirror
+those `@esbuild/*` packages too, and prefer a global or project install to
+`npx`, which downloads the binary on every cold run.
 
-| Command                                                             | Purpose                                                |
-| ------------------------------------------------------------------- | ------------------------------------------------------ |
-| [`eigenpal status`](./docs/status.md)                               | Server, tenant, user, key id, workflow count.          |
-| [`eigenpal init`](./docs/init.md)                                   | Scaffold a workflow project.                           |
-| [`eigenpal auth`](./docs/auth.md)                                   | Profile management.                                    |
-| [`eigenpal workflow`](./docs/workflow.md)                           | Workflow, evaluators, dataset, experiment.             |
-| [`eigenpal run`](./docs/run.md) / [`eigenpal runs`](./docs/runs.md) | Start runs and inspect artifacts, traces, reviews.     |
-| [`eigenpal agents`](./docs/agents.md)                               | Agent source, runs, datasets, triggers, and sessions.  |
-| [`eigenpal skill`](./docs/skill.md)                                 | Install the agent skill across AI tools.               |
-| [`eigenpal docs`](./docs/docs.md)                                   | List, search, and read bundled platform documentation. |
+## How it works
 
-## Use it
-
-`cd` into a folder with your data, then ask your agent:
-
-> Build a workflow that extracts line items from these PDFs, judge with an
-> LLM, seed five dataset examples, and run an experiment.
-
-The skill teaches your agent the schemas. The platform handles versioning,
-evals, traces, and governance.
+An EigenPal project is a Git repository: workflows, agents, datasets and evals
+are files you edit, commit and push. The CLI does what Git cannot: it runs
+automations on the server, checks the project, shows runs and other records,
+and makes releases.
 
 ```bash
-eigenpal init workflow extract --template pdf-extraction
-eigenpal workflow validate                              # local validation
-eigenpal run workflows.<id> --example <example> --wait  # one-shot run
-eigenpal workflow dataset push <id> --file ./dataset    # upload dataset
-eigenpal workflow experiment run <id>                   # batch eval
-eigenpal runs list <id> --type workflow --json | jq     # query as JSON
+eigenpal init payments && cd payments && npm install
+git switch -c raise-limit                        # a branch: release merges it
+eigenpal check                                   # typecheck, lint, workflow graph, dataset folders
+eigenpal run payment-review --input amount=1250  # the local source as a draft; nothing live changes
+eigenpal eval payment-review                     # every dataset example
+git commit -am "Raise the limit" && git push -u origin raise-limit
+eigenpal release patch --yes                     # merge, wait until live, tag the next version
 ```
 
-## Primitives
+- **JSON when piped.** Output is one JSON document whenever stdout is not a
+  terminal; results carry `url` and `next` (the commands that usually follow).
+- **Safe by default.** `release`, `promote`, `rollback`, every `delete` and
+  `cancel` show a plan and ask; without a terminal they need `--yes`.
+  `--dry-run` shows the plan and changes nothing.
+- **Exit codes** 0 good, 1 failed, 2 wrong command line, 3 still running, 4 not
+  signed in or not allowed, 5 not found, 6 not possible yet (for example
+  unpushed commits). Every error has a stable `code` and a `hint`.
 
-| Primitive      | Purpose                                                 |
-| -------------- | ------------------------------------------------------- |
-| **Workflow**   | Versioned DAG of steps. The thing that runs in prod.    |
-| **Dataset**    | `(input, expected_output)` examples. Your ground truth. |
-| **Evaluator**  | Scorers: LLM judge, exact match, custom.                |
-| **Experiment** | Batch run of a workflow over a dataset, scored.         |
+## Commands
+
+| Command                                                                                                                                                                                            | Purpose                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| [`init`](https://docs.eigenpal.com/cli/init), [`clone`](https://docs.eigenpal.com/cli/clone), [`link`](https://docs.eigenpal.com/cli/link)                                                         | Create, clone or link a project.                                        |
+| [`status`](https://docs.eigenpal.com/cli/status)                                                                                                                                                   | Who and where you are, what differs from live, each environment.        |
+| [`check`](https://docs.eigenpal.com/cli/check), [`dev`](https://docs.eigenpal.com/cli/dev)                                                                                                         | Validate the project (`--fix` writes its types), sync drafts to Studio. |
+| [`run`](https://docs.eigenpal.com/cli/run), [`eval`](https://docs.eigenpal.com/cli/eval)                                                                                                           | Run an automation, or evaluate it over its dataset.                     |
+| [`release`](https://docs.eigenpal.com/cli/release), [`promote`](https://docs.eigenpal.com/cli/promote), [`rollback`](https://docs.eigenpal.com/cli/rollback)                                       | Release, promote to the next environment, roll back.                    |
+| [`automations`](https://docs.eigenpal.com/cli/automations), [`runs`](https://docs.eigenpal.com/cli/runs), [`experiments`](https://docs.eigenpal.com/cli/experiments)                               | The automations of a project, their runs and experiments.               |
+| [`datasets`](https://docs.eigenpal.com/cli/datasets), [`releases`](https://docs.eigenpal.com/cli/releases), [`reviews`](https://docs.eigenpal.com/cli/reviews)                                     | Examples from runs, releases, runs waiting for a person.                |
+| [`variables`](https://docs.eigenpal.com/cli/variables), [`email-servers`](https://docs.eigenpal.com/cli/email-servers)                                                                             | Variables and secrets, email servers.                                   |
+| [`projects`](https://docs.eigenpal.com/cli/projects), [`models`](https://docs.eigenpal.com/cli/models), [`auth`](https://docs.eigenpal.com/cli/auth)                                               | Projects, models, sign-in.                                              |
+| [`docs`](https://docs.eigenpal.com/cli/docs), [`skill`](https://docs.eigenpal.com/cli/skill), [`api`](https://docs.eigenpal.com/cli/api), [`completion`](https://docs.eigenpal.com/cli/completion) | Offline docs, the agent skill, any API call, shell completion.          |
+
+Every command: [CLI overview](https://docs.eigenpal.com/cli/overview). Flags on every command:
+[global flags](https://docs.eigenpal.com/cli/global-flags). Errors:
+[errors](https://docs.eigenpal.com/cli/errors). `eigenpal --help --json` prints the whole
+tree as one document.
+
+## Use it with an agent
+
+`cd` into a project, then ask your agent:
+
+> Add a workflow that extracts line items from these PDFs, add five dataset
+> examples, and run the evals.
+
+The skill teaches your agent the commands and the schemas. The platform
+handles versions, evals, traces and governance.
 
 ## Environment variables
 
-Most users never need to set these — `eigenpal auth login` writes a profile to `~/.config/eigenpal/credentials.json` and every command derives its config from there. Reach for env vars when you cannot run an interactive login (CI), need to switch context for one shell, or want to override a single field without editing the credentials file.
+Most users never need these: `eigenpal auth login` saves a sign-in to
+`~/.config/eigenpal/credentials.json`, and a linked project picks the sign-in
+for its server. Use them in CI or to switch context for one shell.
 
-| Variable            | Purpose                                                                                                                                                                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `EIGENPAL_API_KEY`  | Bypass the profile entirely. Set in CI to skip `auth login`. When set, `EIGENPAL_BASE_URL` (or the cloud default) is used — the active profile is **not** consulted, so a stale profile cannot redirect a CI run to the wrong server. |
-| `EIGENPAL_BASE_URL` | Override the server URL for one command or shell. Pairs with `EIGENPAL_API_KEY` to point CI at an on-prem deployment. Without `EIGENPAL_API_KEY`, this overrides whatever the active profile would have used.                         |
-| `EIGENPAL_PROFILE`  | Switch the active profile for one shell without touching `~/.config/eigenpal/credentials.json`. Useful for ad-hoc context switches: `EIGENPAL_PROFILE=staging eigenpal status`. Persistent equivalent: `eigenpal auth use <name>`.    |
-| `EIGENPAL_DIR`      | Override the workflow project directory used by `init` / `validate`. Defaults to `./eigenpal`.                                                                                                                                        |
+| Variable            | Purpose                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------ |
+| `EIGENPAL_API_KEY`  | Sign in with this key; no saved sign-in is read. Use a service account key in CI.          |
+| `EIGENPAL_BASE_URL` | The server for `EIGENPAL_API_KEY` (default: the EigenPal cloud).                           |
+| `EIGENPAL_PROFILE`  | The saved sign-in to use for one shell. Persistent equivalent: `eigenpal auth use <name>`. |
+| `EIGENPAL_PROJECT`  | The project to act on, like `--project`.                                                   |
+| `EIGENPAL_OUTPUT`   | `human` prints for a person even when stdout is not a terminal, like `--no-json`.          |
 
-Resolution precedence: command-line flags > env vars > active profile > defaults.
+Resolution order: flags, then environment variables, then the linked folder,
+then the active sign-in.
 
 ## Support
 

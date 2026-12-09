@@ -212,36 +212,3 @@ export function setAgentSourceExpression(source: string, name: string, expressio
     source.slice(object.start! + 1)
   );
 }
-
-/** Preserve literal filesystem options while adding migrated skill imports before evaluations. */
-export function addAgentSourceSkills(source: string, expression: string): string {
-  parse(`const value=(${expression});`, { sourceType: 'module', plugins: ['typescript'] });
-  const { call, filesystemCalls } = agentCall(source);
-  const modifier = filesystemCalls[0];
-  if (!modifier)
-    return (
-      source.slice(0, call.end!) +
-      `.withFilesystem({skills:${expression}})` +
-      source.slice(call.end!)
-    );
-  const options = modifier.arguments[0];
-  if (options && options.type !== 'ObjectExpression')
-    throw new Error('Review nonliteral filesystem options before migrating skills');
-  const existing = options
-    ? properties(options).find((property) => propertyName(property) === 'skills')
-    : undefined;
-  const skills = existing
-    ? `{...(${source.slice(existing.value.start!, existing.value.end!)}),...(${expression})}`
-    : expression;
-  if (!options)
-    return (
-      source.slice(0, modifier.end! - 1) + `{skills:${skills}}` + source.slice(modifier.end! - 1)
-    );
-  const text = source.slice(options.start!, options.end!);
-  const updated = existing
-    ? text.slice(0, existing.value.start! - options.start!) +
-      skills +
-      text.slice(existing.value.end! - options.start!)
-    : `{skills:${skills},${text.slice(1)}`;
-  return source.slice(0, options.start!) + updated + source.slice(options.end!);
-}

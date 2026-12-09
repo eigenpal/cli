@@ -1,0 +1,70 @@
+api <METHOD> <path>  --data --paginate --query...
+auth git-credential [operation]
+auth list  --all --cursor --limit
+auth login  --with-token
+auth logout [profile]
+auth use <profile>
+automations get <automation>[@live]
+automations list  --all --cursor --limit --live
+check [automation...]  --connected --fix --tests
+clone <project>
+completion <shell>
+datasets add  --from-run --name
+datasets reviews close <review>  --dry-run
+datasets reviews comment <review> <example>  --field --text
+datasets reviews create <automation>  --example... --focus-reason --focus... --ignore... --instructions --note... --title
+datasets reviews get <review>  --timeout --wait
+datasets reviews list  --all --automation --cursor --limit --status
+dev  --name --open
+docs list [prefix]  --all --cursor --limit
+docs read <topic>
+docs search <query...>  --limit
+email-servers delete <server>  --dry-run
+email-servers get <server>
+email-servers list  --all --cursor --limit
+email-servers set <name>  --config
+email-servers test <server>  --to
+eval <automation>[@<version|range|live|branch|commit>]  --baseline --concurrency --example... --progress --timeout --wait(on)
+experiments cancel <experiment>  --dry-run
+experiments compare <experiment> <other-experiment>  --exit-code --outputs --threshold
+experiments get <experiment>  --failed --format --out --timeout --wait
+experiments list  --all --automation --cursor --limit
+init [name]  --dir --remote(on) --starter
+link [project]  --force
+models list  --all --capability --cursor --limit
+projects create [name]  --branch --dir --dry-run --push(on) --repo
+projects list  --all --cursor --limit
+promote [version]  --create-branch --dry-run --timeout --to --wait
+release <patch|minor|major|X.Y.Z>  --dry-run --notes --ref --timeout --wait(on)
+releases get <version>
+releases list  --all --cursor --limit
+releases restore <version>  --dry-run
+releases withdraw <version>  --dry-run --reason
+reviews approve <task>  --dry-run
+reviews download <task> <file>  --out
+reviews get <task>
+reviews list  --all --automation --cursor --limit --status --waiting-since
+reviews reject <task>  --dry-run --reason
+reviews set <task> <path> <value|@file|->  --draft --json-value
+rollback [version]  --dry-run --keep-release --timeout --wait(on)
+routes delete <route>  --dry-run
+routes get <route>
+routes list  --all --cursor --limit
+routes set <name>  --config --dry-run
+run [<project>/]<automation>[@<version|range|live|branch|commit>] [file]  --example --input... --jsonl --tag... --timeout --wait(on)
+runs cancel <run>  --dry-run
+runs compare <run> <other-run>  --exit-code --ignore-dates --step
+runs download <run> [path...]  --out
+runs get <run>  --full --step... --timeout --wait
+runs list  --all --automation --cursor --example --experiment --limit --since --status --tag... --until
+runs logs <run>  --follow --out
+runs rerun <run>[@<version|range|live|original>]  --timeout --wait(on)
+setup  --ci --dry-run --hooks(on) --lint(on) --registry
+skill install [tool...]  --force
+skill list  --all --cursor --limit
+skill uninstall [tool...]  --all
+starters list  --all --cursor --limit
+status
+variables delete <NAME>  --dry-run --scope
+variables list  --all --cursor --limit
+variables set <NAME> [value|@file|-]  --description --drafts --scope --secret --type

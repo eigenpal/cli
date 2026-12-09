@@ -53,7 +53,6 @@ export {
   StepExecutionStatusSchema,
   StepExecutionStatusValue,
   // Trigger types (how workflow is invoked)
-  TRIGGER_TYPES,
   TriggerTypeSchema,
   TriggerTypeValue,
   // Workflow execution statuses

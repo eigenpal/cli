@@ -250,6 +250,9 @@ export const XlsxToJsonOutputSchema = z.object({
     .array(z.record(z.string(), z.unknown()))
     .describe('Array of row objects (first row = headers as keys unless headerRow is false)'),
   fileId: z.string().optional().describe('File ID of stored CSV when outputCsv is true'),
+  filename: z.string().optional().describe('Filename of the stored CSV when outputCsv is true'),
+  mimeType: z.string().optional().describe('MIME type of the stored CSV when outputCsv is true'),
+  size: z.number().int().min(0).optional().describe('Size of the stored CSV in bytes'),
   sheet: XlsxToJsonSheetMetaSchema.optional().describe(
     'Selected sheet metadata after projection. Present when includeMetadata or includeCellMetadata is true.'
   ),

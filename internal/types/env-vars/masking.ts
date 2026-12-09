@@ -2,7 +2,8 @@ import { ENV_VAR_MASK_MIN_LENGTH } from './schema';
 
 /**
  * Masks secret values in run data before it is stored: the database holds
- * `[secret:NAME]`, never the value.
+ * `[secret:NAME]` (or `[secret:NAME:json]` for the JSON-escaped form), never
+ * the value.
  *
  * Unmasking is deliberately narrow. Stored data can hold text from documents
  * and other runs, so a placeholder in it is not proof that the secret belongs
@@ -15,6 +16,8 @@ import { ENV_VAR_MASK_MIN_LENGTH } from './schema';
  */
 export interface SecretMasker {
   readonly names: readonly string[];
+  /** Length of the longest secret value, so streamed text can hold back that much. */
+  readonly longest?: number;
   mask<T>(value: T): T;
   unmask<T>(value: T, names: readonly string[]): T;
 }
@@ -26,23 +29,39 @@ export function createSecretMasker(secrets: Record<string, string>): SecretMaske
     .sort(([, a], [, b]) => b.length - a.length)
     .map(([name, value]) => ({ name, value, placeholder: `[secret:${name}]` }));
   if (entries.length === 0) return null;
+  // A secret with a quote, a backslash or a line break (a PEM key, a JSON
+  // credential) is escaped wherever it was printed as JSON (a stringified step
+  // output, a span attribute), so the escaped form is masked too, under its own
+  // placeholder (`[secret:NAME:json]`) that unmasks back to the escaped form:
+  // a JSON body that embedded the secret stays valid JSON after a round trip.
+  // One level of escaping is covered; a value escaped twice is not recognised.
+  const forms = entries
+    .flatMap((entry) => {
+      const escaped = JSON.stringify(entry.value).slice(1, -1);
+      return escaped === entry.value
+        ? [entry]
+        : [entry, { ...entry, value: escaped, placeholder: `[secret:${entry.name}:json]` }];
+    })
+    .sort((a, b) => b.value.length - a.value.length);
 
   return {
     names: entries.map((e) => e.name),
+    longest: forms[0]?.value.length ?? 0,
     mask: (value) =>
       walk(value, (text) =>
-        entries.reduce(
+        forms.reduce(
           (out, { value: secret, placeholder }) =>
             out.includes(secret) ? out.replaceAll(secret, placeholder) : out,
           text
         )
       ),
     unmask: (value, names) => {
-      const restore = entries.filter((e) => names.includes(e.name));
+      const restore = forms.filter((f) => names.includes(f.name));
       if (restore.length === 0) return value;
       return walk(value, (text) =>
         text.includes('[secret:')
-          ? restore.reduce((out, e) => out.replaceAll(e.placeholder, e.value), text)
+          ? // A function replacement: `$&`, `$$` and friends in a secret are literal text.
+            restore.reduce((out, f) => out.replaceAll(f.placeholder, () => f.value), text)
           : text
       );
     },

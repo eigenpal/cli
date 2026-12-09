@@ -1,0 +1,122 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`variables list lists this project's and the organization's variables, never a secret value 1`] = `
+{
+  "items": [
+    {
+      "availableToDrafts": false,
+      "description": "Approval limit",
+      "id": "env_3",
+      "inEffect": true,
+      "name": "LIMIT_EUR",
+      "overriddenIn": [],
+      "project": null,
+      "scope": "organization",
+      "secret": false,
+      "type": "string",
+      "updatedAt": "2026-11-28T10:00:00.000Z",
+      "url": "http://eigenpal.test/variables",
+      "value": "7500",
+    },
+    {
+      "availableToDrafts": false,
+      "description": null,
+      "id": "env_2",
+      "inEffect": true,
+      "name": "SANCTIONS_API_KEY",
+      "overriddenIn": [],
+      "project": "finance-ops",
+      "scope": "project",
+      "secret": true,
+      "type": "string",
+      "updatedAt": "2026-11-28T10:00:00.000Z",
+      "url": "http://eigenpal.test/finance-ops/variables",
+      "value": null,
+    },
+    {
+      "availableToDrafts": false,
+      "description": null,
+      "id": "env_1",
+      "inEffect": true,
+      "name": "SANCTIONS_API_URL",
+      "overriddenIn": [],
+      "project": "finance-ops",
+      "scope": "project",
+      "secret": false,
+      "type": "string",
+      "updatedAt": "2026-11-28T10:00:00.000Z",
+      "url": "http://eigenpal.test/finance-ops/variables",
+      "value": "https://api.example.test",
+    },
+  ],
+  "nextCursor": null,
+  "warnings": [],
+}
+`;
+
+exports[`variables set a plain value as an argument, for this project 1`] = `
+{
+  "availableToDrafts": false,
+  "changed": true,
+  "created": true,
+  "description": null,
+  "id": "env_1",
+  "name": "SANCTIONS_API_URL",
+  "next": [
+    "eigenpal variables list",
+  ],
+  "overriddenBy": null,
+  "overrides": null,
+  "project": "finance-ops",
+  "scope": "project",
+  "secret": false,
+  "type": "string",
+  "updatedAt": "2026-11-28T10:00:00.000Z",
+  "url": "http://eigenpal.test/finance-ops/variables",
+  "value": "https://api.example.test",
+  "warnings": [],
+}
+`;
+
+exports[`variables set a secret from @file is sent but never printed 1`] = `
+{
+  "availableToDrafts": false,
+  "changed": true,
+  "created": false,
+  "description": null,
+  "id": "env_2",
+  "name": "SANCTIONS_API_KEY",
+  "next": [
+    "eigenpal variables list",
+  ],
+  "overriddenBy": null,
+  "overrides": null,
+  "project": "finance-ops",
+  "scope": "project",
+  "secret": true,
+  "type": "string",
+  "updatedAt": "2026-11-28T10:00:00.000Z",
+  "url": "http://eigenpal.test/finance-ops/variables",
+  "value": null,
+  "warnings": [],
+}
+`;
+
+exports[`variables delete --yes deletes it in the project 1`] = `
+{
+  "availableToDrafts": false,
+  "changed": true,
+  "deleted": true,
+  "description": null,
+  "id": "env_1",
+  "name": "SANCTIONS_API_URL",
+  "project": "finance-ops",
+  "scope": "project",
+  "secret": false,
+  "type": "string",
+  "updatedAt": "2026-11-28T10:00:00.000Z",
+  "url": "http://eigenpal.test/finance-ops/variables",
+  "value": "https://api.example.test",
+  "warnings": [],
+}
+`;

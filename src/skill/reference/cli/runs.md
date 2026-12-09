@@ -1,511 +1,371 @@
 # eigenpal runs
 
-Inspect, watch, and manage workflow, agent, and eval runs.
+Runs of automations: list them, read one, follow its log, download its files, cancel, rerun and compare.
 
-## Contents
+| Command                                                        | What it does                                                                                         |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `eigenpal runs list`                                           | List runs, newest first by when each was created.                                                    |
+| `eigenpal runs get <run>`                                      | A run: its status, output, error and a step summary.                                                 |
+| `eigenpal runs logs <run>`                                     | Print the log of a run, as text (or JSON lines with --out).                                          |
+| `eigenpal runs download <run> [path...]`                       | Download the output files of a run (all of them without paths), or an input file by its input/ path. |
+| `eigenpal runs cancel <run>`                                   | Cancel a queued, running or waiting run.                                                             |
+| `eigenpal runs rerun <run>[@<version\|range\|live\|original>]` | Run the same input again, on what is live or another version.                                        |
+| `eigenpal runs compare <run> <other-run>`                      | Compare the outputs and steps of two runs.                                                           |
 
-- [Surface](#surface)
-- [Commands](#commands)
-  - [Core](#core)
-  - [Artifacts](#artifacts)
-  - [Reviews](#reviews)
-  - [Expected](#expected)
-- [Details](#details)
-  - [`eigenpal runs list|ls [options] [source]`](#eigenpal-runs-listls-options-source)
-  - [`eigenpal runs get [options] <run-id>`](#eigenpal-runs-get-options-run-id)
-  - [`eigenpal runs compare|diff [options] <reference-run-id> <run-id>`](#eigenpal-runs-comparediff-options-reference-run-id-run-id)
-  - [`eigenpal runs rerun [options] <run-id>`](#eigenpal-runs-rerun-options-run-id)
-  - [`eigenpal runs promote [options] <run-id>`](#eigenpal-runs-promote-options-run-id)
-  - [`eigenpal runs trace [options] <run-id>`](#eigenpal-runs-trace-options-run-id)
-  - [`eigenpal runs watch [options] <run-id>`](#eigenpal-runs-watch-options-run-id)
-  - [`eigenpal runs cancel [options] <run-id>`](#eigenpal-runs-cancel-options-run-id)
-  - [`eigenpal runs artifacts|artifact list|ls [options] <run-id>`](#eigenpal-runs-artifactsartifact-listls-options-run-id)
-  - [`eigenpal runs artifacts|artifact fetch [options] <run-id>`](#eigenpal-runs-artifactsartifact-fetch-options-run-id)
-  - [`eigenpal runs artifacts|artifact inspect [options] [run-id] [artifact-path]`](#eigenpal-runs-artifactsartifact-inspect-options-run-id-artifact-path)
-  - [`eigenpal runs reviews|rv update [options] <run-id>`](#eigenpal-runs-reviewsrv-update-options-run-id)
-  - [`eigenpal runs reviews|rv close [options] <run-id>`](#eigenpal-runs-reviewsrv-close-options-run-id)
-  - [`eigenpal runs reviews|rv clear [options] <run-id>`](#eigenpal-runs-reviewsrv-clear-options-run-id)
-  - [`eigenpal runs expected list|ls [options] <run-id>`](#eigenpal-runs-expected-listls-options-run-id)
-  - [`eigenpal runs expected pull [options] <run-id>`](#eigenpal-runs-expected-pull-options-run-id)
-  - [`eigenpal runs expected upload [options] <run-id> <file>`](#eigenpal-runs-expected-upload-options-run-id-file)
-  - [`eigenpal runs expected copy-output [options] <run-id> <output-file>`](#eigenpal-runs-expected-copy-output-options-run-id-output-file)
-  - [`eigenpal runs expected rename [options] <run-id> <old-name> <new-name>`](#eigenpal-runs-expected-rename-options-run-id-old-name-new-name)
-  - [`eigenpal runs expected delete [options] <run-id> <name>`](#eigenpal-runs-expected-delete-options-run-id-name)
+## eigenpal runs list
 
-## Surface
+List runs, newest first by when each was created.
 
-```
-runs
-├── list|ls [source]
-├── get <run-id>
-├── compare|diff <reference-run-id> <run-id>
-├── rerun <run-id>
-├── promote <run-id>
-├── artifacts|artifact
-│   ├── list|ls <run-id>
-│   ├── fetch <run-id>
-│   └── inspect [run-id] [artifact-path]
-├── trace <run-id>
-├── reviews|rv
-│   ├── update <run-id>
-│   ├── close <run-id>
-│   └── clear <run-id>
-├── expected
-│   ├── list|ls <run-id>
-│   ├── pull <run-id>
-│   ├── upload <run-id> <file>
-│   ├── copy-output <run-id> <output-file>
-│   ├── rename <run-id> <old-name> <new-name>
-│   └── delete <run-id> <name>
-├── watch <run-id>
-└── cancel <run-id>
+Every run you can see in the project (in a clone, or with --project; else in every project you can open), newest first by when each run was created (CREATED; a run that waited for a build or a worker starts later), over all of its history (--since and --until narrow it): live runs and your own draft runs (`eigenpal run` in a clone; other people's drafts are private to them). Runs another run started (an agent or sub-workflow a step invoked) are left out: `eigenpal runs get <run>` lists them, and --automation <name> keeps one automation's runs, those included (for a workflow other workflows run as a step, also the runs that ran it inside their own); in a clone that also finds an automation that was never released, by its draft runs.
+
+```text
+eigenpal runs list
 ```
 
-## Commands
+### Examples
 
-### Core
+```bash
+eigenpal runs list
+eigenpal runs list --automation invoice-extraction --status failed
+eigenpal runs list --since 2h --limit 10
+eigenpal runs list --experiment evb_41 --all
+```
 
-| Command                                                             | Description                                                                                           |
-| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `eigenpal runs list\|ls [options] [source]`                         | List runs across workflows and agents, optionally scoped to one source.                               |
-| `eigenpal runs get [options] <run-id>`                              | Get one run.                                                                                          |
-| `eigenpal runs compare\|diff [options] <reference-run-id> <run-id>` | Compare one run against another. Repeated workflow steps are matched by stable branch/iteration path. |
-| `eigenpal runs rerun [options] <run-id>`                            | Create a new run from a previous run's stored input snapshot.                                         |
-| `eigenpal runs promote [options] <run-id>`                          | Promote a run into a dataset example on the run's automation.                                         |
-| `eigenpal runs trace [options] <run-id>`                            | Print raw trace.jsonl for a run, or write it with --out.                                              |
-| `eigenpal runs watch [options] <run-id>`                            | Watch a run until it reaches a terminal status.                                                       |
-| `eigenpal runs cancel [options] <run-id>`                           | Cancel a run.                                                                                         |
+### Flags
 
-### Artifacts
+| Flag                       | Meaning                                               |
+| -------------------------- | ----------------------------------------------------- |
+| `--automation <name>`      | Only this automation                                  |
+| `--status <status>`        | Only runs in this status                              |
+| `--since <duration\|date>` | Started after: 2h, 7d or an ISO date                  |
+| `--until <date>`           | Started before this ISO date                          |
+| `--tag <tag>`              | Only runs with this tag (repeatable: any of the tags) |
+| `--experiment <id>`        | Only runs of this experiment                          |
+| `--example <name>`         | Only runs of this dataset example                     |
+| `--limit <n>`              | How many items (default 30, at most 100)              |
+| `--cursor <token>`         | Continue a list where the last page ended             |
+| `--all`                    | Follow every page (up to 10,000 items)                |
 
-| Command                                                                        | Description                                                                                                         |
-| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `eigenpal runs artifacts\|artifact list\|ls [options] <run-id>`                | List available run artifacts without downloading them.                                                              |
-| `eigenpal runs artifacts\|artifact fetch [options] <run-id>`                   | Download run artifacts by canonical artifact path.                                                                  |
-| `eigenpal runs artifacts\|artifact inspect [options] [run-id] [artifact-path]` | Inspect a run XLSX artifact as structured JSON (sheet names, headers, typed rows). Use --file for a local workbook. |
+### Output
 
-### Reviews
+JSON with `--json`, automatic when stdout is not a terminal:
 
-| Command                                               | Description                                                            |
-| ----------------------------------------------------- | ---------------------------------------------------------------------- |
-| `eigenpal runs reviews\|rv update [options] <run-id>` | Edit review verdict, status, note, or corrected JSON for a run.        |
-| `eigenpal runs reviews\|rv close [options] <run-id>`  | Mark a run review as closed.                                           |
-| `eigenpal runs reviews\|rv clear [options] <run-id>`  | Delete review metadata, corrected JSON, and corrected files for a run. |
+```text
+{ items[]{id,automation,project,source (live, draft or preview),trigger (what started it: api, cli, eval, ...),parentRunId,status,createdAt (the order of the list),startedAt,durationMs (worked time, without queue and review waits),error{code,step,message},url}, nextCursor }
+```
 
-### Expected
+### Exit codes
 
-| Command                                                                  | Description                                           |
-| ------------------------------------------------------------------------ | ----------------------------------------------------- |
-| `eigenpal runs expected list\|ls [options] <run-id>`                     | List expected JSON and files attached to a run.       |
-| `eigenpal runs expected pull [options] <run-id>`                         | Download expected JSON and files attached to a run.   |
-| `eigenpal runs expected upload [options] <run-id> <file>`                | Upload a local file as an expected artifact.          |
-| `eigenpal runs expected copy-output [options] <run-id> <output-file>`    | Copy a generated output file into expected artifacts. |
-| `eigenpal runs expected rename [options] <run-id> <old-name> <new-name>` | Rename an expected artifact.                          |
-| `eigenpal runs expected delete [options] <run-id> <name>`                | Delete an expected artifact.                          |
+| Code | Meaning                            |
+| ---- | ---------------------------------- |
+| 0    | listed                             |
+| 2    | bad filter value                   |
+| 4    | not signed in: eigenpal auth login |
 
-## Details
+Reads only; never asks.
 
-### `eigenpal runs list|ls [options] [source]`
+See also: `eigenpal runs get <run>`.
 
-List runs across workflows and agents, optionally scoped to one source.
+## eigenpal runs get
 
-### Arguments
+A run: its status, output, error and a step summary.
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `source` | no       | no       |             |
+```text
+eigenpal runs get <run>
+```
 
-### Options
+### Examples
 
-| Flag                           | Required | Default | Description                                               |
-| ------------------------------ | -------- | ------- | --------------------------------------------------------- |
-| `--base-url <url>`             | no       |         | Server base URL                                           |
-| `--limit <n>`                  | no       | `50`    | Page size                                                 |
-| `--offset <n>`                 | no       | `0`     | Page offset                                               |
-| `--json`                       | no       |         | Emit machine-readable JSON on stdout                      |
-| `--tag <tag>`                  | no       |         | Filter by an exact, case-sensitive execution tag          |
-| `--type <type>`                | no       |         | Filter by run type: workflow\|agent                       |
-| `--status <status>`            | no       |         | Filter by run status                                      |
-| `--source-ref <ref>`           | no       |         | Filter agent runs by source ref                           |
-| `--batch-id <id>`              | no       |         | Filter eval/experiment runs by batch id                   |
-| `--example-id <id>`            | no       |         | Filter eval runs by example id                            |
-| `--example-id-contains <text>` | no       |         | Filter eval runs by example id substring                  |
-| `--from <date>`                | no       |         | Created at or after this ISO timestamp or relative date   |
-| `--to <date>`                  | no       |         | Created before this ISO timestamp or relative date        |
-| `--created-after <date>`       | no       |         | Alias for --from                                          |
-| `--created-before <date>`      | no       |         | Alias for --to                                            |
-| `--completed-after <date>`     | no       |         | Completed at or after this ISO timestamp or relative date |
-| `--completed-before <date>`    | no       |         | Completed before this ISO timestamp or relative date      |
-| `--compact`                    | no       |         | Render compact run rows                                   |
-| `--sort <field>`               | no       |         | Sort field; only createdAt is supported                   |
-| `--order <asc\|desc>`          | no       |         | Sort order; only desc is supported                        |
-
-### `eigenpal runs get [options] <run-id>`
-
-Get one run.
+```bash
+eigenpal runs get exec_8f2a
+eigenpal runs get exec_8f2a --wait
+eigenpal runs get exec_8f2a --step parse --step classify
+eigenpal runs get exec_8f2a --full
+```
 
 ### Arguments
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+| Argument | Meaning                      |
+| -------- | ---------------------------- |
+| `run`    | Run id (run\_...) (required) |
 
-### Options
+### Flags
 
-| Flag                  | Required | Default    | Description                                                                                                                                                                                 |
-| --------------------- | -------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--base-url <url>`    | no       |            | Server base URL                                                                                                                                                                             |
-| `--json`              | no       |            | Emit machine-readable JSON on stdout                                                                                                                                                        |
-| `--step <name>`       | no       |            | For workflow runs, show only this step (or comma-separated list)                                                                                                                            |
-| `--select <path>`     | no       |            | Print only a nested JSON value; implies JSON output (for example output.subjects or output.subjects[].name)                                                                                 |
-| `--expand <sections>` | no       |            | Comma-separated server expand sections for GET /api/v1/runs/:id: input, usage, execution, debug. Use execution for status/schemaValid; completed runs include top-level output/files/error. |
-| `--include <parts>`   | no       | `"review"` | Comma-separated local workflow step projection fields (error, duration, inputRef, …). Legacy expand names are mapped when possible; use --expand for server sections.                       |
+| Flag                   | Meaning                                                                            |
+| ---------------------- | ---------------------------------------------------------------------------------- |
+| `--wait`               | Follow it to its end                                                               |
+| `--timeout <duration>` | How long to wait, with its unit: 90s, 10m, 2h (default 30m), then exit 3           |
+| `--step <name>`        | Only this step: its input, output, error and timings (repeat it for several steps) |
+| `--full`               | Include step outputs                                                               |
 
-### `eigenpal runs compare|diff [options] <reference-run-id> <run-id>`
+### Output
 
-Compare one run against another. Repeated workflow steps are matched by stable branch/iteration path.
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### Arguments
+```text
+{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
+```
 
-| Name               | Required | Variadic | Description |
-| ------------------ | -------- | -------- | ----------- |
-| `reference-run-id` | yes      | no       |             |
-| `run-id`           | yes      | no       |             |
+### Exit codes
 
-### Options
+| Code | Meaning                                                  |
+| ---- | -------------------------------------------------------- |
+| 0    | shown (with --wait: it succeeded, or waits for a person) |
+| 1    | with --wait: the run failed                              |
+| 3    | with --wait: still running when the timeout ran out      |
+| 5    | no such run: eigenpal runs list                          |
 
-| Flag                    | Required | Default | Description                                                         |
-| ----------------------- | -------- | ------- | ------------------------------------------------------------------- |
-| `--base-url <url>`      | no       |         | Server base URL                                                     |
-| `--json`                | no       |         | Emit machine-readable JSON on stdout                                |
-| `--baseline`            | no       |         | Compare actual outputs from both runs instead of expected artifacts |
-| `--step <name-or-path>` | no       |         | For workflow runs, restrict by step name or stable path             |
-| `--out <dir>`           | no       |         | Write comparison artifacts to this directory                        |
-| `--normalize-dates`     | no       |         | Normalize YYYYMMDD and YYYY-MM-DD tokens in filenames/text          |
-| `--fail-on-diff`        | no       |         | Exit 1 when comparison status is fail                               |
+Reads only; never asks.
 
-### `eigenpal runs rerun [options] <run-id>`
+See also: `eigenpal runs logs <run>`, `eigenpal runs download <run>`.
 
-Create a new run from a previous run's stored input snapshot.
+## eigenpal runs logs
 
-### Arguments
+Print the log of a run, as text (or JSON lines with --out).
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+```text
+eigenpal runs logs <run>
+```
 
-### Options
+### Examples
 
-| Flag                   | Required | Default | Description                                                                                                       |
-| ---------------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
-| `--base-url <url>`     | no       |         | Server base URL                                                                                                   |
-| `--json`               | no       |         | Emit machine-readable JSON on stdout                                                                              |
-| `--version <version>`  | no       |         | Version/source ref for the new run: latest (default), original, or an explicit ref (same grammar as eigenpal run) |
-| `--source-ref <ref>`   | no       |         | Alias for --version                                                                                               |
-| `--wait`               | no       |         | Poll until the rerun reaches a terminal status                                                                    |
-| `--interval <seconds>` | no       | `2`     | Polling interval in seconds                                                                                       |
-| `--max-wait <seconds>` | no       | `1800`  | Maximum wait before exit code 2                                                                                   |
-
-### `eigenpal runs promote [options] <run-id>`
-
-Promote a run into a dataset example on the run's automation.
+```bash
+eigenpal runs logs exec_8f2a
+eigenpal runs logs exec_8f2a --follow
+eigenpal runs logs exec_8f2a --out trace.jsonl
+```
 
 ### Arguments
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+| Argument | Meaning                      |
+| -------- | ---------------------------- |
+| `run`    | Run id (run\_...) (required) |
 
-### Options
+### Flags
 
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
-| `--name <name>`    | no       |         | Name for the created example         |
+| Flag           | Meaning                                       |
+| -------------- | --------------------------------------------- |
+| `--follow`     | Keep printing while it runs                   |
+| `--out <path>` | Write the raw trace (JSON lines) to this file |
 
-### `eigenpal runs trace [options] <run-id>`
+### Output
 
-Print raw trace.jsonl for a run, or write it with --out.
+Printed as it is; `--json` wraps it.
 
-### Arguments
+```text
+{ lines[] }
+```
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+### Exit codes
 
-### Options
+| Code | Meaning                         |
+| ---- | ------------------------------- |
+| 0    | printed                         |
+| 5    | no such run: eigenpal runs list |
 
-| Flag               | Required | Default | Description      |
-| ------------------ | -------- | ------- | ---------------- |
-| `--base-url <url>` | no       |         | Server base URL  |
-| `--out <file>`     | no       |         | Output file path |
+Reads only; never asks.
 
-### `eigenpal runs watch [options] <run-id>`
+See also: `eigenpal runs get <run>`.
 
-Watch a run until it reaches a terminal status.
+## eigenpal runs download
 
-### Arguments
+Download the output files of a run (all of them without paths), or an input file by its input/ path.
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+Without paths it saves every output file. A file the run was started with shows in its input as {"$file": "input/<path>"}: a file stored with the run, not on your disk. Name that path to download it; it is saved under the same input/ path in the folder, so the reference names the saved file.
 
-### Options
+```text
+eigenpal runs download <run> [path...]
+```
 
-| Flag                   | Required | Default | Description                          |
-| ---------------------- | -------- | ------- | ------------------------------------ |
-| `--base-url <url>`     | no       |         | Server base URL                      |
-| `--json`               | no       |         | Emit machine-readable JSON on stdout |
-| `--interval <seconds>` | no       | `2`     | Polling interval in seconds          |
-| `--max-wait <seconds>` | no       | `1800`  | Maximum wait before exit code 2      |
+### Examples
 
-### `eigenpal runs cancel [options] <run-id>`
-
-Cancel a run.
+```bash
+eigenpal runs download exec_8f2a
+eigenpal runs download exec_8f2a offer/offer.docx --out ./out
+eigenpal runs download exec_8f2a offer/offer.docx --out -
+eigenpal runs download exec_8f2a input/contract/file_9c1d-contract.pdf
+```
 
 ### Arguments
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+| Argument | Meaning                      |
+| -------- | ---------------------------- |
+| `run`    | Run id (run\_...) (required) |
+| `path`   | Only these files             |
 
-### Options
+### Flags
 
-| Flag               | Required | Default | Description                                                        |
-| ------------------ | -------- | ------- | ------------------------------------------------------------------ |
-| `--base-url <url>` | no       |         | Server base URL                                                    |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout                               |
-| `--yes`            | no       |         | Skip confirmation (required in CI / agent terminals without a TTY) |
+| Flag           | Meaning                                                       |
+| -------------- | ------------------------------------------------------------- |
+| `--out <path>` | Folder to write into (default ./runs/<run>/), or - for stdout |
 
-### `eigenpal runs artifacts|artifact list|ls [options] <run-id>`
+### Output
 
-List available run artifacts without downloading them.
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### Arguments
+```text
+{ id, files[]{path,bytes,savedTo (absolute)} }
+```
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+### Exit codes
 
-### Options
+| Code | Meaning                                      |
+| ---- | -------------------------------------------- |
+| 0    | downloaded                                   |
+| 5    | no such run or file: eigenpal runs get <run> |
 
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
+Reads only; never asks.
 
-### `eigenpal runs artifacts|artifact fetch [options] <run-id>`
+See also: `eigenpal runs get <run>`.
 
-Download run artifacts by canonical artifact path.
+## eigenpal runs cancel
 
-### Arguments
+Cancel a queued, running or waiting run.
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+```text
+eigenpal runs cancel <run>
+```
 
-### Options
+### Examples
 
-| Flag                | Required | Default | Description                                                                     |
-| ------------------- | -------- | ------- | ------------------------------------------------------------------------------- |
-| `--base-url <url>`  | no       |         | Server base URL                                                                 |
-| `--out <dir>`       | no       |         | Output directory                                                                |
-| `--include <parts>` | no       | `"all"` | Comma-separated parts: output,input,metadata,issues,trace,lockfile,expected,all |
-| `--path <path>`     | no       | `[]`    | Fetch one exact artifact path from `artifacts list`; repeatable                 |
-| `--json`            | no       |         | Output a JSON summary of written artifacts                                      |
-
-### `eigenpal runs artifacts|artifact inspect [options] [run-id] [artifact-path]`
-
-Inspect a run XLSX artifact as structured JSON (sheet names, headers, typed rows). Use --file for a local workbook.
+```bash
+eigenpal runs cancel exec_8f2a --yes
+eigenpal runs cancel exec_8f2a --dry-run
+eigenpal runs cancel exec_8f2a --yes --json
+```
 
 ### Arguments
 
-| Name            | Required | Variadic | Description |
-| --------------- | -------- | -------- | ----------- |
-| `run-id`        | no       | no       |             |
-| `artifact-path` | no       | no       |             |
+| Argument | Meaning                      |
+| -------- | ---------------------------- |
+| `run`    | Run id (run\_...) (required) |
 
-### Options
+### Flags
 
-| Flag               | Required | Default | Description                                                                        |
-| ------------------ | -------- | ------- | ---------------------------------------------------------------------------------- |
-| `--base-url <url>` | no       |         | Server base URL                                                                    |
-| `--file <path>`    | no       |         | Inspect a local .xlsx/.xls file instead of downloading a run artifact              |
-| `--path <path>`    | no       |         | Canonical artifact path from `artifacts list` (alias for positional artifact-path) |
-| `--sheet <names>`  | no       |         | Comma-separated sheet names or zero-based indices to include                       |
-| `--max-sheets <n>` | no       |         | Maximum sheets to include (default 20)                                             |
-| `--max-rows <n>`   | no       |         | Maximum data rows per sheet (default 500)                                          |
-| `--max-cols <n>`   | no       |         | Maximum columns per sheet (default 50)                                             |
+| Flag        | Meaning                               |
+| ----------- | ------------------------------------- |
+| `--dry-run` | Show the plan, change nothing, exit 0 |
 
-### `eigenpal runs reviews|rv update [options] <run-id>`
+### Output
 
-Edit review verdict, status, note, or corrected JSON for a run.
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### Arguments
+```text
+{ id, status, changed, url }
+```
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+### Exit codes
 
-### Options
+| Code | Meaning                                     |
+| ---- | ------------------------------------------- |
+| 0    | cancelled (changed false when it had ended) |
+| 2    | needs --yes without a terminal              |
+| 5    | no such run: eigenpal runs list             |
 
-| Flag                                | Required | Default | Description                            |
-| ----------------------------------- | -------- | ------- | -------------------------------------- |
-| `--base-url <url>`                  | no       |         | Server base URL                        |
-| `--json`                            | no       |         | Emit machine-readable JSON on stdout   |
-| `--status <open\|closed\|wont_fix>` | no       |         | Set review lifecycle status            |
-| `--verdict <correct\|incorrect>`    | no       |         | Set reviewer verdict                   |
-| `--note <text>`                     | no       |         | Set review note                        |
-| `--note-file <path>`                | no       |         | Read review note from a file           |
-| `--corrected-json <json>`           | no       |         | Set corrected JSON output              |
-| `--corrected-json-file <path>`      | no       |         | Read corrected JSON output from a file |
-| `--clear-note`                      | no       |         | Clear the review note                  |
-| `--clear-corrected-json`            | no       |         | Delete corrected JSON output           |
+Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
 
-### `eigenpal runs reviews|rv close [options] <run-id>`
+See also: `eigenpal runs get <run>`.
 
-Mark a run review as closed.
+## eigenpal runs rerun
 
-### Arguments
+Run the same input again, on what is live or another version.
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+```text
+eigenpal runs rerun <run>[@<version|range|live|original>]
+```
 
-### Options
+### Examples
 
-| Flag                 | Required | Default | Description                           |
-| -------------------- | -------- | ------- | ------------------------------------- |
-| `--base-url <url>`   | no       |         | Server base URL                       |
-| `--json`             | no       |         | Emit machine-readable JSON on stdout  |
-| `--note <text>`      | no       |         | Set developer close note              |
-| `--note-file <path>` | no       |         | Read developer close note from a file |
-
-### `eigenpal runs reviews|rv clear [options] <run-id>`
-
-Delete review metadata, corrected JSON, and corrected files for a run.
+```bash
+eigenpal runs rerun exec_8f2a
+eigenpal runs rerun exec_8f2a@1.8.0
+eigenpal runs rerun exec_8f2a@original
+eigenpal runs rerun exec_8f2a --no-wait
+```
 
 ### Arguments
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+| Argument | Meaning                                                                                                                    |
+| -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `run`    | The run id. Optionally @<version>: @live (default), @original (the version it ran on), @1.8.0, @^1 or @<commit> (required) |
 
-### Options
+### Flags
 
-| Flag               | Required | Default | Description                                                                   |
-| ------------------ | -------- | ------- | ----------------------------------------------------------------------------- |
-| `--base-url <url>` | no       |         | Server base URL                                                               |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout                                          |
-| `--yes`            | no       |         | Skip typed-slug confirmation (required in CI / agent terminals without a TTY) |
+| Flag                   | Meaning                                                                  |
+| ---------------------- | ------------------------------------------------------------------------ |
+| `--no-wait`            | Return as soon as it is started (--no-wait)                              |
+| `--timeout <duration>` | How long to wait, with its unit: 90s, 10m, 2h (default 30m), then exit 3 |
 
-### `eigenpal runs expected list|ls [options] <run-id>`
+### Output
 
-List expected JSON and files attached to a run.
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### Arguments
+```text
+{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
+```
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+### Exit codes
 
-### Options
+| Code | Meaning                                       |
+| ---- | --------------------------------------------- |
+| 0    | succeeded                                     |
+| 1    | the new run failed                            |
+| 3    | still running: eigenpal runs get <run> --wait |
+| 5    | no such run: eigenpal runs list               |
 
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
+Changes nothing that cannot be undone; never asks.
 
-### `eigenpal runs expected pull [options] <run-id>`
+See also: `eigenpal runs compare <run> <other-run>`.
 
-Download expected JSON and files attached to a run.
+## eigenpal runs compare
 
-### Arguments
+Compare the outputs and steps of two runs.
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
+```text
+eigenpal runs compare <run> <other-run>
+```
 
-### Options
+### Examples
 
-| Flag               | Required | Default | Description      |
-| ------------------ | -------- | ------- | ---------------- |
-| `--base-url <url>` | no       |         | Server base URL  |
-| `--out <dir>`      | no       |         | Output directory |
-
-### `eigenpal runs expected upload [options] <run-id> <file>`
-
-Upload a local file as an expected artifact.
+```bash
+eigenpal runs compare exec_8f2a exec_7c1d
+eigenpal runs compare exec_8f2a exec_7c1d --step parse
+eigenpal runs compare exec_8f2a exec_7c1d --ignore-dates --exit-code
+```
 
 ### Arguments
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
-| `file`   | yes      | no       |             |
+| Argument    | Meaning                            |
+| ----------- | ---------------------------------- |
+| `run`       | Run id (run\_...) (required)       |
+| `other-run` | The run to compare with (required) |
 
-### Options
+### Flags
 
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
-| `--name <name>`    | no       |         | Expected artifact name               |
+| Flag             | Meaning                      |
+| ---------------- | ---------------------------- |
+| `--step <name>`  | Compare only this step       |
+| `--ignore-dates` | Ignore values that are dates |
+| `--exit-code`    | Exit 1 when they differ      |
 
-### `eigenpal runs expected copy-output [options] <run-id> <output-file>`
+### Output
 
-Copy a generated output file into expected artifacts.
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### Arguments
+```text
+{ run, otherRun, step, same, differences[]{path,before (other run),after (this run)} }
+```
 
-| Name          | Required | Variadic | Description |
-| ------------- | -------- | -------- | ----------- |
-| `run-id`      | yes      | no       |             |
-| `output-file` | yes      | no       |             |
+### Exit codes
 
-### Options
+| Code | Meaning                       |
+| ---- | ----------------------------- |
+| 0    | compared                      |
+| 1    | with --exit-code: they differ |
+| 5    | no such run                   |
 
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
-| `--name <name>`    | no       |         | Expected artifact name               |
+Reads only; never asks.
 
-### `eigenpal runs expected rename [options] <run-id> <old-name> <new-name>`
+See also: `eigenpal runs get <run>`.
 
-Rename an expected artifact.
-
-### Arguments
-
-| Name       | Required | Variadic | Description |
-| ---------- | -------- | -------- | ----------- |
-| `run-id`   | yes      | no       |             |
-| `old-name` | yes      | no       |             |
-| `new-name` | yes      | no       |             |
-
-### Options
-
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
-
-### `eigenpal runs expected delete [options] <run-id> <name>`
-
-Delete an expected artifact.
-
-### Arguments
-
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `run-id` | yes      | no       |             |
-| `name`   | yes      | no       |             |
-
-### Options
-
-| Flag               | Required | Default | Description                                                                   |
-| ------------------ | -------- | ------- | ----------------------------------------------------------------------------- |
-| `--base-url <url>` | no       |         | Server base URL                                                               |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout                                          |
-| `--yes`            | no       |         | Skip typed-slug confirmation (required in CI / agent terminals without a TTY) |
+Global flags (`--json`, `--yes`, `--project`, `--env` and others): `eigenpal docs read cli/global-flags`.

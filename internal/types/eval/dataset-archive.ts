@@ -4,7 +4,7 @@ import { HumanReviewEvaluationFixtureSchema } from '../human-review-evaluation';
 /**
  * Wire shapes for dataset/evaluator/results export-import.
  *
- * HTTP route handlers (`/api/v1/workflows/:id/{evaluators,dataset,eval-results}/...`)
+ * HTTP route handlers (`/api/v1/automations/:id/{evaluators,dataset,experiments}/...`)
  * parse the schemas defined here.
  *
  * `formatZodError` converts a `ZodError`/issue array into the shared
@@ -126,13 +126,6 @@ const ExperimentExportBaseQuerySchema = z.object({
 });
 
 /**
- * Query string for all-experiment result exports:
- * `GET /api/v1/automations/:id/experiments/export`.
- */
-export const ExperimentExportAllQuerySchema = ExperimentExportBaseQuerySchema;
-export type ExperimentExportAllQuery = z.infer<typeof ExperimentExportAllQuerySchema>;
-
-/**
  * Query string for single-experiment result exports:
  * `GET /api/v1/automations/:id/experiments/:experimentId/export`.
  */
@@ -157,13 +150,18 @@ export const EvalResultExportRowSchema = z.object({
   exampleName: z.string().nullable(),
   batchId: z.string().min(1).nullable(),
   evaluatorName: z.string().min(1),
-  evaluatorType: z.enum(['exact-diff', 'llm-judge', 'custom-script', 'human-review']),
+  evaluatorType: z.enum(['exact_diff', 'llm_judge', 'custom_script', 'human_review']),
   score: z.number().nullable(),
   passed: z.boolean().nullable(),
   label: z.string().nullable(),
   weight: z.number(),
   createdAt: z.string().datetime({ offset: true }),
   error: z.string().nullable(),
+  rationale: z
+    .string()
+    .nullable()
+    .optional()
+    .describe('Why a model judge gave its score, when the evaluator is a judge.'),
   details: z
     .unknown()
     .nullable()
@@ -237,8 +235,6 @@ export interface ApiErrorEnvelope {
   requestId: string;
   hint?: string;
   docsUrl?: string;
-  /** Present on 409 workflow_name_conflict responses. */
-  conflictingWorkflowId?: string;
 }
 
 /**

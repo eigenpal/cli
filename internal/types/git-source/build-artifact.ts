@@ -1,0 +1,188 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import { stableJson } from '../util/stable-json';
+import { findCodeBundleIssues } from '../workflow/code-bundles';
+import { SdkWorkflowManifestSchema } from '../workflow/sdk-definition';
+import { CompiledAgentSnapshotSchema, type CompiledAgentSnapshot } from './agent-definition';
+import { AUTOMATION_KIND_NAMES, AUTOMATION_KINDS, automationOfEntry } from './discovery';
+import { SOURCE_PACKAGE_SEGMENT_PATTERN } from './grammar';
+
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+const relativePath = z
+  .string()
+  .min(1)
+  .refine(
+    (path) =>
+      !path.includes('\\') &&
+      !path.includes('\0') &&
+      path.split('/').every((p) => p !== '' && p !== '.' && p !== '..'),
+    'Artifact paths must be relative and cannot traverse directories'
+  );
+
+/**
+ * Shared contract for CI builds and repository builds. No environment credentials or activation state.
+ *
+ * Format 3 (SDK 1.0.0, spec E.1): a workflow is `project/workflows/<name>/manifest.json` (what `describe()`
+ * gives) and every workflow runs the one project bundle named by `bundle` (`project/project.js`), the layout
+ * the project build writes. Agents are unchanged
+ * (`agents/<name>/agent.json`). Format 2 (`workflows/<name>/definition.json`, the compiled YAML-shaped
+ * definition) is still read, for builds made before 1.0.0.
+ */
+export const BuildArtifactManifestSchema = z
+  .strictObject({
+    format: z.union([z.literal(2), z.literal(3)]),
+    /** Format 3: the project bundle every workflow of the build runs. */
+    bundle: z
+      .strictObject({
+        file: relativePath,
+        sha256,
+        /** The SDK version the bundle was built with. */
+        sdkVersion: z.string().min(1),
+      })
+      .optional(),
+    compiler: z.strictObject({
+      /**
+       * Who compiled: the CLI (a CLI deploy, versioned with the platform)
+       * or a server build (`@eigenpal/project-compiler`, with its own version).
+       */
+      name: z.enum(['@eigenpal/cli', '@eigenpal/project-compiler']),
+      version: z.string().min(1),
+      runtimeProtocol: z.literal(1),
+    }),
+    source: z.strictObject({
+      commit: z
+        .string()
+        .regex(/^[a-f0-9]{40,64}$/)
+        .nullable(),
+    }),
+    automations: z.array(
+      z.strictObject({
+        name: z.string().min(1),
+        kind: z.enum(AUTOMATION_KIND_NAMES),
+        target: z.string().min(1),
+        path: relativePath,
+        file: relativePath,
+        sha256,
+      })
+    ),
+  })
+  .superRefine((manifest, ctx) => {
+    const names = new Set<string>();
+    const files = new Set<string>();
+    manifest.automations.forEach((entry, index) => {
+      const root = AUTOMATION_KINDS[entry.kind].root;
+      const expectedFile =
+        entry.kind === 'workflow' && manifest.format === 3
+          ? `project/workflows/${entry.name}/manifest.json`
+          : `${root}/${entry.name}/${entry.kind === 'workflow' ? 'definition' : 'agent'}.json`;
+      // The entry file decides the identity (`sales/scoring/workflow.ts` is `scoring`).
+      const source = automationOfEntry(entry.path);
+      if (
+        entry.target !== `${root}.${entry.name}` ||
+        entry.file !== expectedFile ||
+        source?.kind !== entry.kind ||
+        source.name !== entry.name ||
+        !SOURCE_PACKAGE_SEGMENT_PATTERN.test(entry.name)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['automations', index],
+          message: 'Artifact identity does not match its source and file paths',
+        });
+      }
+      if (names.has(entry.name) || files.has(entry.file)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['automations', index],
+          message: 'Duplicate artifact automation',
+        });
+      }
+      names.add(entry.name);
+      files.add(entry.file);
+    });
+    const hasWorkflows = manifest.automations.some((entry) => entry.kind === 'workflow');
+    if (manifest.format === 3 && hasWorkflows && !manifest.bundle)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['bundle'],
+        message: 'A format 3 build with workflows names its bundle',
+      });
+    if (manifest.format === 2 && manifest.bundle)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['bundle'],
+        message: 'Only format 3 builds have a project bundle',
+      });
+  });
+export type BuildArtifactManifest = z.infer<typeof BuildArtifactManifestSchema>;
+
+/** The bytes a build stores for a JSON artifact (see {@link stableJson}). */
+export const canonicalArtifactJson = stableJson;
+export const artifactSha256 = (content: string) =>
+  createHash('sha256').update(content).digest('hex');
+
+/**
+ * What a build stores as an agent's `agent.json`: the compiled definition and
+ * its source hash, whatever else the compiler reported. A server that compiled
+ * the agent for a CLI deploy may run another platform release and still
+ * send provenance fields; they never reach the digested bytes.
+ */
+export function agentArtifact(snapshot: CompiledAgentSnapshot): CompiledAgentSnapshot {
+  return { definition: snapshot.definition, sourceSha256: snapshot.sourceSha256 };
+}
+
+/**
+ * The digest of a build: what `project_builds.digest` holds, a pull request
+ * check records and promotion compares (`EigenPal-Digest: v1:<digest>`). It
+ * covers the compiled files only: the sorted `<automation name>:<sha256>`
+ * lines, and for a format 3 build the project bundle that holds the workflows'
+ * code (its manifests do not). Not the compiler's name or version, the SDK
+ * version, the commit (`source.commit`) or the machine: the same compiled
+ * files have the same digest whoever built them. All of those stay in the
+ * manifest, which the publication commit stores.
+ */
+export function buildDigest(manifest: BuildArtifactManifest): string {
+  const lines = manifest.automations.map((entry) => `${entry.name}:${entry.sha256}`);
+  // `*` is in no automation name, so the bundle's line cannot pass for one.
+  if (manifest.bundle) lines.push(`*bundle:${manifest.bundle.sha256}`);
+  return artifactSha256(lines.sort().join('\n'));
+}
+
+/** Verify the exact bytes to promote. This checks integrity, not publisher authorization. */
+export function verifyBuildArtifact(
+  raw: unknown,
+  files: Readonly<Record<string, string>>
+): BuildArtifactManifest {
+  const manifest = BuildArtifactManifestSchema.parse(raw);
+  if (Object.keys(files).length !== manifest.automations.length + (manifest.bundle ? 1 : 0))
+    throw new Error('Unexpected or missing artifact files');
+  if (manifest.bundle) {
+    const code = files[manifest.bundle.file];
+    if (typeof code !== 'string' || artifactSha256(code) !== manifest.bundle.sha256)
+      throw new Error(`Artifact hash mismatch: ${manifest.bundle.file}`);
+  }
+  for (const entry of manifest.automations) {
+    const content = files[entry.file];
+    if (typeof content !== 'string' || artifactSha256(content) !== entry.sha256)
+      throw new Error(`Artifact hash mismatch: ${entry.file}`);
+    const definition = JSON.parse(content);
+    if (entry.kind === 'agent') {
+      const snapshot = CompiledAgentSnapshotSchema.parse(definition);
+      const executable = snapshot.definition.executable;
+      if (executable && artifactSha256(executable.code) !== executable.sha256)
+        throw new Error(`Invalid agent executable: ${entry.file}`);
+      continue;
+    }
+    if (manifest.format === 3) {
+      // An SDK workflow's manifest (`describe()`): its name is its folder's name.
+      const parsed = SdkWorkflowManifestSchema.safeParse(definition);
+      if (!parsed.success) throw new Error(`Invalid workflow manifest: ${entry.file}`);
+      if (parsed.data.name !== entry.name) throw new Error(`Workflow name mismatch: ${entry.file}`);
+      continue;
+    }
+    if (definition.name !== entry.name) throw new Error(`Workflow name mismatch: ${entry.file}`);
+    const [issue] = findCodeBundleIssues(definition, artifactSha256);
+    if (issue) throw new Error(`Invalid workflow bundle in ${entry.file}: ${issue.message}`);
+  }
+  return manifest;
+}

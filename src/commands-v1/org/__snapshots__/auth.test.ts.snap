@@ -1,0 +1,42 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`auth login --with-token checks the key, saves a profile named after the organization, never prints the key 1`] = `
+{
+  "active": true,
+  "changed": true,
+  "keyProject": null,
+  "next": [
+    "eigenpal projects list",
+  ],
+  "organization": "Finance",
+  "profile": "finance",
+  "server": "http://eigenpal.test",
+  "user": null,
+  "warnings": [],
+}
+`;
+
+exports[`auth list, use, logout list marks the active profile and never shows a key 1`] = `
+{
+  "items": [
+    {
+      "active": true,
+      "keyProject": null,
+      "organization": "Finance",
+      "profile": "finance-dev",
+      "server": "http://eigenpal.test",
+      "source": "profile",
+    },
+    {
+      "active": false,
+      "keyProject": "finance-ops",
+      "organization": "Finance",
+      "profile": "finance-prod",
+      "server": "https://prod.example.com",
+      "source": "profile",
+    },
+  ],
+  "nextCursor": null,
+  "warnings": [],
+}
+`;

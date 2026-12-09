@@ -6,7 +6,7 @@
  * so abort-safety rules (never abort once storage holds the bytes) live in
  * exactly one place.
  */
-export * from './lib/fetch-body';
-export * from './lib/upload-app-chunked';
-export * from './lib/upload-limits';
-export * from './lib/upload-presigned-multipart';
+export * from './lib/fetch-body.js';
+export * from './lib/upload-app-chunked.js';
+export * from './lib/upload-limits.js';
+export * from './lib/upload-presigned-multipart.js';

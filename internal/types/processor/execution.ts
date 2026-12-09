@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { RUN_TRIGGER_TYPES, type RunTriggerKind } from '../execution-row';
 
 /**
  * Workflow execution status constants for comparisons
@@ -57,30 +58,19 @@ export const StepExecutionStatusSchema = z.enum([
 export type StepExecutionStatus = z.infer<typeof StepExecutionStatusSchema>;
 
 /**
- * Trigger type constants - how a workflow is invoked
+ * Trigger type constants - how a run is started (`RUN_TRIGGER_TYPES`).
  */
 export const TriggerTypeValue = {
   MANUAL: 'manual',
   API: 'api',
   WEBHOOK: 'webhook',
-  SCHEDULE: 'schedule',
   EMAIL: 'email',
   EVAL: 'eval',
   CLI: 'cli',
-} as const;
+} as const satisfies Record<string, RunTriggerKind>;
 
-/**
- * Trigger type schema - how workflows are triggered
- */
-export const TriggerTypeSchema = z.enum([
-  TriggerTypeValue.MANUAL,
-  TriggerTypeValue.API,
-  TriggerTypeValue.WEBHOOK,
-  TriggerTypeValue.SCHEDULE,
-  TriggerTypeValue.EMAIL,
-  TriggerTypeValue.EVAL,
-  TriggerTypeValue.CLI,
-]);
+/** How a run is started: the one list in `RUN_TRIGGER_TYPES`. */
+export const TriggerTypeSchema = z.enum(RUN_TRIGGER_TYPES);
 export type TriggerType = z.infer<typeof TriggerTypeSchema>;
 
 /**
@@ -117,5 +107,4 @@ function asTuple<T>(values: readonly T[]): [T, ...T[]] {
 
 export const WORKFLOW_EXECUTION_STATUSES = asTuple(WorkflowExecutionStatusSchema.options);
 export const STEP_EXECUTION_STATUSES = asTuple(StepExecutionStatusSchema.options);
-export const TRIGGER_TYPES = TriggerTypeSchema.options;
 export const EXECUTION_TYPES = ExecutionTypeSchema.options;

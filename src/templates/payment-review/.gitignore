@@ -1,0 +1,6 @@
+node_modules/
+.eigenpal/
+.env
+.env.*
+# eigenpal-env.d.ts is generated (`eigenpal check --fix`, `eigenpal dev`) and committed:
+# type checks in a fresh clone and in CI need it.

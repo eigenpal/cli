@@ -1,75 +1,147 @@
 # eigenpal skill
 
-Install / uninstall / list the Eigenpal agent skill in your project (Claude Code, Cursor, Codex, Gemini CLI, Antigravity, OpenCode, Pi, Windsurf, GitHub Copilot).
+Install the EigenPal skill for coding agents (Claude Code, Cursor, Codex and others).
 
-## Contents
+| Command                              | What it does                                                          |
+| ------------------------------------ | --------------------------------------------------------------------- |
+| `eigenpal skill install [tool...]`   | Install the EigenPal agent skill for the coding tools in this folder. |
+| `eigenpal skill uninstall [tool...]` | Remove the agent skill from the named tools, or from all with --all.  |
+| `eigenpal skill list`                | The tools in this folder that have the skill, and its version.        |
 
-- [Surface](#surface)
-- [Commands](#commands)
-  - [Core](#core)
-- [Details](#details)
-  - [`eigenpal skill install [options]`](#eigenpal-skill-install-options)
-  - [`eigenpal skill uninstall [options] [toolIds...]`](#eigenpal-skill-uninstall-options-toolids)
-  - [`eigenpal skill list|ls [options]`](#eigenpal-skill-listls-options)
+## eigenpal skill install
 
-## Surface
+Install the EigenPal agent skill for the coding tools in this folder.
 
-```
-skill
-├── install
-├── uninstall [toolIds...]
-└── list|ls
+```text
+eigenpal skill install [tool...]
 ```
 
-## Commands
+### Examples
 
-### Core
-
-| Command                                           | Description                                                                                                                                                                                        |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `eigenpal skill install [options]`                | Install the skill into one or more tools. Opens an interactive multiselect picker (toggle on to install, toggle off to uninstall) — pass `--tools` for non-interactive use.                        |
-| `eigenpal skill uninstall [options] [toolIds...]` | Remove the skill from named tools (e.g. `skill uninstall claude cursor`), pass `--all` to wipe every install, or run with no args in a TTY for an interactive picker showing only installed tools. |
-| `eigenpal skill list\|ls [options]`               | Show every tool that has an Eigenpal skill installed in the current directory, with the CLI version that wrote it.                                                                                 |
-
-## Details
-
-### `eigenpal skill install [options]`
-
-Install the skill into one or more tools. Opens an interactive multiselect picker (toggle on to install, toggle off to uninstall) — pass `--tools` for non-interactive use.
-
-### Options
-
-| Flag              | Required | Default | Description                                                                      |
-| ----------------- | -------- | ------- | -------------------------------------------------------------------------------- |
-| `--tools <ids>`   | no       |         | Comma-separated tool ids. Skips the picker; tools not listed are uninstalled.    |
-| `--target <path>` | no       |         | Power-user override: install into a single custom directory and skip the picker. |
-| `--force`         | no       |         | Overwrite user-edited files without prompting                                    |
-| `--yes`           | no       |         | Non-interactive mode (keep currently installed tools, keep user edits)           |
-
-### `eigenpal skill uninstall [options] [toolIds...]`
-
-Remove the skill from named tools (e.g. `skill uninstall claude cursor`), pass `--all` to wipe every install, or run with no args in a TTY for an interactive picker showing only installed tools.
+```bash
+eigenpal skill install
+eigenpal skill install claude cursor
+eigenpal skill install codex --force
+```
 
 ### Arguments
 
-| Name      | Required | Variadic | Description |
-| --------- | -------- | -------- | ----------- |
-| `toolIds` | no       | yes      |             |
+| Argument | Meaning                                  |
+| -------- | ---------------------------------------- |
+| `tool`   | Tool ids (default: the tools found here) |
 
-### Options
+### Flags
 
-| Flag              | Required | Default | Description                                                                     |
-| ----------------- | -------- | ------- | ------------------------------------------------------------------------------- |
-| `--all`           | no       |         | Uninstall every tool that has an Eigenpal skill installed                       |
-| `--target <path>` | no       |         | Power-user override: uninstall a single custom directory (skips tool detection) |
-| `--yes`           | no       |         | Required for non-TTY shells; skips confirmation in TTY                          |
+| Flag      | Meaning                    |
+| --------- | -------------------------- |
+| `--force` | Overwrite files you edited |
 
-### `eigenpal skill list|ls [options]`
+### Output
 
-Show every tool that has an Eigenpal skill installed in the current directory, with the CLI version that wrote it.
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### Options
+```text
+{ installed[]{tool,path,written}, skipped[]{tool,path,reason}, version, changed }
+```
 
-| Flag     | Required | Default | Description                                   |
-| -------- | -------- | ------- | --------------------------------------------- |
-| `--json` | no       |         | Emit machine-readable JSON instead of a table |
+### Exit codes
+
+| Code | Meaning                              |
+| ---- | ------------------------------------ |
+| 0    | installed                            |
+| 2    | unknown tool id: eigenpal skill list |
+
+Changes nothing that cannot be undone; never asks.
+
+See also: `eigenpal skill list`.
+
+## eigenpal skill uninstall
+
+Remove the agent skill from the named tools, or from all with --all.
+
+```text
+eigenpal skill uninstall [tool...]
+```
+
+### Examples
+
+```bash
+eigenpal skill uninstall claude
+eigenpal skill uninstall claude cursor
+eigenpal skill uninstall --all
+```
+
+### Arguments
+
+| Argument | Meaning  |
+| -------- | -------- |
+| `tool`   | Tool ids |
+
+### Flags
+
+| Flag    | Meaning                |
+| ------- | ---------------------- |
+| `--all` | Every tool that has it |
+
+### Output
+
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ removed[]{tool,path,files}, changed }
+```
+
+### Exit codes
+
+| Code | Meaning                               |
+| ---- | ------------------------------------- |
+| 0    | removed                               |
+| 2    | no tool named: pass tool ids or --all |
+
+Changes nothing that cannot be undone; never asks.
+
+See also: `eigenpal skill list`.
+
+## eigenpal skill list
+
+The tools in this folder that have the skill, and its version.
+
+```text
+eigenpal skill list
+```
+
+### Examples
+
+```bash
+eigenpal skill list
+eigenpal skill list --json
+eigenpal skill list --no-json
+```
+
+### Flags
+
+| Flag               | Meaning                                   |
+| ------------------ | ----------------------------------------- |
+| `--limit <n>`      | How many items (default 30, at most 100)  |
+| `--cursor <token>` | Continue a list where the last page ended |
+| `--all`            | Follow every page (up to 10,000 items)    |
+
+### Output
+
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ items[]{tool,label,path,version,installedAt,edited}, nextCursor }
+```
+
+### Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| 0    | listed  |
+
+Reads only; never asks.
+
+See also: `eigenpal skill install`.
+
+Global flags (`--json`, `--yes`, `--project`, `--env` and others): `eigenpal docs read cli/global-flags`.

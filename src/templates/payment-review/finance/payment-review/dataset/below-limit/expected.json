@@ -1,0 +1,6 @@
+{
+  "amount": 9999,
+  "beneficiary": "Demo supplier",
+  "route": "accept",
+  "paymentSent": false
+}

@@ -1,0 +1,41 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`api GET prints the body as is, with --query merged into the path query 1`] = `
+{
+  "data": [
+    {
+      "id": "run_1",
+    },
+  ],
+  "query": {
+    "limit": "1",
+    "status": "failed",
+  },
+}
+`;
+
+exports[`api a method other than GET needs a yes without a terminal, and sends nothing 1`] = `
+{
+  "error": {
+    "applied": false,
+    "code": "confirmation_required",
+    "docs": null,
+    "exitCode": 2,
+    "hint": "Read the plan, then run the same command with --yes to apply it (or --dry-run to only see it).",
+    "issues": [],
+    "message": "POST /v1/runs/run_1/cancel on http://eigenpal.test: this needs a yes. Nothing changed.",
+    "next": [
+      "eigenpal api POST /v1/runs/run_1/cancel --yes",
+    ],
+    "plan": {
+      "method": "POST",
+      "path": "/v1/runs/run_1/cancel",
+      "server": "http://eigenpal.test",
+      "summary": "POST /v1/runs/run_1/cancel on http://eigenpal.test",
+    },
+    "requestId": null,
+    "status": null,
+  },
+  "warnings": [],
+}
+`;

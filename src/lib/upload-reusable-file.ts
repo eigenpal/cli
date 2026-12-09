@@ -33,7 +33,7 @@ export function newIdempotencyKey(): string {
 
 type UploadNegotiation =
   | {
-      transport: 'presigned-put';
+      transport: 'presigned_put';
       uploadId: string;
       fileId: string;
       url: string;
@@ -42,7 +42,7 @@ type UploadNegotiation =
       maxFileSizeBytes: number;
     }
   | {
-      transport: 'presigned-multipart';
+      transport: 'presigned_multipart';
       uploadId: string;
       fileId: string;
       partSizeBytes: number;
@@ -53,7 +53,7 @@ type UploadNegotiation =
       maxFileSizeBytes: number;
     }
   | {
-      transport: 'http-chunked';
+      transport: 'http_chunked';
       uploadId: string;
       fileId: string;
       chunkSizeBytes: number;
@@ -69,7 +69,7 @@ type UploadNegotiation =
       maxFileSizeBytes: number;
     };
 
-export type ReusableFileUploadResult = {
+type ReusableFileUploadResult = {
   id: string;
   filename: string;
   contentType?: string | null;
@@ -78,10 +78,10 @@ export type ReusableFileUploadResult = {
   createdAt?: string;
 };
 
-export type ReusableFileUploadInput = {
+type ReusableFileUploadInput = {
   filename: string;
   mimeType?: string;
-  purpose?: 'run-input';
+  purpose?: 'run_input';
   idempotencyKey?: string;
 } & ({ content: Buffer; filePath?: never } | { filePath: string; content?: never });
 
@@ -91,7 +91,7 @@ type ResolvedUploadSource =
 
 /**
  * Upload one file through the Files API, negotiating storage-direct when
- * available. Pass `purpose: 'run-input'` for CLI/SDK run pre-uploads so the
+ * available. Pass `purpose: 'run_input'` for CLI/SDK run pre-uploads so the
  * server can consume the pool object after run-input materialization.
  *
  * Disk paths use `fs.stat` plus range streams so large files stay bounded by
@@ -129,11 +129,11 @@ export async function uploadReusableFile(
     return (await client.postFormData(apiPath(negotiation.url), form)) as ReusableFileUploadResult;
   }
 
-  if (negotiation.transport === 'presigned-multipart') {
+  if (negotiation.transport === 'presigned_multipart') {
     return uploadPresignedMultipart(client, source, negotiation);
   }
 
-  if (negotiation.transport === 'http-chunked') {
+  if (negotiation.transport === 'http_chunked') {
     return uploadHttpChunked(client, source, negotiation);
   }
 
@@ -237,7 +237,7 @@ async function uploadHttpChunked(
 async function uploadPresignedMultipart(
   client: ApiClient,
   source: ResolvedUploadSource,
-  session: Extract<UploadNegotiation, { transport: 'presigned-multipart' }>
+  session: Extract<UploadNegotiation, { transport: 'presigned_multipart' }>
 ): Promise<ReusableFileUploadResult> {
   const partsPath = apiPath(session.partsUrl);
   const completePath = apiPath(session.completeUrl);

@@ -25,7 +25,7 @@ export const MAX_COMPARISON_MISMATCHES = 200;
  */
 export const DEFAULT_EXACT_DIFF_NUMERIC_TOLERANCE = NUM_EPSILON;
 
-export const EXACT_DIFF_ARRAY_ITEMS = ['at-least', 'at-most', 'exactly'] as const;
+export const EXACT_DIFF_ARRAY_ITEMS = ['at_least', 'at_most', 'exactly'] as const;
 export type ExactDiffArrayItems = (typeof EXACT_DIFF_ARRAY_ITEMS)[number];
 
 export interface ExactDiffPathRule {
@@ -34,9 +34,9 @@ export interface ExactDiffPathRule {
   /** Array matching mode at this path. Omitted = ordered. */
   order?: 'ordered' | 'unordered';
   /**
-   * How expected and actual array items relate. Arrays only. Omitted = `at-least`.
+   * How expected and actual array items relate. Arrays only. Omitted = `at_least`.
    * Independent of `order`. Ordered arrays use positional prefix matching
-   * (`at-least` = expected is a prefix of actual; `at-most` = actual is a prefix
+   * (`at_least` = expected is a prefix of actual; `at_most` = actual is a prefix
    * of expected; `exactly` = equal-length positional). Unordered arrays match
    * distinct items in any order.
    */
@@ -116,6 +116,34 @@ interface InternalComparisonOptions {
     reason?: 'candidate-pairs' | 'recursive-operations';
     details?: Record<string, unknown>;
   };
+  /**
+   * True while a comparison only asks whether two values match (an unordered or alignment probe, whose
+   * differences are thrown away): no report is aligned then, so probing stays linear in the values.
+   */
+  probing: boolean;
+  /** Work left for aligning reports by content, over the whole comparison (never the verdict's budget). */
+  alignmentBudget: { remainingOperations: number; active: boolean };
+  /** Arrays whose extra output items `at_least` accepted (outside probes only). */
+  allowedExtraItems: AllowedExtraItems[];
+}
+
+/** Item comparisons all report alignments of one comparison may make together. */
+const MAX_ALIGNMENT_OPERATIONS = 1_000_000;
+
+/** An alignment's own match test: only the answer is used, so it stops at the first difference. */
+function alignmentProbe(options: InternalComparisonOptions): boolean {
+  return options.probing && options.alignmentBudget.active;
+}
+
+/** Runs `check` as a probe: the verdict as usual, but no differences report is aligned. */
+function probe<T>(options: InternalComparisonOptions, check: () => T): T {
+  const was = options.probing;
+  options.probing = true;
+  try {
+    return check();
+  } finally {
+    options.probing = was;
+  }
 }
 
 export function tokenizeEvalPath(path: string): string[] {
@@ -197,14 +225,14 @@ function effectiveRule(path: string, options: InternalComparisonOptions): Effect
   const normalized = normalizeEvalPath(path);
   const result: EffectivePathRule = {
     order: options.unorderedPaths.has(normalized) ? 'unordered' : 'ordered',
-    items: options.allowExtraFields ? 'at-least' : 'exactly',
+    items: options.allowExtraFields ? 'at_least' : 'exactly',
     allowExtraFields: options.allowExtraFields,
     numericTolerance: options.numericTolerance,
   };
   if (!options.rules) return result;
 
   result.order = options.unorderedPaths.has(normalized) ? 'unordered' : 'ordered';
-  result.items = 'at-least';
+  result.items = 'at_least';
   result.allowExtraFields = true;
   result.numericTolerance = undefined;
 
@@ -424,7 +452,22 @@ export interface OutputComparisonResult {
   matchedFields: number;
   totalFields: number;
   mismatches: OutputComparisonMismatch[];
+  /**
+   * Arrays whose extra output items matched because of `items: 'at_least'` (the default): not a difference,
+   * but said, so an extra item that passed is never silent. Set only when there is one.
+   */
+  allowedExtraItems?: AllowedExtraItems[];
 }
+
+/** An array whose output had more items than expected, accepted by `items: 'at_least'`. */
+export interface AllowedExtraItems {
+  path: string;
+  /** How many output items it had beyond the expected ones. */
+  extra: number;
+}
+
+/** At most this many arrays with allowed extra items are reported per comparison. */
+const MAX_ALLOWED_EXTRA_REPORTS = 20;
 
 function appendExtraFieldMismatches(
   entries: [string, unknown][],
@@ -492,10 +535,19 @@ function partialMatch(
       });
       return false;
     }
-    if (rule.order === 'unordered') {
-      return unorderedArrayMatch(expected, actual, path, mismatches, options, rule);
-    }
-    return orderedPrefixMatch(expected, actual, path, mismatches, options, rule.items);
+    const matched =
+      rule.order === 'unordered'
+        ? unorderedArrayMatch(expected, actual, path, mismatches, options, rule)
+        : orderedPrefixMatch(expected, actual, path, mismatches, options, rule.items);
+    if (
+      matched &&
+      rule.items === 'at_least' &&
+      actual.length > expected.length &&
+      !options.probing &&
+      options.allowedExtraItems.length < MAX_ALLOWED_EXTRA_REPORTS
+    )
+      options.allowedExtraItems.push({ path, extra: actual.length - expected.length });
+    return matched;
   }
 
   if (isRecord(expected) && isRecord(actual)) {
@@ -505,6 +557,7 @@ function partialMatch(
       const childPath = path ? `${path}.${key}` : key;
       if (!partialMatch(expectedVal, actual[key], childPath, mismatches, options)) {
         allMatch = false;
+        if (alignmentProbe(options)) return false;
       }
       if (options.unorderedBudget.exceeded) return false;
     }
@@ -574,10 +627,15 @@ function appendCappedMismatches(
 }
 
 /**
- * Ordered positional matching. `at-least` requires expected to match actual from
- * index 0 (trailing actual extras allowed). `at-most` is the reverse: actual must
+ * Ordered positional matching. `at_least` requires expected to match actual from
+ * index 0 (trailing actual extras allowed). `at_most` is the reverse: actual must
  * match expected from index 0 (trailing expected extras allowed). `exactly` is
  * equal-cardinality positional comparison.
+ *
+ * The verdict is positional. When it fails and the two arrays differ in length, the
+ * report is made from an alignment by content instead ({@link alignedMismatches}): one
+ * item added or dropped in the middle reads as that one item, not as every item after
+ * it differing.
  */
 function orderedPrefixMatch(
   expected: unknown[],
@@ -588,15 +646,25 @@ function orderedPrefixMatch(
   items: ExactDiffArrayItems
 ): boolean {
   const pairCount =
-    items === 'at-most' ? Math.min(expected.length, actual.length) : expected.length;
+    items === 'at_most' ? Math.min(expected.length, actual.length) : expected.length;
+  const positional: OutputComparisonMismatch[] = [];
+  // Arrays of different lengths are reported from an alignment: the positional pass only decides the
+  // verdict, so it aligns nothing inside the items (that report is likely thrown away).
+  const realign = expected.length !== actual.length && !options.probing;
+  const matchAt = (i: number) =>
+    partialMatch(expected[i], actual[i], childPath(path, i), positional, options);
   let allMatch = true;
   for (let i = 0; i < pairCount; i++) {
-    if (!partialMatch(expected[i], actual[i], childPath(path, i), mismatches, options)) {
+    if (!(realign ? probe(options, () => matchAt(i)) : matchAt(i))) {
       allMatch = false;
+      if (alignmentProbe(options)) return false;
     }
-    if (options.unorderedBudget.exceeded) return false;
+    if (options.unorderedBudget.exceeded) {
+      mismatches.push(...positional);
+      return false;
+    }
   }
-  if (items !== 'at-least' && actual.length > expected.length) {
+  if (items !== 'at_least' && actual.length > expected.length) {
     const extra: OutputComparisonMismatch[] = [];
     for (let i = expected.length; i < actual.length; i++) {
       extra.push({
@@ -605,10 +673,122 @@ function orderedPrefixMatch(
         actual: actual[i],
       });
     }
-    appendCappedMismatches(path, mismatches, extra, 'extra items');
+    appendCappedMismatches(path, positional, extra, 'extra items');
     allMatch = false;
   }
-  return allMatch;
+  if (allMatch) return true;
+  const aligned = realign ? alignedMismatches(expected, actual, path, options, items) : null;
+  const report = aligned && aligned.length > 0 ? aligned : positional;
+  appendCappedMismatches(path, mismatches, report, 'array differences');
+  return false;
+}
+
+/** Longest arrays the report aligns by content (an alignment compares every pair of items). */
+const MAX_ALIGNED_ARRAY_ITEMS = 200;
+
+/**
+ * The differences of two ordered arrays of different lengths, item by item after aligning them by content:
+ * the longest run of items that match in order is kept in place, and between those, items are paired in
+ * order (a changed item reports its fields), with an item left over reported as missing or extra.
+ * Null when the arrays are too long to align or the comparison ran out of budget.
+ */
+function alignedMismatches(
+  expected: unknown[],
+  actual: unknown[],
+  path: string,
+  options: InternalComparisonOptions,
+  items: ExactDiffArrayItems
+): OutputComparisonMismatch[] | null {
+  if (expected.length > MAX_ALIGNED_ARRAY_ITEMS || actual.length > MAX_ALIGNED_ARRAY_ITEMS)
+    return null;
+  const budget = options.alignmentBudget;
+  if (budget.active) return alignWithin(expected, actual, path, options, items);
+  if (expected.length * actual.length > budget.remainingOperations) return null;
+  // The alignment only shapes the report: it runs on a budget of its own, and the verdict's budget
+  // (unordered matching) is left as it was, so a report never changes a score.
+  const verdict = { track: options.trackUnorderedWork, budget: options.unorderedBudget };
+  const own = {
+    remainingPairs: budget.remainingOperations,
+    remainingOperations: budget.remainingOperations,
+    exceeded: false,
+  };
+  options.trackUnorderedWork = true;
+  options.unorderedBudget = own;
+  budget.active = true;
+  try {
+    return alignWithin(expected, actual, path, options, items);
+  } finally {
+    budget.active = false;
+    budget.remainingOperations = Math.max(0, own.remainingOperations);
+    options.trackUnorderedWork = verdict.track;
+    options.unorderedBudget = verdict.budget;
+  }
+}
+
+function alignWithin(
+  expected: unknown[],
+  actual: unknown[],
+  path: string,
+  options: InternalComparisonOptions,
+  items: ExactDiffArrayItems
+): OutputComparisonMismatch[] | null {
+  if (options.unorderedBudget.exceeded) return null;
+  const n = expected.length;
+  const m = actual.length;
+  const same: boolean[][] = [];
+  for (let i = 0; i < n; i++) {
+    const row: boolean[] = [];
+    for (let j = 0; j < m; j++) {
+      row.push(
+        probe(options, () => partialMatch(expected[i], actual[j], childPath(path, i), [], options))
+      );
+      if (options.unorderedBudget.exceeded) return null;
+    }
+    same.push(row);
+  }
+  // Longest common subsequence, filled from the end so the walk below goes forward.
+  const lcs: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--)
+      lcs[i]![j] = same[i]![j]
+        ? lcs[i + 1]![j + 1]! + 1
+        : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+  const out: OutputComparisonMismatch[] = [];
+  const gap = (fromI: number, toI: number, fromJ: number, toJ: number) => {
+    const paired = Math.min(toI - fromI, toJ - fromJ);
+    for (let k = 0; k < paired; k++)
+      partialMatch(
+        expected[fromI + k],
+        actual[fromJ + k],
+        childPath(path, fromI + k),
+        out,
+        options
+      );
+    // `at_most` allows expected items the output leaves out; `at_least` allows extra output items at the end.
+    if (items !== 'at_most')
+      for (let i = fromI + paired; i < toI; i++)
+        out.push({ path: childPath(path, i), expected: expected[i], actual: '(missing item)' });
+    for (let j = fromJ + paired; j < toJ; j++) {
+      if (items === 'at_least' && toI >= n) break;
+      out.push({ path: childPath(path, j), expected: '(no extra item)', actual: actual[j] });
+    }
+  };
+  let i = 0;
+  let j = 0;
+  let gapI = 0;
+  let gapJ = 0;
+  while (i < n && j < m) {
+    if (same[i]![j] && lcs[i]![j] === lcs[i + 1]![j + 1]! + 1) {
+      gap(gapI, i, gapJ, j);
+      i += 1;
+      j += 1;
+      gapI = i;
+      gapJ = j;
+    } else if (lcs[i + 1]![j]! >= lcs[i]![j + 1]!) i += 1;
+    else j += 1;
+  }
+  gap(gapI, n, gapJ, m);
+  return options.unorderedBudget.exceeded ? null : out;
 }
 
 function identityAtom(value: unknown): IdentityAtom | null {
@@ -874,8 +1054,8 @@ function pairRequiredIdentities(
  * Pair unordered object-array items by exact composite identity, then
  * recursively compare each paired pair with inherited nested rules.
  *
- * `at-least` requires unique valid identities on expected items; extra actual
- * items may omit or duplicate identities. `at-most` requires unique valid
+ * `at_least` requires unique valid identities on expected items; extra actual
+ * items may omit or duplicate identities. `at_most` requires unique valid
  * identities on actual items; missing expected identities are allowed.
  * `exactly` validates unique identities on both sides.
  */
@@ -893,8 +1073,8 @@ function identityArrayMatch(
   }
 
   const extras: OutputComparisonMismatch[] = [];
-  const requireExpectedIdentity = rule.items !== 'at-most';
-  const requireActualIdentity = rule.items !== 'at-least';
+  const requireExpectedIdentity = rule.items !== 'at_most';
+  const requireActualIdentity = rule.items !== 'at_least';
   const expectedClass = classifyIdentityItems(expected, matchBy, path);
   const actualClass = classifyIdentityItems(actual, matchBy, path);
 
@@ -912,7 +1092,7 @@ function identityArrayMatch(
   const expectedOk = okIdentities(expectedClass);
   const actualOk = okIdentities(actualClass);
 
-  if (rule.items === 'at-most') {
+  if (rule.items === 'at_most') {
     if (
       !pairRequiredIdentities(
         actualOk,
@@ -983,12 +1163,14 @@ function unorderedArrayMatch(
     for (let actualIndex = 0; actualIndex < actual.length; actualIndex++) {
       const probeMismatches: OutputComparisonMismatch[] = [];
       if (
-        partialMatch(
-          expectedItem,
-          actual[actualIndex],
-          childPath(path, expectedIndex),
-          probeMismatches,
-          options
+        probe(options, () =>
+          partialMatch(
+            expectedItem,
+            actual[actualIndex],
+            childPath(path, expectedIndex),
+            probeMismatches,
+            options
+          )
         )
       ) {
         candidates.push(actualIndex);
@@ -1057,7 +1239,7 @@ function unorderedArrayMatch(
   }
 
   const extras: OutputComparisonMismatch[] = [];
-  if (rule.items !== 'at-most') {
+  if (rule.items !== 'at_most') {
     for (let expectedIndex = 0; expectedIndex < expected.length; expectedIndex++) {
       if (expectedToActual[expectedIndex] !== -1) continue;
       extras.push({
@@ -1067,7 +1249,7 @@ function unorderedArrayMatch(
       });
     }
   }
-  if (rule.items !== 'at-least') {
+  if (rule.items !== 'at_least') {
     for (let actualIndex = 0; actualIndex < actual.length; actualIndex++) {
       if (actualToExpected[actualIndex] !== -1) continue;
       extras.push({
@@ -1203,6 +1385,9 @@ export function compareOutput(
       remainingOperations: MAX_UNORDERED_COMPARISON_OPERATIONS,
       exceeded: false,
     },
+    probing: false,
+    alignmentBudget: { remainingOperations: MAX_ALIGNMENT_OPERATIONS, active: false },
+    allowedExtraItems: [],
   };
 
   const data: Record<string, unknown> | null =
@@ -1304,43 +1489,10 @@ export function compareOutput(
     matchedFields,
     totalFields,
     mismatches,
+    ...(comparisonOptions.allowedExtraItems.length
+      ? { allowedExtraItems: comparisonOptions.allowedExtraItems }
+      : {}),
   };
-}
-
-export interface FieldComparisonResult {
-  hasExpected: boolean;
-  matchedFields: number;
-  totalFields: number;
-  mismatches: Array<{ field: string; expected: unknown; actual: unknown }>;
-}
-
-export function compareExpectedValues(
-  expected: Record<string, unknown>,
-  actual: Record<string, unknown>
-): FieldComparisonResult {
-  const mismatches: Array<{ field: string; expected: unknown; actual: unknown }> = [];
-  let matchedFields = 0;
-  let totalFields = 0;
-
-  for (const [field, expectedValue] of Object.entries(expected)) {
-    if (expectedValue === undefined) continue;
-    totalFields++;
-
-    const actualValue = actual[field];
-    if (nullExpectationMet(expectedValue, actualValue) || valuesMatch(actualValue, expectedValue)) {
-      matchedFields++;
-    } else {
-      mismatches.push({ field, expected: expectedValue, actual: actualValue });
-    }
-  }
-
-  return { hasExpected: totalFields > 0, matchedFields, totalFields, mismatches };
-}
-
-export function getActualDataFromResult(result: unknown): Record<string, unknown> | null {
-  if (!isRecord(result)) return null;
-  if (isRecord(result.data)) return result.data;
-  return result;
 }
 
 const MAX_DIFF_VALUE_LENGTH = 500;

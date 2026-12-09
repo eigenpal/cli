@@ -6,6 +6,7 @@
  */
 
 import type { AIClient, ReasoningEffort } from '../client/ai-client';
+import { DETERMINISTIC_SEED } from '../llm-determinism';
 
 /** Parameters shared by both JSON judge helpers. */
 interface JudgeJsonBaseParams {
@@ -21,7 +22,36 @@ interface JudgeJsonBaseParams {
   actualJson: unknown;
   /** Expected output from the eval example, if set. */
   expectedJson?: unknown;
+  /**
+   * What the run was given (the example's input.json, with the text of its readable files), so the judge
+   * can check the output against its source. Left out when the selected values already carry it.
+   */
+  inputJson?: unknown;
+  /**
+   * Image files among the files shown (`{ "$file": ..., "image": true }`), sent as images in the order
+   * listed. Only for a model that reads images.
+   */
+  images?: ReadonlyArray<{ file: string; data: string; mimeType: string }>;
+  /** Image files of the run input left out because the model does not read images. */
+  imagesNotShown?: readonly string[];
 }
+
+/**
+ * Seed sent with every judge call, the one `ai.extract` sends too (`DETERMINISTIC_SEED`). Temperature is
+ * pinned by the client (`DETERMINISTIC_TEMPERATURE`) wherever the model accepts one.
+ */
+export const JUDGE_SEED = DETERMINISTIC_SEED;
+
+/**
+ * The most of the run input (as JSON, file text included) a judge is shown. The input goes with every judge
+ * by default, so a large input.json must not blow the model's context or the cost of each call.
+ */
+export const MAX_JUDGE_INPUT_CHARS = 150_000;
+
+/** Sentences every judge's system prompt carries, so a verdict rests on what the judge was shown. */
+const GROUNDING =
+  'Judge only against the evaluation criteria and the data you are given. ' +
+  'A value in the actual output that appears in the run input or in the criteria is not invented.';
 
 export interface JudgeScoreResult {
   score: number;
@@ -42,7 +72,8 @@ export function buildContinuousJudgeSystemPrompt(promptExtension: string): strin
   const header =
     'You are a workflow output evaluator. ' +
     'Return a numeric `score` in [0, 1] (1.0 = fully passes, 0.0 = completely fails) ' +
-    'and a one-sentence `rationale`.';
+    'and a one-sentence `rationale`. ' +
+    GROUNDING;
 
   if (criteria) {
     return `${header}\n\n--- Evaluation criteria ---\n${criteria}\n---`;
@@ -56,7 +87,8 @@ export function buildDiscreteJudgeSystemPrompt(promptExtension: string, labels: 
   const header =
     'You are a workflow output evaluator. ' +
     `Pick exactly one \`label\` from: ${labelList}. ` +
-    'Also return a one-sentence `rationale`.';
+    'Also return a one-sentence `rationale`. ' +
+    GROUNDING;
 
   if (criteria) {
     return `${header}\n\n--- Evaluation criteria ---\n${criteria}\n---`;
@@ -64,10 +96,46 @@ export function buildDiscreteJudgeSystemPrompt(promptExtension: string, labels: 
   return header;
 }
 
-function buildJsonUserContent(actualJson: unknown, expectedJson: unknown | undefined): string {
-  const sections: string[] = [
-    `## Actual output\n\`\`\`json\n${JSON.stringify(actualJson, null, 2)}\n\`\`\``,
-  ];
+/** The judge call's content: the JSON sections as text, with the image files attached in order. */
+function judgeContent(
+  params: JudgeJsonBaseParams
+): string | { text: string; images: Array<{ data: string; mimeType: string }> } {
+  const text = buildJsonUserContent(params.actualJson, params.expectedJson, params.inputJson);
+  const notes: string[] = [];
+  if (params.images?.length)
+    notes.push(
+      `## Images\nThe files marked \`"image": true\` above are attached as images, in this order:\n${params.images
+        .map((image, index) => `${index + 1}. ${image.file}`)
+        .join('\n')}`
+    );
+  if (params.imagesNotShown?.length)
+    notes.push(
+      `## Images not shown\nThese files of the run input are images, which you cannot see here: ${params.imagesNotShown.join(', ')}. Do not count against the output what only they could confirm.`
+    );
+  const full = notes.length ? `${text}\n\n${notes.join('\n\n')}` : text;
+  return params.images?.length
+    ? {
+        text: full,
+        images: params.images.map((image) => ({ data: image.data, mimeType: image.mimeType })),
+      }
+    : full;
+}
+
+function buildJsonUserContent(
+  actualJson: unknown,
+  expectedJson: unknown | undefined,
+  inputJson?: unknown
+): string {
+  const sections: string[] = [];
+  if (inputJson !== undefined && inputJson !== null) {
+    const json = JSON.stringify(inputJson, null, 2) ?? '';
+    const shown =
+      json.length > MAX_JUDGE_INPUT_CHARS
+        ? `${json.slice(0, MAX_JUDGE_INPUT_CHARS)}\n… (the rest of the run input is left out: it is too long to show)`
+        : json;
+    sections.push(`## Run input (what the automation was given)\n\`\`\`json\n${shown}\n\`\`\``);
+  }
+  sections.push(`## Actual output\n\`\`\`json\n${JSON.stringify(actualJson, null, 2)}\n\`\`\``);
   if (expectedJson !== undefined && expectedJson !== null) {
     sections.push(
       `## Expected output\n\`\`\`json\n${JSON.stringify(expectedJson, null, 2)}\n\`\`\``
@@ -114,16 +182,17 @@ function serializeJudgeResponse(response: {
  * Throws on network / parse failures — callers should retry or record an error result.
  */
 export async function judgeScoreJson(params: JudgeJsonBaseParams): Promise<JudgeScoreResult> {
-  const { client, model, reasoningEffort, promptExtension, actualJson, expectedJson } = params;
+  const { client, model, reasoningEffort, promptExtension } = params;
 
   const systemPrompt = buildContinuousJudgeSystemPrompt(promptExtension);
-  const userContent = buildJsonUserContent(actualJson, expectedJson);
+  const userContent = judgeContent(params);
 
   const response = await client.extract(userContent, {
     schema: SCORE_SCHEMA,
     prompt: systemPrompt,
     model,
     reasoningEffort,
+    seed: JUDGE_SEED,
   });
 
   const rawScore = response.data.score;
@@ -154,17 +223,17 @@ export async function judgeScoreJson(params: JudgeJsonBaseParams): Promise<Judge
 export async function judgeLabelJson(
   params: JudgeJsonBaseParams & { labels: string[] }
 ): Promise<JudgeLabelResult> {
-  const { client, model, reasoningEffort, promptExtension, labels, actualJson, expectedJson } =
-    params;
+  const { client, model, reasoningEffort, promptExtension, labels } = params;
 
   const systemPrompt = buildDiscreteJudgeSystemPrompt(promptExtension, labels);
-  const userContent = buildJsonUserContent(actualJson, expectedJson);
+  const userContent = judgeContent(params);
 
   const response = await client.extract(userContent, {
     schema: buildLabelSchema(labels),
     prompt: systemPrompt,
     model,
     reasoningEffort,
+    seed: JUDGE_SEED,
   });
 
   const label = typeof response.data.label === 'string' ? response.data.label.trim() : '';

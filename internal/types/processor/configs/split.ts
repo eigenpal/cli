@@ -67,7 +67,7 @@ export const SplitConfigSchema = z.object({
     .string()
     .optional()
     .describe(
-      'Provider ID from eigenpal.config.yaml (e.g. "openai/gpt-6-luna"). Falls back to the tenant default LLM provider when omitted.'
+      'Provider ID from eigenpal.installation.yaml (e.g. "openai/gpt-6-luna"). Falls back to the organization default LLM provider when omitted.'
     ),
   reasoningEffort: ReasoningEffortSchema.optional().describe(
     'Reasoning effort for the split model. Omit to use the model default.'

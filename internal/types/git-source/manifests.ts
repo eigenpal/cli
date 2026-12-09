@@ -11,6 +11,7 @@ import {
   dottedPackageNameToPath,
   type SourcePackagePath,
 } from './grammar';
+import { INSTRUCTIONS_MAX_CHARS } from './project-files';
 
 export const SOURCE_MANIFEST_FILENAME = 'eigenpal.yaml';
 export const UNSUPPORTED_SOURCE_MANIFEST_FILENAME = 'eigenpal.yml';
@@ -257,6 +258,11 @@ const agentFilesystemOptionsSchema = z
           .optional(),
       })
       .optional(),
+    /** The variables the agent's shell reads; the worker writes only these to its env. */
+    env: z
+      .array(z.string().regex(/^[A-Z_][A-Z0-9_]*$/))
+      .max(100)
+      .optional(),
   })
   .superRefine((value, context) => {
     const files = Object.entries(value.files ?? {});
@@ -304,12 +310,13 @@ function safePath(value: string): boolean {
 export const AgentPackageManifestSchema = z
   .object({
     ...CommonPackageManifestFields,
-    model: z.string().optional(),
-    instructions: z
+    /** The agent's name in its project: its folder's name, set by the build. */
+    id: z
       .string()
-      .min(1)
-      .max(128 * 1024)
+      .regex(/^[a-z0-9][a-z0-9_-]*$/)
       .optional(),
+    model: z.string().optional(),
+    instructions: z.string().min(1).max(INSTRUCTIONS_MAX_CHARS).optional(),
     filesystem: z.boolean().optional(),
     workspace: agentFilesystemOptionsSchema.optional(),
     guards: z
@@ -408,22 +415,6 @@ export const SourcePackageManifestSchema = z.union([
 ]);
 export type SourcePackageManifest = z.infer<typeof SourcePackageManifestSchema>;
 
-export type SourcePackageRequiredFileIssueCode =
-  | 'missing-required-file'
-  | 'missing-content-file'
-  | 'unsupported-resource-kind';
-
-export type SourcePackageRequiredFileIssue = {
-  code: SourcePackageRequiredFileIssueCode;
-  message: string;
-  path?: string;
-};
-
-export type SourcePackageFileSetValidationInput = {
-  packagePath: SourcePackagePath;
-  files: readonly string[];
-};
-
 export type LocalAgentResourcePathInput = {
   packagePath: SourcePackagePath;
   relativePath: string;
@@ -438,10 +429,6 @@ export function workspaceDependencyNameToPackagePath(
   );
 }
 
-function hasFile(files: readonly string[], file: string): boolean {
-  return files.includes(file);
-}
-
 export function isLocalAgentResourcePath({
   packagePath,
   relativePath,
@@ -453,45 +440,4 @@ export function isLocalAgentResourcePath({
   }
   const [directory] = relativePath.split('/');
   return LocalAgentResourceDirectorySchema.safeParse(directory).success;
-}
-
-export function validateSourcePackageRequiredFiles({
-  packagePath,
-  files,
-}: SourcePackageFileSetValidationInput): SourcePackageRequiredFileIssue[] {
-  const parsedPath = SourcePackagePathSchema.parse(packagePath);
-  const [root, resourceKind] = parsedPath.split('/');
-  const issues: SourcePackageRequiredFileIssue[] = [];
-
-  if (root === 'agents' && !hasFile(files, 'agent.ts') && !hasFile(files, 'AGENT.md')) {
-    issues.push({
-      code: 'missing-required-file',
-      path: 'AGENT.md',
-      message: 'Agent packages must include AGENT.md',
-    });
-  }
-
-  if (root === 'evaluators' && !hasFile(files, 'evaluator.yaml')) {
-    issues.push({
-      code: 'missing-required-file',
-      path: 'evaluator.yaml',
-      message: 'Shared evaluator packages must include evaluator.yaml',
-    });
-  }
-
-  if (root === 'resources') {
-    if (!['skills', 'rules', 'knowledge', 'templates'].includes(resourceKind))
-      issues.push({
-        code: 'missing-required-file',
-        path: 'resource.ts',
-        message: 'Unknown shared resource kind',
-      });
-    if (!hasFile(files, 'resource.ts'))
-      issues.push({
-        code: 'missing-required-file',
-        path: 'resource.ts',
-        message: 'Shared resources must export their TypeScript definition from resource.ts',
-      });
-  }
-  return issues;
 }

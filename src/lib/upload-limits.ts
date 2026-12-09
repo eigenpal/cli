@@ -27,7 +27,7 @@ export function indicesRequiringPreUpload(
   return sdkIndicesRequiringPreUpload(files, multipartMaxBytes);
 }
 
-export function multipartMaxBytesFromEnv(raw = env.EIGENPAL_MULTIPART_MAX_BYTES): number | null {
+function multipartMaxBytesFromEnv(raw = env.EIGENPAL_MULTIPART_MAX_BYTES): number | null {
   if (raw == null || raw.trim() === '') return DEFAULT_MULTIPART_MAX_BYTES;
   const normalized = raw.trim().toLowerCase();
   if (normalized === 'none' || normalized === 'null' || normalized === 'unlimited') return null;

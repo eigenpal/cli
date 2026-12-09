@@ -83,6 +83,8 @@ export const StepRetryCapabilitySchema = z.object({
   replaySafety: z.enum(['safe', 'requires-idempotency', 'never']),
   automaticCategories: z.array(RetryCategorySchema),
   hasProviderRequestRetries: z.boolean().optional(),
+  /** Only a policy on the step itself applies; workflow defaults never replay it. */
+  stepPolicyOnly: z.boolean().optional(),
 });
 export type StepRetryCapability = z.infer<typeof StepRetryCapabilitySchema>;
 
@@ -121,7 +123,7 @@ export function resolveRetryPolicy(args: {
   if (step && step !== 'inherit') {
     policy = policyForCapability(step, args.capability);
     source = 'step';
-  } else if (workflow && workflow !== 'inherit') {
+  } else if (workflow && workflow !== 'inherit' && !args.capability.stepPolicyOnly) {
     policy = policyForCapability(workflow, args.capability);
     source = 'workflow';
   } else {

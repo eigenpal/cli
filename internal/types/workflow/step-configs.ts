@@ -23,7 +23,8 @@ import {
   type JsonSchema7Type,
 } from '../core/common';
 import { EmailServerIdSchema } from '../email-servers';
-import { WorkflowRunVersionRefSchema } from '../git-source/grammar';
+import { StoredWorkflowVersionRefSchema } from '../git-source/grammar';
+import { ProjectFileReferenceSchema, TEMPLATE_FILE } from '../git-source/project-files';
 import { HumanReviewStepConfigSchema } from '../human-review';
 import {
   PARSE_OUTPUT_FORMAT_DESCRIPTION,
@@ -55,6 +56,7 @@ import {
   ACTION_EMAIL_RECIPIENT_LIMIT_MESSAGE,
   actionEmailRecipientCountExceedsLimit,
 } from './email-recipients';
+import { parseInvokeTarget } from './invoke-workflow-contract';
 import type { StepRetryCapability } from './retry';
 import { SCRIPT_FN_MAX_BYTES } from './script-function';
 import type { StepType } from './steps';
@@ -150,7 +152,7 @@ export const AiParseConfigSchema = z
       .default(false)
       .optional()
       .describe(
-        'When true, reuse a prior parse for identical file bytes and parse settings. Skips OCR/vision on cache hit. Stored in tenant blob storage with no automatic expiry (TTL/lifecycle is a follow-up). Default off.'
+        'When true, reuse a prior parse for identical file bytes and parse settings. Skips OCR/vision on cache hit. Stored in the organization storage with no automatic expiry (TTL/lifecycle is a follow-up). Default off.'
       ),
   })
   .superRefine(refineNativeParseModeConflicts)
@@ -170,6 +172,12 @@ export const AiFigureCropsConfigSchema = z.object({
     .unknown()
     .describe(
       'ai.parse output object (template {{steps.<parse>.output}}); figure elements are read from its `elements` array'
+    ),
+  provider: z
+    .string()
+    .optional()
+    .describe(
+      'Provider ID of the vision model for captions (e.g. "openai/gpt-6-luna"). Falls back to the tenant default LLM provider when omitted.'
     ),
   model: z.string().optional().describe('Vision model for captions (defaults to workspace model)'),
   figureInstructions: z
@@ -301,7 +309,7 @@ export const AiExtractConfigSchema = z.object({
 export const AiExtractOutputSchema = z
   .record(z.string(), z.unknown())
   .describe(
-    'Extracted structured data matching the provided schema. Unless grounding is disabled (grounded: false), the output also carries a reserved `_grounding` map keyed by dotted field path: `_grounding["line_items.0.amount"] = { confidence: high|medium|low, score?, recognitionScore?, needsReview, reason?, quote?, citations?, source_span }`. When the parsed document carries per-word OCR confidence, `recognitionScore` is the recognition of the cited words and caps the field: `score` never exceeds it, below 0.8 the field is low, below 0.9 at most medium. The map also holds reserved `_degraded: true` / `_reason` markers when grounding could not run the shared algorithm or the Eigenpal text pass. Lineage is never included in this JSON.'
+    'Extracted structured data matching the provided schema. Unless grounding is disabled (grounded: false), the output also carries a reserved `_grounding` map keyed by dotted field path: `_grounding["line_items.0.amount"] = { confidence: high|medium|low, score?, recognitionScore?, needsReview, reason?, quote?, citations?, source_span }`. When the parsed document carries per-word OCR confidence, `recognitionScore` is the recognition of the cited words and caps the field: `score` never exceeds it, below 0.8 the field is low, below 0.9 at most medium. The map also holds reserved `_degraded: true` / `_reason` markers when grounding could not run the shared algorithm or the EigenPal text pass. Lineage is never included in this JSON.'
   );
 
 /**
@@ -431,7 +439,7 @@ export const AiSearchFilesConfigSchema = z.object({
     .string()
     .optional()
     .describe(
-      'Provider ID from eigenpal.config.yaml. Falls back to the tenant default LLM provider when omitted.'
+      'Provider ID from eigenpal.installation.yaml. Falls back to the organization default LLM provider when omitted.'
     ),
   model: z.string().optional().describe('Model override (advanced).'),
   reasoningEffort: OptionalReasoningEffortSchema,
@@ -536,7 +544,7 @@ export const AiSplitConfigSchema = z.object({
     .string()
     .optional()
     .describe(
-      'Provider ID from eigenpal.config.yaml (e.g. "openai/gpt-6-luna"). Falls back to the tenant default LLM provider when omitted.'
+      'Provider ID from eigenpal.installation.yaml (e.g. "openai/gpt-6-luna"). Falls back to the organization default LLM provider when omitted.'
     ),
   reasoningEffort: OptionalReasoningEffortSchema,
   windowTokenBudget: z
@@ -668,7 +676,7 @@ export const AiSegmentConfigSchema = z.object({
     .string()
     .optional()
     .describe(
-      'Provider ID from eigenpal.config.yaml. Falls back to the tenant default LLM provider when omitted.'
+      'Provider ID from eigenpal.installation.yaml. Falls back to the organization default LLM provider when omitted.'
     ),
   reasoningEffort: OptionalReasoningEffortSchema,
   windowTokenBudget: z
@@ -802,7 +810,7 @@ export const AiClassifyConfigSchema = z.object({
     .string()
     .optional()
     .describe(
-      'Provider ID from eigenpal.config.yaml (e.g. "openai/gpt-6-luna"). Falls back to the tenant default LLM provider when omitted.'
+      'Provider ID from eigenpal.installation.yaml (e.g. "openai/gpt-6-luna"). Falls back to the organization default LLM provider when omitted.'
     ),
   model: z.string().optional().describe('Model override (advanced)'),
   reasoningEffort: OptionalReasoningEffortSchema,
@@ -871,7 +879,9 @@ export const AiClassifyPagesConfigSchema = z
     provider: z
       .string()
       .optional()
-      .describe('Provider ID from eigenpal.config.yaml. Falls back to the tenant default.'),
+      .describe(
+        'Provider ID from eigenpal.installation.yaml. Falls back to the organization default.'
+      ),
     model: z.string().optional().describe('Model override (advanced).'),
     reasoningEffort: OptionalReasoningEffortSchema,
     windowTokenBudget: z
@@ -1061,22 +1071,69 @@ export function isLocalTemplatePath(value: string): boolean {
 }
 
 /**
- * transform.template - Fill DOCX or XLSX template with data
+ * The placeholder syntax of File templates, as the renderers read it (packages/common
+ * office-template-render.ts): docxtemplater with its default parser for Word, the vendored xlsx-template for
+ * Excel. Shown in Studio and in the step's documentation.
+ */
+export const FILE_TEMPLATE_SYNTAX = {
+  word: "Word (.docx, docxtemplater): {field} for a value; {#items}...{/items} repeats for each item of a list, with the item's fields inside ({#items}{name}{/items}); {#flag}...{/flag} shows when flag is set and {^flag}...{/flag} when it is not; an object's fields go inside its section ({#client}{name}{/client}), dotted names such as {client.name} are not read.",
+  excel:
+    'Excel (.xlsx, xlsx-template): {field} or {client.name} in a cell for a value; {table:items.field} in a row repeats that row for each item of items. One pair of braces, as in Word.',
+} as const;
+
+/** What a `file.fillTemplate` `template` names: an imported project file, or a deprecated templates-table id. */
+export type FileTemplateReference =
+  | { kind: 'file'; path: string }
+  | { kind: 'template-id'; id: string }
+  | { kind: 'revision-id'; id: string }
+  | { kind: 'path'; path: string }
+  /** An imported project file of a type file.fillTemplate does not fill (`style.md`), or a skill. */
+  | { kind: 'wrong-file'; path: string }
+  | { kind: 'invalid'; value: unknown };
+
+/**
+ * Read a `file.fillTemplate` `template`. The value a workflow gets when it imports a .docx or .xlsx file
+ * (`import offerLetter from './offer-letter.docx'`, a `ProjectFileReference`) names the file by its project
+ * path; `tmpl_...` and `tmpr_...` are ids of the deprecated templates table, kept so that converted 0.25
+ * workflows run. A path string is not a reference: the workflow imports the file.
+ */
+// TODO(1.3.0): remove with the 0.25 API layer: tmpl_/tmpr_ ids and the /v1/templates routes (docs/VUB_1_0_HANDOVER.md section 8).
+export function parseFileTemplateReference(value: unknown): FileTemplateReference {
+  const reference = ProjectFileReferenceSchema.safeParse(value);
+  if (reference.success)
+    return reference.data.kind === 'file' && TEMPLATE_FILE.test(reference.data.path)
+      ? { kind: 'file', path: reference.data.path }
+      : { kind: 'wrong-file', path: reference.data.path };
+  if (typeof value !== 'string') return { kind: 'invalid', value };
+  if (value.startsWith(`${ID_PREFIXES.TEMPLATE}_`)) return { kind: 'template-id', id: value };
+  if (value.startsWith(`${ID_PREFIXES.TEMPLATE_REVISION}_`))
+    return { kind: 'revision-id', id: value };
+  if (/\.(docx|xlsx)$/i.test(value) || value.startsWith('./') || value.startsWith('../'))
+    return { kind: 'path', path: value };
+  return { kind: 'invalid', value };
+}
+
+/** How to name a File template, for messages: import the file. */
+export const FILE_TEMPLATE_HOW =
+  "import the .docx or .xlsx file (import offerLetter from './offer-letter.docx') and pass it: template: offerLetter";
+
+/**
+ * transform.template - Fill DOCX or XLSX template with data (SDK 1.0: `file.fillTemplate`).
  * Config goes in step.with
  */
 export const TransformTemplateConfigSchema = z
   .object({
     templateId: TemplateIdSchema.optional().describe(
-      'Workspace template ID (tmpl_...) from the Templates table (DOCX or XLSX). Git agent templates cannot be referenced here. File IDs (file_...) are not accepted. Mutually exclusive with `template`.'
+      'Deprecated: a templates-table ID (tmpl_...). Kept so that converted 0.25 workflows run; new workflows import the .docx or .xlsx file and pass it as `template`. Mutually exclusive with `template`.'
     ),
     template: z
-      .string()
+      .union([ProjectFileReferenceSchema, z.string()])
       .optional()
       .describe(
-        'Local DOCX or XLSX path relative to the workflow YAML (e.g. ./templates/foo.xlsx). CLI push keeps the real path inside the workflow project unless you pass --allow-external-templates, uploads unmatched files as new tmpl_ resources, and does not rewrite the source YAML. Mutually exclusive with templateId.'
+        "A .docx or .xlsx file of the project, imported (import offerLetter from './offer-letter.docx'). A run fills the file as of its own project build. Mutually exclusive with templateId."
       ),
     templateRevisionId: TemplateRevisionIdSchema.optional().describe(
-      'Immutable template revision ID (tmpr_...). Pin this when executions must keep using the same template bytes after replacements. Requires templateId; local `template` paths are pinned automatically on push.'
+      'Deprecated: an immutable templates-table revision ID (tmpr_...). Kept so that converted 0.25 workflows that pinned one run. Not used with `template`.'
     ),
     data: z
       .record(z.string(), z.unknown())
@@ -1087,7 +1144,7 @@ export const TransformTemplateConfigSchema = z
       .string()
       .optional()
       .describe(
-        'Output filename - supports {{field}} syntax; .docx or .xlsx extension is added if omitted'
+        'Output filename. Compute dynamic names in a code step; the document extension is added if omitted.'
       ),
     highlightNotFound: z
       .boolean()
@@ -1106,42 +1163,46 @@ export const TransformTemplateConfigSchema = z
   })
   .superRefine((value, ctx) => {
     const hasId = typeof value.templateId === 'string' && value.templateId.length > 0;
-    const hasPath = typeof value.template === 'string' && value.template.length > 0;
-    if (hasId && hasPath) {
+    const hasRevision =
+      typeof value.templateRevisionId === 'string' && value.templateRevisionId.length > 0;
+    const hasTemplate =
+      value.template !== undefined && !(typeof value.template === 'string' && !value.template);
+    if (hasTemplate && (hasId || hasRevision)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'Set templateId or template, not both',
+        message: 'Set template (an imported .docx or .xlsx file) or templateId, not both',
         path: ['template'],
       });
     }
-    if (!hasId && !hasPath) {
+    if (!hasId && !hasRevision && !hasTemplate) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message:
-          'Provide templateId (tmpl_…) or a local template path such as ./templates/letter.docx',
-        path: ['templateId'],
-      });
-    }
-    if (hasPath && !isLocalTemplatePath(value.template!)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message:
-          'template must be a relative .docx or .xlsx path (e.g. ./templates/foo.xlsx), not an absolute path or tmpl_/file_ id',
+        message: `Provide template: ${FILE_TEMPLATE_HOW}`,
         path: ['template'],
       });
     }
-    if (hasPath && value.templateRevisionId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message:
-          'templateRevisionId requires templateId. Local template paths are pinned to the current revision on push.',
-        path: ['templateRevisionId'],
-      });
+    if (hasTemplate) {
+      const ref = parseFileTemplateReference(value.template);
+      // A string is a deprecated id here; the worker maps tmpl_/tmpr_ to templateId before this check.
+      if (ref.kind !== 'file' && ref.kind !== 'template-id' && ref.kind !== 'revision-id')
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            ref.kind === 'path'
+              ? `template takes an imported file, not a path: ${FILE_TEMPLATE_HOW}`
+              : ref.kind === 'wrong-file'
+                ? `template takes a .docx or .xlsx file; ${ref.path} is not one`
+                : `template must be a File template: ${FILE_TEMPLATE_HOW}`,
+          path: ['template'],
+        });
     }
   });
 
 export const TransformTemplateOutputSchema = z.object({
   fileId: z.string().describe('File ID from files table'),
+  filename: z.string().describe('Filename of the produced file'),
+  mimeType: z.string().describe('MIME type of the produced file'),
+  size: z.number().int().min(0).describe('Size of the produced file in bytes'),
 });
 
 /**
@@ -1157,7 +1218,10 @@ export const TransformPdfEmbedConfigSchema = z.object({
     .string()
     .describe('Parse result - template expression e.g. {{steps.parse.output}}'),
   // Output options
-  outputFilename: z.string().optional().describe('Output filename - supports {{filename}} syntax'),
+  outputFilename: z
+    .string()
+    .optional()
+    .describe('Output filename. Defaults to the source filename with a -searchable.pdf suffix.'),
   confidenceThreshold: z
     .number()
     .min(0)
@@ -1169,6 +1233,9 @@ export const TransformPdfEmbedConfigSchema = z.object({
 
 export const TransformPdfEmbedOutputSchema = z.object({
   fileId: z.string().describe('File ID from files table'),
+  filename: z.string().describe('Filename of the produced file'),
+  mimeType: z.string().describe('MIME type of the produced file'),
+  size: z.number().int().min(0).describe('Size of the produced file in bytes'),
   pageCount: z.number().describe('Number of pages in the output PDF'),
   wordCount: z.number().describe('Number of words embedded'),
   text: z.string().describe('Extracted text from the document'),
@@ -1605,6 +1672,51 @@ export const TransformScriptConfigSchema = z
     }
   });
 
+/**
+ * transform.custom - a custom step: one `createStep` from a TypeScript workflow,
+ * run in the run's sandbox (async, imports, npm packages, network).
+ * Produced by the workflows-as-code compiler, not written by hand.
+ */
+export const SANDBOX_BUNDLE_MAX_BYTES = 10 * 1024 * 1024;
+
+export const TransformCustomConfigSchema = z.object({
+  step: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9_-]*$/, 'step ids are lowercase letters, digits, "_" or "-"')
+    .describe('Id of the custom step inside the bundle.'),
+  input: z
+    .unknown()
+    .optional()
+    .describe('Step input. Template expressions are resolved before the step runs.'),
+  env: z
+    .record(z.string().regex(/^[A-Z][A-Z0-9_]*$/), z.unknown())
+    .optional()
+    .describe(
+      'Variables the step declares, as `{ NAME: "{{ env.NAME }}" }`. Resolved values reach the step as `env`, not as input.'
+    ),
+  bundleSha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .describe(
+      "SHA-256 of the compiled bundle in the workflow's `bundles` map that holds this step."
+    ),
+  outputSchema: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe('JSON Schema the step output must match.'),
+  timeout: z
+    .number()
+    .int()
+    .positive()
+    .max(15 * 60 * 1000)
+    .optional()
+    .describe('Max execution time in milliseconds (default: 60000)'),
+});
+
+export const TransformCustomOutputSchema = z
+  .unknown()
+  .describe('Value returned by the custom step, validated against `outputSchema`.');
+
 export const TransformScriptOutputSchema = z
   .unknown()
   .describe(
@@ -1891,74 +2003,120 @@ export const ActionHttpOutputSchema = z.object({
 });
 
 /**
- * action.invoke-workflow - Invoke another workflow
+ * The longest `timeout` an invoked child run may have: 30 days. A longer wait belongs to a human review (which
+ * pauses durably, with no timeout). The platform also clamps a stored larger value to this, so a parent's
+ * deadline (its child's start plus the timeout) always fits a date.
+ */
+export const MAX_INVOKE_TIMEOUT_MS = 30 * 24 * 60 * 60_000;
+
+/**
+ * action.invoke - Run another automation (a workflow or an agent) and return its output.
  * Config goes in step.with
  */
-export const ActionInvokeWorkflowConfigSchema = z
+export const ActionInvokeConfigSchema = z
   .object({
+    target: z
+      .string()
+      .min(1)
+      .describe(
+        'Automation to run: `workflows.<name or wf_ id>[@<version>]` or `agents.<slug>[@<version>]`. The `workflows.` / `agents.` prefix must be written literally; the rest may be a template (e.g. `workflows.{{ input.kind }}`). A workflow version is `latest` (default: its current version, so every save of the target goes live here), an exact tag (`1.2.3`), a range (`^1`, `1.2.x`, `~1.2.3`, `>=1 <3`; the highest released tag that matches, never a candidate) or a version id; it is a literal, not a template, and is checked when the workflow is saved. An agent without a version runs its latest version; the agent run records the version that ran.'
+      ),
     tags: z
       .union([z.string().min(1), z.array(z.string().min(1)).max(100)])
       .optional()
       .describe(
-        'Child mode only. One tag or a list. Supports templates resolving to a string or string array. Tags are not inherited.'
+        'Child runs only. One tag or a list. Supports templates resolving to a string or string array. Tags are not inherited.'
       ),
-    workflow: z
-      .string()
-      .min(1)
-      .optional()
-      .describe('Workflow to invoke — definition name or wf_ id (tenant-scoped)'),
-    workflowId: z
-      .string()
-      .min(1)
-      .optional()
-      .describe('Legacy alias for workflow when the value is a wf_ id'),
-    version: WorkflowRunVersionRefSchema.optional().describe(
-      'Version of the invoked workflow. Default `latest` (its current version, so every save of the target goes live here). An exact tag (`1.2.3`), a range (`^1`, `1.2.x`, `~1.2.3`; the highest released tag that matches, never a candidate), or a version id. A literal, not a template; checked when the workflow is saved.'
-    ),
     execution: z
       .enum(['inline', 'child'])
       .optional()
       .describe(
-        'inline: run target steps in this execution (default). child: spawn a separate run with lineage.'
+        'Workflows: inline runs the target steps in this execution (default); child spawns a separate run with lineage. Agents always run as a child.'
       ),
     input: z
-      .record(z.string(), z.unknown())
+      .union([z.record(z.string(), z.unknown()), z.string()])
       .optional()
-      .describe("Input record keyed by the invoked workflow's declared inputs"),
+      .describe(
+        "Input record keyed by the target's declared inputs (a workflow's inputs or an agent's input schema), or one template that resolves to that object (e.g. `{{ steps.review.output }}`)"
+      ),
     wait: z
       .boolean()
       .optional()
       .describe(
-        'Child mode only. Wait for the invoked workflow to complete and return its output (default: true). Set false for fire-and-forget.'
+        'Workflow child runs only. Wait for the child to complete and return its output (default: true). Set false for fire-and-forget. Agent runs are always awaited.'
       ),
     timeout: z
       .number()
+      .int()
+      .positive()
+      .max(MAX_INVOKE_TIMEOUT_MS)
       .optional()
       .describe(
-        'Child mode only. Max wait time in ms while the child is queued or running (default: 300000). The deadline is stored with the invocation and survives worker restarts; expiry makes the parent eligible to resume and report the timeout. Once the child pauses for human review, the parent pauses durably instead of using this timeout.'
+        'Child runs only. Max wait time in ms while the child is queued or running (default: 300000; at most 2592000000, 30 days). The deadline survives worker restarts; when it passes, the child is cancelled and the step fails. Once a child workflow pauses for human review, the parent pauses durably instead of using this timeout.'
+      ),
+    maxTurns: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        "Agents only. Lower the agent's model-turn limit for this call; it can never raise the agent's own limit."
       ),
     pollInterval: z
       .number()
       .optional()
       .describe(
-        'Child mode only. Accepted for compatibility. Durable child waits no longer poll or occupy a worker slot.'
+        'Child runs only. Accepted for compatibility. Durable child waits no longer poll or occupy a worker slot.'
       ),
   })
   .superRefine((data, ctx) => {
-    const hasWorkflow = typeof data.workflow === 'string' && data.workflow.length > 0;
-    const hasWorkflowId = typeof data.workflowId === 'string' && data.workflowId.length > 0;
-    if (hasWorkflow && hasWorkflowId) {
+    const target = parseInvokeTarget(data.target);
+    if (!target) {
+      const bare = typeof data.target === 'string' ? data.target.trim() : '';
       ctx.addIssue({
         code: 'custom',
-        message: 'Cannot set both workflow and workflowId',
-        path: ['workflow'],
+        message:
+          bare === 'agents.'
+            ? 'Select an agent to run'
+            : bare === 'workflows.' || bare === ''
+              ? 'Select a workflow to run'
+              : 'target must start with workflows. or agents. (e.g. workflows.invoice-extraction or agents.contract-reviewer@3)',
+        path: ['target'],
       });
+      return;
     }
-    if (!hasWorkflow && !hasWorkflowId) {
+    if (target.kind === 'agent') {
+      if (data.execution === 'inline') {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Agents always run as a child run; remove execution: inline',
+          path: ['execution'],
+        });
+      }
+      if (data.wait === false) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Agent runs are always awaited; remove wait: false',
+          path: ['wait'],
+        });
+      }
+      return;
+    }
+    if (target.version !== undefined) {
+      const version = StoredWorkflowVersionRefSchema.safeParse(target.version);
+      if (!version.success) {
+        ctx.addIssue({
+          code: 'custom',
+          message: version.error.issues[0]?.message ?? 'Invalid workflow version',
+          path: ['target'],
+        });
+      }
+    }
+    if (data.maxTurns !== undefined) {
       ctx.addIssue({
         code: 'custom',
-        message: 'workflow or workflowId is required',
-        path: ['workflow'],
+        message: 'maxTurns is only supported for agent targets',
+        path: ['maxTurns'],
       });
     }
     const mode = data.execution === 'child' ? 'child' : 'inline';
@@ -1993,10 +2151,10 @@ export const ActionInvokeWorkflowConfigSchema = z
     }
   });
 
-export const ActionInvokeWorkflowOutputSchema = z
+export const ActionInvokeOutputSchema = z
   .record(z.string(), z.unknown())
   .describe(
-    "When wait is true, the invoked workflow's declared output fields are flattened to the top level alongside a `files` array — reference them as {{ steps.<invoke>.output.<field> }} (there is no `.data` or `.result` wrapper). When wait is false, execution metadata. CLI authors can run `eigenpal workflow schema <workflow-id>` to inspect resolved fields; Studio builder agents can call `get_workflow_output_schema`."
+    "Agents: the agent's output (its declared output schema, or `{ text }` when it declares none). Workflows: when wait is true, the invoked workflow's declared output fields are flattened to the top level alongside a `files` array; reference them as {{ steps.<invoke>.output.<field> }} (there is no `.data` or `.result` wrapper). When wait is false, execution metadata. CLI authors can run `eigenpal automations get <automation>` to inspect resolved fields (`outputSchema`); Studio builder agents can call `get_workflow_output_schema`."
   );
 
 /**
@@ -2027,7 +2185,7 @@ export const ActionWebsiteReaderOutputSchema = z.object({
 });
 
 /**
- * action.email - Send an email via a tenant email server (`ems_…`).
+ * action.email - Send an email via an organization email server (`ems_…`).
  * Config goes in step.with. Recipient fields accept a single address/template,
  * a comma-separated list, or an array. At most 10 recipients combined across
  * to, cc, and bcc; template expressions count as one slot at authoring time.
@@ -2330,6 +2488,17 @@ const FILE_OUTPUT_RETRY_CAPABILITY: StepRetryCapability = {
   automaticCategories: [],
 };
 
+// Sandboxed code may call external systems, so it is replayed only when the
+// step itself asks for retries (`retry` on the step; workflow defaults do not
+// apply). Each attempt receives the same idempotency key. Steps the compiler
+// generates (map, branch conditions, outputs) ask for `automatic`, which the
+// worker applies to sandbox failures and timeouts only, never to a throw.
+const CUSTOM_RETRY_CAPABILITY: StepRetryCapability = {
+  replaySafety: 'safe',
+  automaticCategories: ['timeout', 'rate_limited', 'temporarily_unavailable', 'unknown'],
+  stepPolicyOnly: true,
+};
+
 export const STEP_RETRY_CAPABILITIES: Record<StepType, StepRetryCapability> = {
   'ai.parse': AI_RETRY_CAPABILITY,
   'ai.parse-v2': AI_RETRY_CAPABILITY,
@@ -2352,6 +2521,7 @@ export const STEP_RETRY_CAPABILITIES: Record<StepType, StepRetryCapability> = {
   'transform.xlsx-to-json': FILE_OUTPUT_RETRY_CAPABILITY,
   'transform.json-to-xlsx': FILE_OUTPUT_RETRY_CAPABILITY,
   'transform.script': DETERMINISTIC_RETRY_CAPABILITY,
+  'transform.custom': CUSTOM_RETRY_CAPABILITY,
   'transform.text-chunker': DETERMINISTIC_RETRY_CAPABILITY,
   'transform.regex-extract': DETERMINISTIC_RETRY_CAPABILITY,
   'transform.archive-list': DETERMINISTIC_RETRY_CAPABILITY,
@@ -2361,7 +2531,7 @@ export const STEP_RETRY_CAPABILITIES: Record<StepType, StepRetryCapability> = {
     replaySafety: 'requires-idempotency',
     automaticCategories: ['timeout', 'rate_limited', 'temporarily_unavailable'],
   },
-  'action.invoke-workflow': {
+  'action.invoke': {
     replaySafety: 'requires-idempotency',
     automaticCategories: ['timeout', 'temporarily_unavailable'],
   },
@@ -2411,8 +2581,9 @@ export const STEP_SCHEMAS: Record<StepType, StepSchemaDefinition> = {
   'ai.extract': {
     type: 'ai.extract',
     category: 'ai',
-    name: 'Extract Data',
-    description: 'Extract structured data from text using AI with a JSON schema',
+    name: 'Structured Data',
+    description:
+      'Turn text into structured data with AI, shaped by a JSON schema: extract fields, summarize, group or answer questions',
     configSchema: AiExtractConfigSchema,
     outputSchema: AiExtractOutputSchema,
     configInWith: true,
@@ -2462,7 +2633,7 @@ export const STEP_SCHEMAS: Record<StepType, StepSchemaDefinition> = {
     category: 'ai',
     name: 'Inspect Pages (Vision)',
     description:
-      'Inspect rendered page images with a vision model and return structured JSON matching a schema. The visual counterpart to Extract Data: use it for conclusions that live in the pixels rather than the text (is the document signed? are the photos usable?). Renders PDF, image, or Office/Word inputs; route to specific pages with an ai.split page range to keep it cheap.',
+      'Inspect rendered page images with a vision model and return structured JSON matching a schema. The visual counterpart to Structured Data: use it for conclusions that live in the pixels rather than the text (is the document signed? are the photos usable?). Renders PDF, image, or Office/Word inputs; route to specific pages with an ai.split page range to keep it cheap.',
     configSchema: AiVisionConfigSchema,
     outputSchema: AiVisionOutputSchema,
     configInWith: true,
@@ -2539,7 +2710,7 @@ export const STEP_SCHEMAS: Record<StepType, StepSchemaDefinition> = {
     category: 'transform',
     name: 'Fill Template',
     description:
-      'Fill a DOCX or XLSX workspace template with data from previous steps. Reference a tmpl_... id, or a local ./templates/file.xlsx path (CLI push uploads it). Git agent templates use the fill-template skill instead and cannot be referenced here. File IDs (file_...) are not accepted. Placeholders are auto-detected. In the Office file use {placeholder} and {table:array.prop}; {{placeholder}} in an XLSX file is rejected ({{ }} is YAML Liquid only).',
+      "Fill a Word (.docx) or Excel (.xlsx) File template of the project with data from previous steps. Import the file and pass it in `template` (import offerLetter from './offer-letter.docx'). A run fills the template as its own build has it. In the file use {placeholder} and {table:array.prop}; {{placeholder}} in an XLSX file is rejected. Deprecated: a templates-table id (tmpl_...) still runs until 1.3.0.",
     configSchema: TransformTemplateConfigSchema,
     outputSchema: TransformTemplateOutputSchema,
     configInWith: true,
@@ -2591,6 +2762,16 @@ export const STEP_SCHEMAS: Record<StepType, StepSchemaDefinition> = {
       "Execute a TypeScript function in a QuickJS sandbox. Input keys become function parameters in any order, and the required `: R` return-type annotation IS this step's output schema: `inputs: { items, taxRate }` accepts `function script(taxRate: …, items: …): R { … }`.",
     configSchema: TransformScriptConfigSchema,
     outputSchema: TransformScriptOutputSchema,
+    configInWith: true,
+  },
+  'transform.custom': {
+    type: 'transform.custom',
+    category: 'transform',
+    name: 'Step',
+    description:
+      'A step (`createStep`) from a TypeScript workflow, run in a sandbox. It may be async, import helpers and npm packages, and call the network. Written by the workflow compiler.',
+    configSchema: TransformCustomConfigSchema,
+    outputSchema: TransformCustomOutputSchema,
     configInWith: true,
   },
   'transform.text-chunker': {
@@ -2655,13 +2836,13 @@ export const STEP_SCHEMAS: Record<StepType, StepSchemaDefinition> = {
     outputSchema: ActionHttpOutputSchema,
     configInWith: true,
   },
-  'action.invoke-workflow': {
-    type: 'action.invoke-workflow',
+  'action.invoke': {
+    type: 'action.invoke',
     category: 'action',
-    name: 'Invoke Workflow',
-    description: 'Execute another workflow and return its output',
-    configSchema: ActionInvokeWorkflowConfigSchema,
-    outputSchema: ActionInvokeWorkflowOutputSchema,
+    name: 'Invoke',
+    description: 'Run another workflow or an agent and return its output',
+    configSchema: ActionInvokeConfigSchema,
+    outputSchema: ActionInvokeOutputSchema,
     configInWith: true,
   },
   'action.website-reader': {
@@ -2738,6 +2919,9 @@ export const STEP_SCHEMAS: Record<StepType, StepSchemaDefinition> = {
     description: 'Pause workflow execution for a specified duration',
     configSchema: ControlWaitConfigSchema,
     outputSchema: ControlWaitOutputSchema,
+    // YAML: `duration` (a number) on the step. The SDK's step('control.wait',
+    // { with: { duration } }) writes it under `with`, where it may be a
+    // template; the worker reads both (flow-wait.ts).
     configInWith: false,
   },
   'control.human_review': {

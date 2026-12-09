@@ -1,4 +1,4 @@
-import { isFileReferenceSentinel } from './files/scoped-file-ref';
+import { collectFileReferenceSentinels, isFileReferenceSentinel } from './files/scoped-file-ref';
 import {
   HUMAN_REVIEW_LIMITS,
   type HumanReviewFile,
@@ -63,6 +63,31 @@ export function normalizeHumanReviewFiles(files: readonly HumanReviewFile[]): Hu
     }
   }
   return [...byId.values()];
+}
+
+/**
+ * The task's files in the order the run's input lists them (`receipts: [receipt-1, receipt-2]`), then
+ * the rest (attachments) as they were. Stored tasks list them by storage key, which carries each
+ * file's random id, so a reviewer opened receipt-3 first. A file matches an input reference when the
+ * reference names its artifact path (`input/<field>/<file id>-<name>`).
+ */
+export function orderHumanReviewFilesByInput<T extends Pick<HumanReviewFile, 'artifactPath'>>(
+  files: readonly T[],
+  triggerInput: unknown
+): T[] {
+  const refs = collectFileReferenceSentinels(triggerInput).flatMap((match) =>
+    '$file' in match.ref ? [match.ref.$file.replace(/\\/g, '/').replace(/^\/+/, '')] : []
+  );
+  if (refs.length === 0) return [...files];
+  const rank = (file: T): number => {
+    const path = file.artifactPath.replace(/\\/g, '/');
+    const index = refs.findIndex((ref) => path === ref || path.endsWith(`/${ref}`));
+    return index === -1 ? Number.POSITIVE_INFINITY : index;
+  };
+  return files
+    .map((file, index) => ({ file, index, rank: rank(file) }))
+    .sort((a, b) => (a.rank === b.rank ? a.index - b.index : a.rank - b.rank))
+    .map((entry) => entry.file);
 }
 
 export function humanReviewRunInputFieldNames(files: readonly HumanReviewFile[]): Set<string> {

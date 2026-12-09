@@ -248,6 +248,46 @@ export const S3_PATH_GRAMMAR = {
       },
     },
   },
+  // Compiled code bundles and TypeScript source of workflow versions, stored
+  // once per tenant by SHA-256 of the content (packages/types/src/workflow/
+  // code-artifacts.ts). Versions and run snapshots carry only the hash; the
+  // `workflow_artifacts` table records each object. Content-addressed keys are
+  // never overwritten with different bytes.
+  'workflow-artifacts': {
+    $sha256: PATH_LEAF,
+  },
+  // Git LFS objects of the organization's repositories (dataset files), stored once per tenant by the
+  // SHA-256 of their bytes, which is the LFS object id. `lfs_objects` records which repository may read
+  // which object. Content-addressed keys are never overwritten with different bytes.
+  // `incoming/<repository key>/<sha256>` is where a direct (signed URL) upload lands first: only the
+  // repository that asked for the upload can write there, so its bytes prove it holds the file before
+  // the object is copied to its shared key. Swept by the app (`sweepLfsUploads`).
+  'lfs-objects': {
+    $sha256: PATH_LEAF,
+    incoming: {
+      $repositoryKey: { $sha256: PATH_LEAF },
+    },
+  },
+  // Per project. `sources/<commit>`: the source snapshot of a build that holds agents (the
+  // publication commit's tree as tar.gz), which an agent run's sandbox unpacks instead of cloning
+  // Git; every installation. What an installation without EigenPal Git (self-hosted, its projects on
+  // their route's Git host) keeps besides: each server build's stored result by its publication
+  // commit (`builds/<commit>`: the manifest and compiled files, written once, read on activation and
+  // in pull request checks), and the 1.0 cutover's converted history as a Git bundle, read by the
+  // adoption that pushes it to the project's branch (`migration.bundle`). `resources/<commit>`: the
+  // shared resources (folders with a knowledge.ts, rule.ts, skill.ts or template.ts, anywhere) a build compiled, by its publication
+  // commit, which Studio's shared resources pages read; every installation. `resource-files/<commit>/<sha256>`:
+  // the bytes of a File template that build captured, one object per file, kept apart from that JSON so a
+  // template of up to 5 MB is read only by the run that fills it.
+  projects: {
+    $projectId: {
+      builds: { $commit: PATH_LEAF },
+      sources: { $commit: PATH_LEAF },
+      resources: { $commit: PATH_LEAF },
+      'resource-files': { $commit: { $sha256: PATH_LEAF } },
+      'migration.bundle': PATH_LEAF,
+    },
+  },
   // Process Discovery recordings, sources and upload staging. `recording.json` is the validated portable
   // index (absent for plain video or audio uploads until the worker derives
   // one); `media/` holds every file it references, one object per file, plus
@@ -906,6 +946,101 @@ function createBuilder<Node extends PathNode>(
 }
 
 export const rootS3Path = createBuilder(S3_PATH_GRAMMAR, []) as RootS3PathBuilder;
+
+/**
+ * Bucket key of one workflow code artifact (`tenants/<tenantId>/workflow-artifacts/<sha256>`).
+ * The hash comes from a stored definition, so it is checked to be a lowercase
+ * hex SHA-256 here rather than trusted as a path segment.
+ */
+export function workflowArtifactS3Path(tenantId: string, sha256: string): string {
+  if (!PARSE_CACHE_DIGEST_RX.test(sha256)) {
+    throw new Error('workflow artifact hash must be a 64-char lowercase hex SHA-256');
+  }
+  return rootS3Path('workflow-artifacts/:sha256', { tenantId, sha256 });
+}
+
+/** Bucket key of one Git LFS object (`tenants/<tenantId>/lfs-objects/<sha256>`). */
+export function lfsObjectS3Path(tenantId: string, oid: string): string {
+  if (!PARSE_CACHE_DIGEST_RX.test(oid)) {
+    throw new Error('an LFS object id must be a 64-char lowercase hex SHA-256');
+  }
+  return rootS3Path('lfs-objects/:sha256', { tenantId, sha256: oid });
+}
+
+const COMMIT_RX = /^[a-f0-9]{40}$/;
+
+/**
+ * Bucket key of a server build's stored result on an installation without EigenPal Git
+ * (`tenants/<tenantId>/projects/<projectId>/builds/<publication commit>`).
+ */
+export function projectBuildS3Path(tenantId: string, projectId: string, commit: string): string {
+  if (!COMMIT_RX.test(commit)) throw new Error('a publication commit must be a 40-char hex SHA-1');
+  return rootS3Path('projects/:projectId/builds/:commit', { tenantId, projectId, commit });
+}
+
+/**
+ * Bucket key of a build's source snapshot for agent runs
+ * (`tenants/<tenantId>/projects/<projectId>/sources/<commit>`, the commit's tree as tar.gz).
+ */
+export function projectSourceS3Path(tenantId: string, projectId: string, commit: string): string {
+  if (!COMMIT_RX.test(commit)) throw new Error('a source commit must be a 40-char hex SHA-1');
+  return rootS3Path('projects/:projectId/sources/:commit', { tenantId, projectId, commit });
+}
+
+/**
+ * Bucket key of the shared resources a build compiled
+ * (`tenants/<tenantId>/projects/<projectId>/resources/<publication commit>`, JSON).
+ */
+export function projectResourcesS3Path(
+  tenantId: string,
+  projectId: string,
+  commit: string
+): string {
+  if (!COMMIT_RX.test(commit)) throw new Error('a publication commit must be a 40-char hex SHA-1');
+  return rootS3Path('projects/:projectId/resources/:commit', { tenantId, projectId, commit });
+}
+
+/**
+ * Bucket key of one file a build's shared resources hold apart from their JSON (a File template's bytes)
+ * (`tenants/<tenantId>/projects/<projectId>/resource-files/<publication commit>/<sha256>`).
+ */
+export function projectResourceFileS3Path(
+  tenantId: string,
+  projectId: string,
+  commit: string,
+  sha256: string
+): string {
+  if (!COMMIT_RX.test(commit)) throw new Error('a publication commit must be a 40-char hex SHA-1');
+  if (!PARSE_CACHE_DIGEST_RX.test(sha256))
+    throw new Error('a resource file digest must be a 64-char lowercase hex SHA-256');
+  return rootS3Path('projects/:projectId/resource-files/:commit/:sha256', {
+    tenantId,
+    projectId,
+    commit,
+    sha256,
+  });
+}
+
+/** Bucket key of the 1.0 cutover's history bundle of a project (installations without EigenPal Git). */
+export function projectMigrationBundleS3Path(tenantId: string, projectId: string): string {
+  return rootS3Path('projects/:projectId/migration.bundle', { tenantId, projectId });
+}
+
+/**
+ * Where one repository's direct upload of an LFS object lands before verify copies it to
+ * `lfsObjectS3Path` (`tenants/<tenantId>/lfs-objects/incoming/<repository key>/<sha256>`). The
+ * repository key is the SHA-256 of the repository path, so any path fits one segment.
+ */
+export function lfsIncomingS3Path(tenantId: string, repositoryKey: string, oid: string): string {
+  if (!PARSE_CACHE_DIGEST_RX.test(oid) || !PARSE_CACHE_DIGEST_RX.test(repositoryKey)) {
+    throw new Error('an LFS object id and repository key must be 64-char lowercase hex SHA-256');
+  }
+  return rootS3Path('lfs-objects/incoming/:repositoryKey/:sha256', {
+    tenantId,
+    repositoryKey,
+    sha256: oid,
+  });
+}
 
 /** Longest single segment a dataset example file path may carry (S3 caps whole keys at 1024 bytes). */
 const DATASET_FILE_SEGMENT_MAX_LENGTH = 255;

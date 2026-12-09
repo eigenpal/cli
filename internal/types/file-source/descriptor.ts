@@ -257,13 +257,13 @@ export const GPFS_FILE_SOURCE_DESCRIPTOR: FileSourceDescriptor = {
   ],
 };
 
-/** VUB Document Archive SOAP getContent connector. */
-export const VUB_DOCUMENT_ARCHIVE_FILE_SOURCE_NAME = 'vub-document-archive';
+/** Document archive SOAP getContent connector. */
+export const DOCUMENT_ARCHIVE_FILE_SOURCE_NAME = 'document-archive';
 
-export const VUB_DOCUMENT_ARCHIVE_FILE_SOURCE_DESCRIPTOR: FileSourceDescriptor = {
-  name: VUB_DOCUMENT_ARCHIVE_FILE_SOURCE_NAME,
-  label: 'VUB Document Archive',
-  description: 'Fetch documents from the VUB Document Archive by object store and document ID.',
+export const DOCUMENT_ARCHIVE_FILE_SOURCE_DESCRIPTOR: FileSourceDescriptor = {
+  name: DOCUMENT_ARCHIVE_FILE_SOURCE_NAME,
+  label: 'Document archive',
+  description: 'Fetch documents from a SOAP document archive by object store and document ID.',
   referenceFormat: 'objectStore/documentId',
   referenceParts: { container: 'objectStore', id: 'documentId' },
   supportsMetadata: true,
@@ -310,7 +310,7 @@ export const VUB_DOCUMENT_ARCHIVE_FILE_SOURCE_DESCRIPTOR: FileSourceDescriptor =
       label: 'Endpoint URL',
       type: 'string',
       required: true,
-      placeholder: 'https://tace-t.vub.sk/ace/gateway?env=t',
+      placeholder: 'https://archive-gateway.example.com/ace/gateway',
       description: 'The HTTPS gateway for the Document Archive getContent operation.',
     },
     allowedContainersField('object stores'),
@@ -551,7 +551,7 @@ export const BUILTIN_FILE_SOURCE_DESCRIPTORS: readonly FileSourceDescriptor[] = 
   GPFS_FILE_SOURCE_DESCRIPTOR,
   S3_FILE_SOURCE_DESCRIPTOR,
   AZURE_BLOB_FILE_SOURCE_DESCRIPTOR,
-  VUB_DOCUMENT_ARCHIVE_FILE_SOURCE_DESCRIPTOR,
+  DOCUMENT_ARCHIVE_FILE_SOURCE_DESCRIPTOR,
 ];
 
 /** Look up a built-in descriptor by resolver name. */

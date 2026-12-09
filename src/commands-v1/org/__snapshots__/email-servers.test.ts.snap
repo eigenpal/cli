@@ -1,0 +1,140 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`email-servers list and get list maps offset paging onto the cursor 1`] = `
+{
+  "items": [
+    {
+      "from": "noreply@example.com",
+      "host": "smtp.example.com",
+      "id": "ems_smtp1",
+      "kind": "smtp",
+      "name": "outbox",
+      "status": "enabled",
+      "updatedAt": "2026-11-01T10:00:00.000Z",
+      "url": "http://eigenpal.test/settings/email-servers",
+    },
+    {
+      "from": "alerts@example.com",
+      "host": null,
+      "id": "ems_resend1",
+      "kind": "resend",
+      "name": "alerts",
+      "status": "disabled",
+      "updatedAt": "2026-11-02T10:00:00.000Z",
+      "url": "http://eigenpal.test/settings/email-servers",
+    },
+  ],
+  "nextCursor": null,
+  "warnings": [],
+}
+`;
+
+exports[`email-servers list and get get by name redacts anything secret the server might leak 1`] = `
+{
+  "apiKeySet": null,
+  "caPemSet": false,
+  "createdAt": "2026-11-01T10:00:00.000Z",
+  "enabled": true,
+  "fromEmail": "noreply@example.com",
+  "fromName": "EigenPal",
+  "host": "smtp.example.com",
+  "id": "ems_smtp1",
+  "kind": "smtp",
+  "name": "outbox",
+  "passwordSet": true,
+  "port": 587,
+  "security": "starttls",
+  "status": "enabled",
+  "updatedAt": "2026-11-01T10:00:00.000Z",
+  "url": "http://eigenpal.test/settings/email-servers",
+  "username": "mailer",
+  "warnings": [],
+}
+`;
+
+exports[`email-servers set a new name creates the server from the document, secrets included, and prints none 1`] = `
+{
+  "apiKeySet": null,
+  "caPemSet": false,
+  "changed": true,
+  "created": true,
+  "createdAt": "2026-11-01T10:00:00.000Z",
+  "enabled": true,
+  "fromEmail": "noreply@example.com",
+  "fromName": "EigenPal",
+  "host": "smtp.example.com",
+  "id": "ems_smtp1",
+  "kind": "smtp",
+  "name": "outbox",
+  "next": [
+    "eigenpal email-servers test outbox --to <address>",
+  ],
+  "passwordSet": true,
+  "port": 587,
+  "security": "starttls",
+  "status": "enabled",
+  "updatedAt": "2026-11-01T10:00:00.000Z",
+  "url": "http://eigenpal.test/settings/email-servers",
+  "username": "mailer",
+  "warnings": [],
+}
+`;
+
+exports[`email-servers test and delete test sends to --to and reports the check 1`] = `
+{
+  "checks": [
+    {
+      "message": "Sent a test message to ops@example.com through smtp (msg_1).",
+      "name": "send",
+      "ok": true,
+    },
+  ],
+  "id": "ems_smtp1",
+  "name": "outbox",
+  "ok": true,
+  "to": "ops@example.com",
+  "warnings": [],
+}
+`;
+
+exports[`email-servers test and delete delete needs a yes, then deletes by id 1`] = `
+{
+  "changed": true,
+  "deleted": true,
+  "id": "ems_smtp1",
+  "name": "outbox",
+  "next": [
+    "eigenpal email-servers list",
+  ],
+  "warnings": [],
+}
+`;
+
+exports[`email-servers list and get list wraps the server cursor in its own 1`] = `
+{
+  "items": [
+    {
+      "from": "noreply@example.com",
+      "host": "smtp.example.com",
+      "id": "ems_smtp1",
+      "kind": "smtp",
+      "name": "outbox",
+      "status": "enabled",
+      "updatedAt": "2026-11-01T10:00:00.000Z",
+      "url": "http://eigenpal.test/settings/email-servers",
+    },
+    {
+      "from": "alerts@example.com",
+      "host": null,
+      "id": "ems_resend1",
+      "kind": "resend",
+      "name": "alerts",
+      "status": "disabled",
+      "updatedAt": "2026-11-02T10:00:00.000Z",
+      "url": "http://eigenpal.test/settings/email-servers",
+    },
+  ],
+  "nextCursor": null,
+  "warnings": [],
+}
+`;

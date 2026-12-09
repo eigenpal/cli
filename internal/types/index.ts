@@ -43,6 +43,7 @@ export {
   HUMAN_REVIEW_CONTINUATION_EXPIRED_REASON,
   HUMAN_REVIEW_FILE_ROLES,
   HUMAN_REVIEW_LIMITS,
+  HUMAN_REVIEW_LIST_STATUSES,
   HUMAN_REVIEW_REQUIRED_SELECTION_REASONS,
   HUMAN_REVIEW_SKIP_SELECTION_REASONS,
   HUMAN_REVIEW_TASK_SELECTION_POINTER,
@@ -62,6 +63,7 @@ export {
   HumanReviewJsonPointerPatternSchema,
   HumanReviewJsonPointerSchema,
   HumanReviewLineageSourceSchema,
+  HumanReviewListStatusSchema,
   HumanReviewMetadataFromSchema,
   HumanReviewNumericConfidenceSchema,
   HumanReviewRejectSchema,
@@ -84,6 +86,10 @@ export {
   encodeJsonPointerSegment,
   enrichHumanReviewFieldMetadata,
   enumerateHumanReviewLeaves,
+  humanReviewReviewsWholeRecord,
+  humanReviewSelectionReasonText,
+  humanReviewSkipsPerson,
+  humanReviewTaskReviewsWholeRecord,
   isHumanReviewAgentContinuationExpired,
   isRequiredHumanReviewSelectionReason,
   parseHumanReviewAgentToolArgs,
@@ -106,6 +112,7 @@ export {
   type HumanReviewInputProjection,
   type HumanReviewLeaf,
   type HumanReviewLineageSource,
+  type HumanReviewListStatus,
   type HumanReviewMetadataFrom,
   type HumanReviewReject,
   type HumanReviewResolvedRequest,
@@ -134,6 +141,7 @@ export {
   inferHumanReviewFileRole,
   isHumanReviewRunInputArtifactPath,
   normalizeHumanReviewFiles,
+  orderHumanReviewFilesByInput,
   projectHumanReviewInput,
 } from './human-review-input';
 export {
@@ -230,7 +238,9 @@ export {
   type ScopedFileResolver,
 } from './files/scoped-file-ref';
 export {
-  FILE_PURPOSE_BUILDER_ATTACHMENT,
+  API_FILE_UPLOAD_PURPOSES,
+  API_FILE_UPLOAD_TRANSPORTS,
+  ApiFileUploadPurposeSchema,
   FILE_PURPOSE_RUN_INPUT,
   FILE_UPLOAD_PROTECTED_STATUSES,
   FILE_UPLOAD_PURPOSES,
@@ -240,9 +250,9 @@ export {
   FileUploadPurposeSchema,
   FileUploadStatusSchema,
   FileUploadTransportSchema,
+  apiFileValue,
   canShareReusableStorageKey,
   canonicalReusableFileKey,
-  isBuilderAttachmentFilePurpose,
   isEphemeralPoolFilePurpose,
   isFileUploadProtectedStatus,
   isFileUploadTerminalStatus,
@@ -254,6 +264,8 @@ export {
   pendingFileUploadChunkKey,
   pendingFileUploadChunkPrefix,
   pendingFileUploadKey,
+  storedFilePurpose,
+  type ApiFileUploadTransport,
   type FileUploadProtectedStatus,
   type FileUploadPurpose,
   type FileUploadStatus,
@@ -317,7 +329,6 @@ export {
   StepExecutionStatusSchema,
   StepExecutionStatusValue,
   // Trigger types (how workflow is invoked)
-  TRIGGER_TYPES,
   // Template processor
   TemplateConfigSchema,
   TemplateInputSchema,
@@ -578,6 +589,8 @@ export {
   EXECUTION_STATUSES,
   NON_SUCCESS_TERMINAL_EXECUTION_STATUSES,
   RUNS_TRIGGERED_BY_SYSTEM,
+  RUN_STATES,
+  RUN_TRIGGER_TYPES,
   TERMINAL_EXECUTION_STATUSES,
   compareTriggeredByActors,
   executionPhaseDurationMs,
@@ -586,6 +599,8 @@ export {
   isNonSuccessTerminalExecutionStatus,
   isTerminalExecutionStatus,
   publicExecutionFailure,
+  publicRunTriggerType,
+  runStateOf,
   type DurableExecutionType,
   type ExecutionConcurrencyActiveStatus,
   type ExecutionFailureCategory,
@@ -597,6 +612,8 @@ export {
   type ExecutionStatus,
   type InternalExecutionFailure,
   type PublicExecutionFailure,
+  type RunState,
+  type RunTriggerKind,
   type TerminalExecutionStatus,
 } from './execution-row';
 
@@ -613,7 +630,11 @@ export {
 } from './run-expand';
 
 // Single source of truth for the LLM temperature on every model call.
-export { DETERMINISTIC_TEMPERATURE, isTemperatureRejectionMessage } from './llm-determinism';
+export {
+  DETERMINISTIC_SEED,
+  DETERMINISTIC_TEMPERATURE,
+  isTemperatureRejectionMessage,
+} from './llm-determinism';
 
 // Validation: shared AJV instance + input/output/workspace-schema helpers.
 // One module used by /run endpoints, the worker, the inference session, and
@@ -637,6 +658,7 @@ export * from './automation/triggers';
 // API path display helpers (`:id` in docs/UI vs `{id}` in OpenAPI)
 export * from './api/display-path';
 
+export * from './runs/live-output';
 export { isRunInSampleRank, runSampleRank, stringToUnitInterval } from './runs/sample-rank';
 
 // Environment variables (`{{ env.NAME }}`): schemas, reference scanner, secret masking
@@ -649,8 +671,10 @@ export * from './email-servers';
 export * from './client-certificate';
 
 // Organization-managed outbound webhook contracts
+export * from './package-registry-settings';
 export * from './webhook-delivery-settings';
 export * from './webhooks';
+export * from './webhooks-v0';
 
 // Typed-TS function compile pipeline (transform.script + custom-script eval)
 export * from './typed-script';
@@ -672,7 +696,14 @@ export {
   extractSidecarS3Suffixes,
   fileIdFromArtifactName,
   filenameFromArtifactName,
+  lfsIncomingS3Path,
+  lfsObjectS3Path,
   matchS3Path,
+  projectBuildS3Path,
+  projectMigrationBundleS3Path,
+  projectResourceFileS3Path,
+  projectResourcesS3Path,
+  projectSourceS3Path,
   renderedPdfS3Suffix,
   rootS3Path,
   s3FileArtifactName,
@@ -680,6 +711,7 @@ export {
   stepArtifactIdFromStepExecutionId,
   stripTenantPrefix,
   tenantS3Prefix,
+  workflowArtifactS3Path,
   type RootS3PathBuilder,
   type RootS3PathParams,
   type S3PathBuilder,
@@ -713,7 +745,6 @@ export { modelSupportsVision } from './client/model-capabilities';
 export * from './parser/spreadsheet-evidence';
 
 export {
-  addAgentSourceSkills,
   agentSourcePropertyExpression,
   appendAgentSourceMethods,
   enableAgentSourceFilesystem,
@@ -731,7 +762,24 @@ export {
   runErrorMessage,
   type RunError,
 } from './run-error';
+export { stepErrorText, stepWaitOf, type StepWait } from './runs/step-wait';
 
+export * from './workflow/build-digest';
+export * from './workflow/code-artifacts';
+export * from './workflow/code-bundles';
 export * from './workflow/failure-contract';
+export * from './workflow/schema-order';
+export * from './workflow/sdk-definition';
+export * from './workflow/sdk-usage';
 
+export * from './dataset/eval-cases';
+export * from './dataset/folder';
+export * from './dataset/working-copy';
+export {
+  eigenpalGitProjectId,
+  isEigenpalGitRepositoryUrl,
+  repositoryLink,
+} from './git-source/repository-link';
 export { STANDARD_RUN_FAILURE_EXAMPLES } from './run-failure-examples';
+
+export { SECRET_RULES, datasetTextLooksSecret, type SecretRule } from './secret-rules';

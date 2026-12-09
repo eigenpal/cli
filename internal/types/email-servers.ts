@@ -267,9 +267,7 @@ export type PublicSmtpEmailServer = z.infer<typeof PublicSmtpEmailServerSchema>;
 export const ListEmailServersResponseSchema = z
   .object({
     data: z.array(EmailServerSchema),
-    total: z.number().int(),
-    limit: z.number().int(),
-    offset: z.number().int(),
+    nextCursor: z.string().nullable(),
   })
   .meta({ id: 'ListEmailServersResponse' });
 export type ListEmailServersResponse = z.infer<typeof ListEmailServersResponseSchema>;

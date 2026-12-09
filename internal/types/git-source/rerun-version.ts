@@ -1,16 +1,17 @@
 import {
+  RunVersionSchema,
   SOURCE_COMMIT_SHA_PATTERN,
   SourceVersionRefSchema,
-  WorkflowRunVersionRefSchema,
   type SourceVersionRef,
 } from './grammar';
+import { versionSelectorProblem } from './workflow-version-selector';
 
 export const RERUN_ORIGINAL_VERSION = 'original' as const;
 
-export type RerunVersionKind = 'latest' | 'original' | 'explicit';
+export type RerunVersionKind = 'live' | 'original' | 'explicit';
 
 export type ParsedRerunVersion =
-  | { kind: 'latest' }
+  | { kind: 'live' }
   | { kind: 'original' }
   | { kind: 'explicit'; value: string };
 
@@ -20,39 +21,16 @@ export type AgentRunSourceProvenance = {
   resolvedCommitSha?: string | null;
 };
 
-export function parseWorkflowRerunVersion(
+/** The `version` of a rerun: `live` (default), `original`, or the run version grammar. */
+export function parseRerunVersion(
   raw: string | undefined
 ): { ok: true; parsed: ParsedRerunVersion } | { ok: false; message: string } {
-  const value = raw?.trim() || 'latest';
-  if (value === 'latest') return { ok: true, parsed: { kind: 'latest' } };
+  const value = raw?.trim() || 'live';
+  if (value === 'live') return { ok: true, parsed: { kind: 'live' } };
   if (value === RERUN_ORIGINAL_VERSION) return { ok: true, parsed: { kind: 'original' } };
-
-  const result = WorkflowRunVersionRefSchema.safeParse(value);
-  if (!result.success) {
-    return {
-      ok: false,
-      message:
-        'Use latest, original, an exact X.Y.Z version, a range (1, 1.2, 1.x, ^1.2.3, ~1.2.3), or a workflow version/history id (wfv_*, version_*, wfh_*).',
-    };
-  }
-  return { ok: true, parsed: { kind: 'explicit', value: result.data } };
-}
-
-export function parseAgentRerunVersion(
-  raw: string | undefined
-): { ok: true; parsed: ParsedRerunVersion } | { ok: false; message: string } {
-  const value = raw?.trim() || 'latest';
-  if (value === 'latest') return { ok: true, parsed: { kind: 'latest' } };
-  if (value === RERUN_ORIGINAL_VERSION) return { ok: true, parsed: { kind: 'original' } };
-
-  const result = SourceVersionRefSchema.safeParse(value);
-  if (!result.success) {
-    return {
-      ok: false,
-      message: 'Use latest, original, main, X.Y.Z, X.Y.x, X.x, or a 40-character commit SHA.',
-    };
-  }
-  return { ok: true, parsed: { kind: 'explicit', value: result.data } };
+  if (!RunVersionSchema.safeParse(value).success)
+    return { ok: false, message: `${versionSelectorProblem(value)} A rerun also takes original.` };
+  return { ok: true, parsed: { kind: 'explicit', value } };
 }
 
 /** Pin agent reruns to the exact source the prior run used. */

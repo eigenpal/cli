@@ -79,7 +79,7 @@ function buildEntries(): DocEntry[] {
     entries.push({
       topic,
       title: firstHeading(content) ?? topic,
-      description: 'Detailed agent reference bundled with the Eigenpal CLI.',
+      description: 'Detailed agent reference bundled with the EigenPal CLI.',
       source: 'agent-reference',
       content,
     });
@@ -88,7 +88,7 @@ function buildEntries(): DocEntry[] {
   const openapiPath = join(publicDocsDir, 'api-reference', 'openapi.json');
   entries.push({
     topic: 'api-reference/openapi',
-    title: 'Eigenpal OpenAPI specification',
+    title: 'EigenPal OpenAPI specification',
     description: 'Complete machine-readable Public API contract.',
     source: 'api',
     content: readFileSync(openapiPath, 'utf8'),
@@ -99,7 +99,7 @@ function buildEntries(): DocEntry[] {
 
 if (!existsSync(publicDocsDir)) {
   throw new Error(
-    `Public docs source not found at ${publicDocsDir}. Run this generator from the Eigenpal monorepo.`
+    `Public docs source not found at ${publicDocsDir}. Run this generator from the EigenPal monorepo.`
   );
 }
 

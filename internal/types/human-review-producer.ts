@@ -1,4 +1,8 @@
-import type { HumanReviewFieldMetadata, HumanReviewResolvedRequest } from './human-review';
+import {
+  enumerateHumanReviewLeaves,
+  type HumanReviewFieldMetadata,
+  type HumanReviewResolvedRequest,
+} from './human-review';
 import {
   dottedPathToJsonPointer,
   stripGroundingMetadata,
@@ -106,11 +110,14 @@ export function stripGroundingFromJsonSchema(schema: unknown): unknown {
   return { ...record, properties: rest, ...(required !== undefined ? { required } : {}) };
 }
 
+/**
+ * Field confidence from an extraction's grounding map (keyed by dotted field path). An SDK run keeps the map
+ * in the extract step's metadata; a YAML run has it under `_grounding` inside the output.
+ */
 export function fieldMetadataFromAiExtractGrounding(
-  data: Record<string, unknown> | unknown[]
+  groundingMap: unknown
 ): Record<string, HumanReviewFieldMetadata> {
-  const root = asRecord(data);
-  const grounding = asRecord(root?._grounding);
+  const grounding = asRecord(groundingMap);
   if (!grounding) return {};
 
   const derived: Record<string, HumanReviewFieldMetadata> = {};
@@ -144,13 +151,21 @@ export function applyAiExtractReviewAdapter(input: {
   data: Record<string, unknown> | unknown[];
   fieldMetadata?: Record<string, HumanReviewFieldMetadata>;
   schema?: unknown;
+  /** The extract step's grounding (an SDK run's step metadata). Left out, `_grounding` in `data` (a YAML run). */
+  grounding?: unknown;
 }): {
   data: Record<string, unknown> | unknown[];
   fieldMetadata: Record<string, HumanReviewFieldMetadata>;
   schema?: unknown;
 } {
-  const derived = fieldMetadataFromAiExtractGrounding(input.data);
   const stripped = stripGroundingMetadata(input.data) as Record<string, unknown> | unknown[];
+  // Step metadata covers the whole extraction; data that came through a code step may hold fewer fields.
+  const leaves = new Set(enumerateHumanReviewLeaves(stripped).map((leaf) => leaf.path));
+  const derived = Object.fromEntries(
+    Object.entries(
+      fieldMetadataFromAiExtractGrounding(input.grounding ?? asRecord(input.data)?._grounding)
+    ).filter(([path]) => leaves.has(path))
+  );
   return {
     data: stripped,
     fieldMetadata: mergeFieldMetadata(derived, input.fieldMetadata ?? {}),
@@ -188,12 +203,15 @@ export function applyHumanReviewProducerAdapter(
   options: {
     dataTemplate?: unknown;
     workflow?: { steps?: unknown[] };
+    /** The source extract step's grounding, kept in its step metadata (SDK runs). */
+    grounding?: unknown;
   } = {}
 ): HumanReviewResolvedRequest {
   if (request.metadataFrom !== 'ai.extract') return request;
 
   const adapted = applyAiExtractReviewAdapter({
     data: request.data,
+    grounding: options.grounding,
     fieldMetadata: request.fieldMetadata,
     schema:
       request.schema ?? inferAiExtractSchemaFromWorkflow(options.dataTemplate, options.workflow),

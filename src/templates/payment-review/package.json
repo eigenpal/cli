@@ -1,0 +1,26 @@
+{
+  "name": "__NAME__",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "eigenpal": "eigenpal",
+    "dev": "eigenpal dev",
+    "check": "eigenpal check --tests",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "types": "eigenpal check --fix"
+  },
+  "dependencies": {
+    "@eigenpal/automations": "__EIGENPAL_VERSION__",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^6.0.3",
+    "@eigenpal/cli": "__EIGENPAL_VERSION__",
+    "vitest": "^5.1.0",
+    "prettier": "^3.8.0"
+  }
+}

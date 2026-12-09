@@ -3,7 +3,7 @@ import { z } from 'zod';
 /**
  * Action types for action steps
  */
-export const ActionTypeSchema = z.enum(['http', 'invoke-workflow', 'website-reader', 'email']);
+export const ActionTypeSchema = z.enum(['http', 'invoke', 'website-reader', 'email']);
 export type ActionType = z.infer<typeof ActionTypeSchema>;
 
 /**
@@ -11,7 +11,7 @@ export type ActionType = z.infer<typeof ActionTypeSchema>;
  */
 export const ActionTypeValue = {
   HTTP: 'http',
-  INVOKE_WORKFLOW: 'invoke-workflow',
+  INVOKE: 'invoke',
   WEBSITE_READER: 'website-reader',
   EMAIL: 'email',
 } as const;

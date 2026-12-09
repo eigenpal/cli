@@ -1,5 +1,5 @@
 /**
- * Client protocol for `presigned-multipart` file uploads.
+ * Client protocol for `presigned_multipart` file uploads.
  * Part math matches the server session; ETags are never trusted locally.
  */
 

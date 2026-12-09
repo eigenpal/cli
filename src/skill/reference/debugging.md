@@ -1,345 +1,161 @@
-# Debugging a failing workflow
+# Debugging a failing automation
 
-Three tools cover most cases:
+Four commands cover most cases:
 
 ```bash
-eigenpal runs get     <exec-id>           # full payload, step-by-step
-eigenpal runs watch   <exec-id>           # live status; 2s during transition / 5s steady
-eigenpal runs compare <a> <b>             # side-by-side diff of two runs
+eigenpal runs get <run>                  # status, output, error, step summary, files
+eigenpal runs get <run> --step <name>    # one step's input, output, error and timings
+eigenpal runs logs <run>                 # the log, step by step
+eigenpal runs compare <run> <other-run>  # outputs and steps of two runs side by side
 ```
 
-## 1. Reproduce the failure
+Output is JSON when stdout is not a terminal; add `--no-json` for a person.
+
+## 1. Find or reproduce the failure
+
+A failure that already happened:
 
 ```bash
-eigenpal run workflows.<workflow-id> --example <example-name>
+eigenpal runs list --automation invoice-extraction --status failed --limit 5
+eigenpal runs get <run>
 ```
 
-`<workflow-id>` is either a `wf_…` id or a slug (the YAML's `name:`
-field). The workflow must be pushed (`eigenpal workflow push`) before
-`eigenpal run` works — only saved workflows execute. Without `--wait`,
-the command enqueues the run and exits after printing the run id — it
-does not stream step progress. Add `--wait` to poll until a terminal
-status, or use `runs watch <exec-id>` for a live step-by-step view.
-
-If the workflow is server-stable and the failure is on a real
-historical execution, skip the rerun and pull the recorded execution
-directly:
+Reproduce it on the local source (a draft; nothing live changes):
 
 ```bash
-eigenpal runs list <workflow-id> --type workflow --status failed --limit 5
-eigenpal runs get exec_…
+eigenpal run invoice-extraction --example eur-invoice
+eigenpal run invoice-extraction ./samples/inv-001.pdf
+eigenpal run invoice-extraction@live --example eur-invoice    # what is live
 ```
 
-If a `transform.template` fill looks wrong (leftover `{braces}`, empty
-rows, or the wrong spreadsheet), smoke the Office file locally before
-re-pushing. Local files never contact the server:
+`run` waits for the end. A failed run exits 1 and prints the run with its
+`error`; `next` names the command that shows more. When the wait runs out it
+exits 3: follow the run with `eigenpal runs get <run> --wait`, never start it
+again.
+
+Before running anything, `eigenpal check` finds most mistakes locally: type
+errors, selectors that call the network, unknown step types, invalid dataset
+examples. Every diagnostic has a file, a line and a hint.
+
+## 2. Read the run
+
+`eigenpal runs get <run>` returns:
+
+- `id`, `automation`, `kind`, `source` (`draft` or `live`), `version`
+- `status`: `queued`, `running`, `waiting`, `succeeded`, `failed` or `cancelled`
+- `startedAt`, `endedAt`, `durationMs`
+- `output`: the final value (partial when it failed)
+- `error`: `{ code, message, step }` when it failed
+- `steps[]`: `{ name, status, durationMs }` per step; `--full` adds each step's output
+- `files[]`: output files (`eigenpal runs download <run>` fetches them)
+- `review`: the task when a person must act (`eigenpal reviews get <task>`)
+- `url`: the run in Studio
 
 ```bash
-eigenpal workflow templates smoke ./templates/roster.xlsx \
-  --data ./fixture.json --out ./filled.xlsx --json
-```
-
-XLSX prototype rows use `{table:subjects.first_name}` in the spreadsheet.
-YAML `data` mapping still uses `{{ steps.extract.output.subjects }}` —
-do not put `{{ }}` in the Office file. `tmpl_…` smoke downloads current
-bytes through `GET /v1/templates/:id/content` and fills on this machine;
-there is no private remote-render route.
-
-## 2. Pull the full execution
-
-```bash
-eigenpal runs get <exec-id>
-```
-
-The grouped run payload includes:
-
-- `id`, `type`, `finished` — run identity and whether it reached a terminal status
-- `timing` — created/started/completed timestamps and duration
-- `execution.status` — `pending` | `running` | `completed` | `failed` | `cancelled` | `skipped`
-- `output` — the workflow's final return value when `finished` and completed (or partial when failed)
-- `error` — terminal failure message when the run failed or was cancelled
-- `input` — the input the workflow was called with (included on detail fetches)
-- `execution.steps` — slim per-step rows when you pass `--expand execution` (the CLI also mirrors this as `stepExecutions`):
-  - `id` — step execution id (use with `GET /api/v1/runs/{id}/steps/{stepExecutionId}`)
-  - `stepName` — handle from `workflow.yaml`
-  - `status` — same set as the top-level. `skipped` means the step's
-    `if:` evaluated false, OR a `control.foreach` was passed an empty
-    array. Check `skippedReason` for the human-readable cause.
-  - `skippedReason` — populated when `status: 'skipped'`
-  - `error` — capped error excerpt when `status: 'failed'` (`errorTruncated` when clipped)
-  - `durationMs`
-  - `overrideMode` — `'skipped'` when the example's `meta.json`
-    overrode this step; null otherwise
-  - Full `input` / `resolvedConfig` / `output` are **not** inlined on the list.
-    Fetch one step, or pass `--include input,output` / `--step <name>` so the
-    CLI hydrates those fields on demand.
-
-Quick triage with `jq`:
-
-```bash
-eigenpal runs get <exec-id> --expand execution --json \
-  | jq '.stepExecutions[] | { step: .stepName, status, error }'
-```
-
-Narrow to a single step:
-
-```bash
-eigenpal runs get <exec-id> --expand execution --include input,output,error --json \
-  | jq '.stepExecutions[] | select(.stepName == "extract")'
-```
-
-Drill into one field:
-
-```bash
-eigenpal runs get <exec-id> --expand execution --json | jq '.stepExecutions[2].output.totalAmount'
-eigenpal runs get <exec-id> --select output.subjects
+eigenpal runs get <run> | jq '.steps[] | select(.status == "failed")'
+eigenpal runs get <run> --step extract | jq '.steps[0].output'
+eigenpal runs get <run> --full | jq '.steps[] | {name, status}'
+eigenpal runs logs <run> --out trace.jsonl                     # the raw trace as JSON lines
 ```
 
 ## 3. Common failure modes
 
 ### `validation_failed` on a step input
 
-A step received an input that didn't match its `inputSchema`. Usually
-upstream returned a different shape than expected. Inspect the upstream
-step's `output` and adjust the template expression or schema.
+A step received an input that does not match its schema. Usually the step
+before it returned another shape than expected. Read that step's output with
+`--step`, then fix the selector or the schema. The settings of every step type:
+`eigenpal docs read reference/step-types`.
+
+### A selector that does too much
+
+Selectors (`input:`, `when:`, `items:`, `.output()`) only compute. Network
+calls, time and randomness belong in a `code` step. `eigenpal check` names the
+line.
+
+### `code` step limits
+
+A `code` step runs in a sandbox with a time and memory limit. Most timeouts are
+loops that never end; split heavy work into steps.
+
+### Flaky `llmJudge` scores
+
+LLM-judge scores vary. Pick one current model (`eigenpal models list`), keep its
+reasoning effort fixed, judge one thing per evaluator and compare several
+experiments. Set temperature only when the model supports it.
+
+### Missing variables
+
+`eigenpal check --connected` lists the variables a step needs that the server
+does not have. Set them with `eigenpal variables set NAME --secret < value.txt`.
+
+A draft or preview run (`eigenpal run`, `eigenpal dev`, `name@branch`) that
+fails with `env_var_live_only` read a secret only released runs may read. Ask
+whoever may release the project to allow it for drafts, for a test credential
+only: "Available to drafts" on the Variables page, or
+`eigenpal variables set NAME --drafts --scope <organization|project>` with the
+scope the error names (no value: the stored one stays). Otherwise release and
+run the released version.
+
+## 4. Compare two runs
 
 ```bash
-# Check the step type's expected input shape
-eigenpal workflow step-type get ai.extract | jq '.configSchema'
+eigenpal runs compare <run> <other-run>
+eigenpal runs compare <run> <other-run> --step extract --ignore-dates
+eigenpal runs compare <run> <other-run> --exit-code     # exit 1 when they differ
 ```
 
-### `template_resolution_failed`
+Spreadsheet outputs are compared by their cell content (headers, typed rows,
+sheet order), not their bytes.
 
-A `{{ ... }}` expression referenced a path that didn't exist
-(`steps.foo.output.bar` when `steps.foo.output` is `null`). Either
-guard with `| default:` or fix the upstream step.
-
-### `script_timeout` / `script_memory_limit`
-
-`transform.script` tripped its sandbox limits (5 s wall clock, 10 MB
-heap). Optimize the code or split into smaller steps. The sandbox has
-no network or filesystem, so most timeouts are infinite-loop bugs.
-
-### `step_type_unknown`
-
-`workflow.yaml` references a `type:` that the deployment does not know
-about. Common after a typo or a step type that was renamed.
+## 5. Cancel a run
 
 ```bash
-eigenpal workflow step-type list --search <partial-match>
+eigenpal runs cancel <run> --dry-run
+eigenpal runs cancel <run> --yes
 ```
 
-### Eval flakiness with `llm-judge`
+The run stops within a few seconds. A step that is still running is told to
+stop; if it has not stopped after 10 seconds, the run is cancelled anyway.
+Cancelling a run that already ended answers `changed: false`.
 
-LLM-judge scores have variance. Stabilize: select a current model
-(`openai/gpt-6.2-sol`), keep its reasoning effort fixed, narrow the prompt to
-one dimension per judge, run multiple experiments and average. Only set
-temperature when the model supports it; reasoning models may reject it.
-
-### Workflow `Validation failed` on push
-
-The error envelope tells you exactly where:
-
-```
-✗ Validation failed
-  steps.2.config.passThreshold  Required, got undefined
-  steps.2.type                  Invalid step type: 'eval.llm-judg'
-
-ℹ Failing step is type `eval.llm-judge`. Run
-  `eigenpal workflow step-type get eval.llm-judge` to inspect its
-  config schema.
-```
-
-Follow the hint — every field path is dotted into the YAML so you can
-jump straight to the broken line.
-
-### Workflow appears in the wrong folder
-
-Folder placement is controlled by server folder state, not by
-`workflow.yaml`. Move by explicit folder path:
+## 6. Experiments
 
 ```bash
-eigenpal workflow move <workflow-id> --folder billing/invoices
-eigenpal workflow move <workflow-id> --folder /
+eigenpal eval invoice-extraction                      # waits, reports failed examples by field
+eigenpal experiments get <experiment> --failed
+eigenpal experiments get <experiment> --format csv --out results.csv
+eigenpal experiments compare <experiment> <other-experiment>
+eigenpal experiments compare <experiment> <other-experiment> --threshold 0.05
+eigenpal experiments compare <experiment> <other-experiment> --outputs
 ```
 
-`--folder /` moves the workflow back to root. `workflow push` and
-`workflow pull` do not change folder placement. Missing folders in the
-path are created automatically.
+`compare` shows the score per example and evaluator, before and after, and
+lists what got worse. `--threshold` exits 1 when a score drops by more than it.
+`--outputs` compares the outputs instead of the scores.
 
-## 4. Compare two executions
+## 7. Connection or sign-in
 
-```bash
-eigenpal runs compare <exec-a> <exec-b>
-```
+`eigenpal status` tells the two apart. `server.reachable: false` is a
+connection problem: the URL is wrong (`--base-url`, `EIGENPAL_BASE_URL`), the
+server is down, or the network blocks it. `not_signed_in` or `key_rejected`
+(exit 4) is a sign-in problem: `eigenpal auth login`, or set
+`EIGENPAL_API_KEY`. `eigenpal auth list` shows the saved sign-ins.
 
-Output: per-step status / Δ duration / output diff. Useful for spotting
-regressions between revisions of a workflow.
+## 8. Fake a flaky step in evals
 
-For agent runs with spreadsheet outputs, `runs compare` compares XLSX
-workbooks by structured sheet content (headers, typed rows, sheet order) —
-not raw ZIP bytes — so metadata-only rewrites still match when cell data
-matches. Comparison scans the full workbook (within CLI safety limits); the
-`--max-*` caps below apply only to `artifacts inspect`, not to `compare`.
-When a workbook exceeds compare safety limits, the file diff is reported as
-`inconclusive` and `--fail-on-diff` does not treat it as a match.
-
-Inspect a downloaded or remote XLSX artifact as machine-readable JSON:
-
-```bash
-eigenpal runs artifacts list <run-id>
-eigenpal runs artifacts inspect <run-id> output/report.xlsx --json
-eigenpal runs artifacts inspect <run-id> output/report.xlsx --sheet Summary,1 --max-rows 100 --json
-eigenpal runs artifacts inspect --file ./report.xlsx --json
-```
-
-The JSON payload includes `sheetNames`, per-sheet `dimensions`, ordered
-`headers`, typed `rows`, and `truncated` flags when `--max-*` caps apply
-(defaults: 20 sheets, 500 rows/sheet, 50 cols/sheet).
-
-For a freer-form diff, dump both and compare with `jq`:
-
-```bash
-eigenpal runs get <exec-a> > a.json
-eigenpal runs get <exec-b> > b.json
-diff <(jq -S . a.json) <(jq -S . b.json)
-```
-
-## 5. Cancel a long-running execution
-
-```bash
-eigenpal runs cancel <exec-id>           # TTY: silent
-eigenpal runs cancel <exec-id> --yes     # CI / pipes
-eigenpal runs cancel <exec-id> --json    # raw server payload
-```
-
-The worker finishes the current step, then stops — the cancellation
-check happens between every step transition, including inside
-`control.foreach` / `control.parallel` bodies.
-Behavior by current state:
-
-- `created` / `pending` — transitions straight to `cancelled`.
-- `running` / `waiting` — stamps `cancelRequestedAt`; the worker
-  observes it on the next step boundary and exits cleanly.
-- already terminal (`completed` / `failed` / `cancelled`) — no-op,
-  exits 0 with an info line. Safe to retry.
-
-## 6. Compare two experiment batches
-
-```bash
-eigenpal workflow experiment compare <batch-a> <batch-b>
-eigenpal workflow experiment compare <batch-a> <batch-b> --regression-threshold 0.10
-eigenpal workflow experiment compare <batch-a> <batch-b> --json | jq '.summary.regressions'
-eigenpal workflow experiment compare <batch-a> <batch-b> --outputs
-eigenpal workflow experiment results <workflow-id> <batch-id> --summary
-eigenpal workflow experiment results <workflow-id> <batch-id> --failed-only --evaluator fields-match
-eigenpal agents experiment compare <batch-a> <batch-b> --outputs
-eigenpal agents experiment results <agent-id-or-slug> <batch-id> --summary
-```
-
-Side-by-side score diff per `(example, evaluator)` pair. Highlights
-regressions vs improvements; aggregate stats at the bottom.
-Use `--outputs` to compare the actual JSON outputs by example instead of
-evaluator scores. `experiment results --summary` reports run and evaluator
-rollups; `--failed-only` and `--evaluator` narrow the structured discrepancies.
-
-- `--sort abs-delta-desc` (default — biggest movers first) | `delta-asc`
-  (regressions first) | `delta-desc` (improvements first) | `name`
-- `--regression-threshold 0.05` (default) — `Δ < -threshold` is a
-  regression with `⚠`.
-
-**No `--workflow-id` needed.** The server resolves the owning workflow
-from each batch id. Both batches must belong to the same workflow within
-your tenant. (Sibling `experiment` subcommands still take `<workflow-id>` as
-the first positional — only `compare` is workflow-agnostic.)
-
-## 7. Connection vs auth errors
-
-`eigenpal status` reports them separately so you can tell which is
-broken. If you see:
-
-```
-✗ Could not connect to https://… — invalid or unreachable base URL.
-  Set EIGENPAL_BASE_URL or pass --base-url <url>.
-```
-
-That is a **connection** error — the URL is wrong, the server is down,
-or your network is blocked. The URL the CLI tried is echoed back so a
-stale `EIGENPAL_BASE_URL` is immediately obvious.
-
-If instead you see:
-
-```
-✗ Not authenticated.
-  Run `eigenpal auth login`, or set EIGENPAL_API_KEY in your env.
-```
-
-That is an **auth** error — the URL works but your key is missing /
-expired / scoped to the wrong tenant. Run `auth list` to see configured
-profiles, or `auth use <name>` to switch.
-
-## 8. Override a flaky step in eval mode
-
-If a step calls an external system that is unreliable (an external API, a
-private API, a rate-limited connector), short-circuit it for evals via
-the example's `meta.json`:
+When a step calls an unreliable system, give the example's `meta.json` the step
+output to use instead:
 
 ```json
 {
   "overrides": {
     "steps": {
-      "<stepName>": { ...stepOutputObject }
+      "<stepName>": { "status": "ok" }
     }
   }
 }
 ```
 
-When the workflow runs against this example, the executor returns the
-override as the step's output without running the real step. The
-execution row shows `overrideMode: 'skipped'` so you can audit which
-steps were faked. Re-import the dataset (`workflow dataset push
---mode replace`) for the change to land.
-
-## 9. Watching a long batch
-
-```bash
-# Kicks off, prints { batchId, total }
-eigenpal workflow experiment run <workflow-id>
-
-# --watch polls until every execution is terminal, prints a per-example
-# failure summary, and exits non-zero if any failed/cancelled.
-eigenpal workflow experiment status <workflow-id> <batch-id> --watch
-
-# Without --watch: one-shot snapshot, no polling. Prefer --watch in CI / agents.
-eigenpal workflow experiment status <workflow-id> <batch-id>
-```
-
-The terminal `--watch` output looks like:
-
-```
-7/7 terminal  (failed=7)
-
-✗ 7/7 did not pass
-
-  invoice-2025-001  [failed]  template_resolution_failed at step `parse`: …
-    eigenpal runs get exec_…
-  …
-
-ℹ step-level errors live on `stepExecutions[].error` — see reference/debugging.md.
-```
-
-## 10. Drilling into a single failed execution
-
-The summary surfaces the top-level execution error. For step-by-step
-detail (which step failed, what input it received, what output it
-returned before erroring) follow the suggested command:
-
-```bash
-eigenpal runs get exec_…                                  # full payload
-eigenpal runs get exec_… --expand execution --json | jq '.stepExecutions[] | select(.stepName == "<name>")'
-eigenpal runs get exec_… --expand execution --json | jq -r '.stepExecutions[] | select(.error != null) | .error' | head -1
-```
-
-For per-execution live view, `eigenpal runs watch <exec-id>` does
-adaptive polling (2 s while transitioning, 5 s when steady) and prints
-ASCII status badges that work in any terminal.
+During `eigenpal eval` the step returns that value without running. Commit the
+change; `eval` reads the local folder, uncommitted changes included.

@@ -111,7 +111,7 @@ export interface InvokeWorkflowTargetRef {
   /** Workflow name or `wf_` id as authored in the step config. */
   ref: string;
   mode: InvokeExecutionMode;
-  /** Version selector from `with.version`; `latest` when the step sets none. */
+  /** Version selector from `workflows.<ref>@<version>`; `latest` when the target sets none. */
   version: string;
   stepName?: string;
 }
@@ -126,21 +126,78 @@ export function isWorkflowIdRef(ref: string): boolean {
   return ref.startsWith('wf_');
 }
 
-/** Resolve `execution` from step `with` config; defaults to `inline`. */
+/** Resolve `execution` from step `with` config: agents always run as a child; workflows default to `inline`. */
 export function getInvokeExecutionMode(
   withConfig: Record<string, unknown> | undefined
 ): InvokeExecutionMode {
+  if (parseInvokeTarget(withConfig?.target)?.kind === 'agent') return 'child';
   return withConfig?.execution === 'child' ? 'child' : 'inline';
 }
 
+/** What an `action.invoke` step runs. */
+export type InvokeTargetKind = 'workflow' | 'agent';
+
+export interface InvokeTarget {
+  kind: InvokeTargetKind;
+  /** Workflows: name or `wf_` id. Agents: slug. May be a template. */
+  ref: string;
+  /** `@<version>` after the ref, when given. */
+  version?: string;
+}
+
 /**
- * Version selector an invoke step asks for (`with.version`), `latest` when
- * unset. Same grammar as run targets: `latest`, `1.2.3`, a range such as
- * `^1`, or a version id.
+ * Parse an invoke `target`: `workflows.<ref>` or `agents.<slug>[@<version>]`.
+ * The prefix must be literal; the ref may be a template. A version is the
+ * text after the last `@` outside a template. Undefined when malformed.
+ */
+export function parseInvokeTarget(target: unknown): InvokeTarget | undefined {
+  if (typeof target !== 'string') return undefined;
+  const match = /^(workflows|agents)\.([\s\S]+)$/.exec(target.trim());
+  if (!match) return undefined;
+  const kind: InvokeTargetKind = match[1] === 'agents' ? 'agent' : 'workflow';
+  let ref = match[2]!;
+  let version: string | undefined;
+  const at = ref.lastIndexOf('@');
+  if (at > 0 && !ref.slice(at).includes('}}') && !ref.slice(at).includes('%}')) {
+    version = ref.slice(at + 1);
+    ref = ref.slice(0, at);
+    if (!version) return undefined;
+  }
+  if (!ref) return undefined;
+  return version === undefined ? { kind, ref } : { kind, ref, version };
+}
+
+/**
+ * Headers the worker sends to the run API to start an invoke step's child
+ * run: `<parent run id>:<encoded step scope>`, and an optional lower model-turn
+ * limit for an agent. Accepted only from the invoke key bound to that run.
+ */
+export const INVOKE_PARENT_HEADER = 'x-eigenpal-invoke-parent';
+export const INVOKE_MAX_TURNS_HEADER = 'x-eigenpal-invoke-max-turns';
+
+/** The `target` string for a workflow reference (name or `wf_` id). */
+export function workflowInvokeTarget(ref: string): string {
+  return `workflows.${ref}`;
+}
+
+/**
+ * Whether an invoke step calls an agent, by the target's prefix alone, so a
+ * step whose agent is not picked yet (`agents.`) still counts as an agent step.
+ */
+export function isAgentInvokeConfig(withConfig: Record<string, unknown> | undefined): boolean {
+  const target = withConfig?.target;
+  return typeof target === 'string' && target.trim().startsWith('agents.');
+}
+
+/**
+ * Version selector a workflow invoke step asks for (`workflows.<ref>@<version>`),
+ * `latest` when the target names none. Same grammar as run targets: `latest`,
+ * `1.2.3`, a range such as `^1`, or a version id.
  */
 export function getInvokeWorkflowVersion(withConfig: Record<string, unknown> | undefined): string {
-  const version = withConfig?.version;
-  return typeof version === 'string' && version.trim().length > 0 ? version.trim() : 'latest';
+  const target = parseInvokeTarget(withConfig?.target);
+  const version = target?.kind === 'workflow' ? target.version?.trim() : undefined;
+  return version ? version : 'latest';
 }
 
 /**
@@ -156,22 +213,85 @@ export function findInlineSnapshot<
   );
 }
 
-/** Resolve the target reference from `workflow` or legacy `workflowId`. */
+/** The workflow reference (name or `wf_` id) an invoke step targets; undefined for agents. */
 export function getInvokeWorkflowRef(
   withConfig: Record<string, unknown> | undefined
 ): string | undefined {
-  const workflow = withConfig?.workflow;
-  if (typeof workflow === 'string' && workflow.length > 0) return workflow;
-  const workflowId = withConfig?.workflowId;
-  if (typeof workflowId === 'string' && workflowId.length > 0) return workflowId;
-  return undefined;
+  const target = parseInvokeTarget(withConfig?.target);
+  return target?.kind === 'workflow' ? target.ref : undefined;
+}
+
+/** The agent an invoke step targets; undefined for workflow targets. */
+export function getInvokeAgentTarget(
+  withConfig: Record<string, unknown> | undefined
+): { slug: string; version?: string } | undefined {
+  const target = parseInvokeTarget(withConfig?.target);
+  if (target?.kind !== 'agent') return undefined;
+  return target.version === undefined
+    ? { slug: target.ref }
+    : { slug: target.ref, version: target.version };
+}
+
+/**
+ * Upgrade a step written before `action.invoke` replaced
+ * `action.invoke-workflow` (`workflow` / `workflowId` -> `target`). Other
+ * steps are returned unchanged. Used by the YAML upgrade pipeline and the
+ * stored-definition migration.
+ */
+export function upgradeLegacyInvokeStep<T extends Record<string, unknown>>(step: T): T {
+  if (step.type !== 'action.invoke-workflow') return step;
+  const withConfig = { ...((step.with ?? {}) as Record<string, unknown>) };
+  const ref =
+    (typeof withConfig.workflow === 'string' && withConfig.workflow) ||
+    (typeof withConfig.workflowId === 'string' && withConfig.workflowId) ||
+    undefined;
+  const version =
+    typeof withConfig.version === 'string' && withConfig.version.trim()
+      ? withConfig.version.trim()
+      : undefined;
+  delete withConfig.workflow;
+  delete withConfig.workflowId;
+  delete withConfig.version;
+  const target = ref
+    ? workflowInvokeTarget(version && version !== 'latest' ? `${ref}@${version}` : ref)
+    : undefined;
+  return {
+    ...step,
+    type: 'action.invoke',
+    with: target ? { target, ...withConfig } : withConfig,
+  };
+}
+
+/**
+ * Upgrade every legacy invoke step anywhere in a stored definition (nested
+ * containers included). For runs whose snapshot was written by an app older
+ * than the stored-definition migration. Returns the input when nothing changed.
+ */
+export function upgradeLegacyInvokeSteps<T>(value: T): T {
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map((item) => {
+      const upgraded = upgradeLegacyInvokeSteps(item);
+      if (upgraded !== item) changed = true;
+      return upgraded;
+    });
+    return (changed ? next : value) as T;
+  }
+  if (!value || typeof value !== 'object') return value;
+  let changed = false;
+  const entries = Object.entries(value as Record<string, unknown>).map(([key, item]) => {
+    const upgraded = upgradeLegacyInvokeSteps(item);
+    if (upgraded !== item) changed = true;
+    return [key, upgraded] as const;
+  });
+  const record = changed ? Object.fromEntries(entries) : (value as Record<string, unknown>);
+  const upgraded = upgradeLegacyInvokeStep(record);
+  return (upgraded === record && !changed ? value : upgraded) as T;
 }
 
 interface StepLike {
   type?: unknown;
-  with?:
-    | { workflow?: unknown; workflowId?: unknown; execution?: unknown; version?: unknown }
-    | undefined;
+  with?: { target?: unknown; execution?: unknown } | undefined;
   [key: string]: unknown;
 }
 
@@ -209,14 +329,14 @@ export function definitionContainsHumanReview(
   return false;
 }
 
-/** Every invoke target reference (name or id) with its execution mode. */
+/** Every workflow invoke target reference (name or id) with its execution mode. Agent targets are skipped. */
 export function collectInvokeWorkflowTargets(
   definition: { steps?: unknown[] } | undefined
 ): InvokeWorkflowTargetRef[] {
   const seen = new Set<string>();
   const targets: InvokeWorkflowTargetRef[] = [];
   for (const step of iterateSteps(definition?.steps)) {
-    if (step.type !== 'action.invoke-workflow') continue;
+    if (step.type !== 'action.invoke') continue;
     const withConfig = step.with as Record<string, unknown> | undefined;
     const ref = getInvokeWorkflowRef(withConfig);
     if (!ref) continue;
@@ -234,7 +354,7 @@ export function collectInvokeWorkflowTargets(
   return targets;
 }
 
-/** Unique `wf_` ids referenced by action.invoke-workflow steps (child gate batch lookup). */
+/** Unique `wf_` ids referenced by action.invoke steps (child gate batch lookup). */
 export function collectInvokeWorkflowTargetIds(
   definition: { steps?: unknown[] } | undefined
 ): string[] {

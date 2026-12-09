@@ -1,54 +1,53 @@
 # eigenpal models
 
-Inspect models and providers configured for the current tenant environment (text, vision, OCR).
+The text, vision and OCR models your organization can use.
 
-## Contents
+| Command                | What it does                                            |
+| ---------------------- | ------------------------------------------------------- |
+| `eigenpal models list` | The models this server offers, with their capabilities. |
 
-- [Surface](#surface)
-- [Commands](#commands)
-  - [Core](#core)
-- [Details](#details)
-  - [`eigenpal models parser-readiness [options]`](#eigenpal-models-parser-readiness-options)
-  - [`eigenpal models list|ls [options]`](#eigenpal-models-listls-options)
+## eigenpal models list
 
-## Surface
+The models this server offers, with their capabilities.
 
-```
-models
-├── parser-readiness
-└── list|ls
+```text
+eigenpal models list
 ```
 
-## Commands
+### Examples
 
-### Core
+```bash
+eigenpal models list
+eigenpal models list --capability vision
+eigenpal models list --capability ocr --json
+```
 
-| Command                                      | Description                                                                                                                                                                                                                       |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `eigenpal models parser-readiness [options]` | Inspect deployment-approved ai.parse-v2 defaults. Catalog state only; document smoke tests are required for live readiness.                                                                                                       |
-| `eigenpal models list\|ls [options]`         | List configured text, vision, and OCR models. This is a catalog inventory from the server, not a live provider health probe. `health` is `configured` or `unconfigured` from local credentials. Pair with `--json` for scripting. |
+### Flags
 
-## Details
+| Flag                               | Meaning                                   |
+| ---------------------------------- | ----------------------------------------- |
+| `--capability <text\|vision\|ocr>` | Only models with this capability          |
+| `--limit <n>`                      | How many items (default 30, at most 100)  |
+| `--cursor <token>`                 | Continue a list where the last page ended |
+| `--all`                            | Follow every page (up to 10,000 items)    |
 
-### `eigenpal models parser-readiness [options]`
+### Output
 
-Inspect deployment-approved ai.parse-v2 defaults. Catalog state only; document smoke tests are required for live readiness.
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### Options
+```text
+{ items[]{id,label,kind,provider,capabilities[],default,defaultFor[],configured,location}, nextCursor }
+```
 
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
+### Exit codes
 
-### `eigenpal models list|ls [options]`
+| Code | Meaning                            |
+| ---- | ---------------------------------- |
+| 0    | listed                             |
+| 4    | not signed in: eigenpal auth login |
 
-List configured text, vision, and OCR models. This is a catalog inventory from the server, not a live provider health probe. `health` is `configured` or `unconfigured` from local credentials. Pair with `--json` for scripting.
+Reads only; never asks.
 
-### Options
+See also: `eigenpal docs search models`.
 
-| Flag                  | Required | Default | Description                                                                |
-| --------------------- | -------- | ------- | -------------------------------------------------------------------------- |
-| `--capability <kind>` | no       |         | Filter to `text`, `vision`, or `ocr` (matches the API `capability` query). |
-| `--base-url <url>`    | no       |         | Server base URL                                                            |
-| `--json`              | no       |         | Emit machine-readable JSON on stdout                                       |
+Global flags (`--json`, `--yes`, `--project`, `--env` and others): `eigenpal docs read cli/global-flags`.

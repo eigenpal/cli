@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { JsonSchemaSchema } from './core/common';
-import { validateOutput, type ValidationResult } from './validation/output';
+import { validateOutputReadable, type ValidationResult } from './validation/output';
 
 /**
  * Hard limits enforced when a review task is created or an agent continuation is
@@ -289,8 +289,9 @@ export const HumanReviewSelectionSchema = z.discriminatedUnion('mode', [
     threshold: HumanReviewResolvedConfidenceSchema,
     missingConfidence: z.enum(['review', 'skip']).default('review').optional(),
   }),
+  // `mode` left out is explicit: a selection that only names `include` or `fields` (dogfood, 4 Dec).
   HumanReviewSelectionBaseSchema.extend({
-    mode: z.literal('explicit'),
+    mode: z.literal('explicit').default('explicit'),
   }),
   HumanReviewSelectionBaseSchema.extend({
     mode: z.literal('all'),
@@ -381,7 +382,12 @@ export const HumanReviewSelectionInputSchema = z
         .describe('Whether unscored or type-mismatched fields require review (default review)'),
     }),
     HumanReviewSelectionInputBaseSchema.extend({
-      mode: z.literal('explicit').describe('Review only paths matched by include/exclude'),
+      mode: z
+        .literal('explicit')
+        .default('explicit')
+        .describe(
+          'Review only paths matched by include, exclude and fields (the default when mode is left out)'
+        ),
     }),
     HumanReviewSelectionInputBaseSchema.extend({
       mode: z.literal('all').describe('Review every scalar leaf unless excluded or review: never'),
@@ -514,9 +520,14 @@ export const HumanReviewFieldDecisionSchema = z
 export const HumanReviewTaskSummarySchema = z
   .object({
     id: z.string().min(1),
-    executionId: z.string().min(1),
+    runId: z.string().min(1),
     automationId: z.string().min(1),
     automationName: z.string().min(1),
+    /** The project of the run's automation. Slug is its display name. */
+    project: z
+      .object({ id: z.string().min(1), slug: z.string().min(1) })
+      .nullable()
+      .optional(),
     sourceKind: HumanReviewSourceKindSchema,
     sourceLabel: z.string().min(1),
     status: HumanReviewTaskStatusSchema,
@@ -525,12 +536,95 @@ export const HumanReviewTaskSummarySchema = z
     version: z.number().int().positive(),
     createdAt: z.string(),
     updatedAt: z.string(),
+    subject: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        "What the task is about, to tell tasks apart in a queue: the first short text values of its run's input (such as a name), then its input file names. Null when it has neither. Never a reviewed value."
+      ),
+    run: z
+      .object({
+        source: z
+          .enum(['live', 'draft', 'preview'])
+          .describe(
+            'What the run ran: the live release, a draft (`eigenpal run` or the editor) or a branch or pull request preview.'
+          ),
+        trigger: z
+          .string()
+          .nullable()
+          .describe('How the run started (`api`, `cli`, `manual`, `email`, `schedule`, ...).'),
+        startedAt: z.string().describe('When the run was started.'),
+      })
+      .nullable()
+      .optional()
+      .describe(
+        'The run the task belongs to, to tell tasks of one automation apart and to keep draft runs apart from live ones. Never a reviewed value.'
+      ),
+    completedAt: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('When the task was approved, rejected or cancelled. Null while pending.'),
+    completedByName: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Name (or email) of the person who approved or rejected the task.'),
   })
   .strict();
 
+/** Which tasks `GET /v1/reviews` lists: `pending` (the queue, default), one decided status, or `all`. */
+export const HUMAN_REVIEW_LIST_STATUSES = [
+  'pending',
+  'approved',
+  'rejected',
+  'cancelled',
+  'all',
+] as const;
+export const HumanReviewListStatusSchema = z.enum(HUMAN_REVIEW_LIST_STATUSES);
+export type HumanReviewListStatus = z.infer<typeof HumanReviewListStatusSchema>;
+
+/**
+ * Why a field is (or is not) in a review, in words a reviewer reads. `wholeRecord`: a review step
+ * without a selection, where every field is part of the record a person checks.
+ */
+export function humanReviewSelectionReasonText(
+  reason: string | null | undefined,
+  options: { wholeRecord?: boolean } = {}
+): string | null {
+  switch (reason) {
+    case 'always':
+      return 'The step always asks a person to confirm this field.';
+    case 'explicit':
+      return 'The step selected this field for a person to confirm.';
+    case 'low_confidence':
+      return 'Its confidence is below the step threshold, so a person must confirm it.';
+    case 'missing_confidence':
+      return 'It has no confidence score, so a person must confirm it.';
+    case 'all':
+      return 'The step asks a person to confirm every field.';
+    case 'reviewer_edit':
+      return 'A reviewer corrected this field.';
+    case 'threshold_met':
+      return 'Its confidence meets the step threshold, so it needs no confirmation.';
+    case 'never':
+    case 'excluded':
+      return 'The step left this field out of the review. It needs no confirmation.';
+    case 'missing_confidence_skip':
+      return 'It has no confidence score and the step skips such fields. It needs no confirmation.';
+    case 'unmatched':
+      return options.wholeRecord
+        ? 'Part of the record: check it with the rest. It needs no confirmation of its own.'
+        : 'The step did not select this field. It needs no confirmation, but you may correct it.';
+    default:
+      return null;
+  }
+}
+
 export const HumanReviewTaskListResponseSchema = z
   .object({
-    tasks: z.array(HumanReviewTaskSummarySchema),
+    data: z.array(HumanReviewTaskSummarySchema),
     nextCursor: z.string().nullable(),
   })
   .strict();
@@ -610,6 +704,49 @@ export type HumanReviewMetadataFrom = z.infer<typeof HumanReviewMetadataFromSche
 
 export function isRequiredHumanReviewSelectionReason(reason: HumanReviewSelectionReason): boolean {
   return (HUMAN_REVIEW_REQUIRED_SELECTION_REASONS as readonly string[]).includes(reason);
+}
+
+/**
+ * `{ mode: 'explicit' }` with nothing named is the default of the 1.0 `review` step: the person reads
+ * the whole record, may correct any field and approves or rejects it, and no field needs its own
+ * confirmation. It is read from the selection as written (before parsing fills `include: []`): a
+ * selection that names its `include`, `exclude` or `fields`, even an empty list computed at run time
+ * (`include: flaggedPaths` with nothing flagged), selected nothing and skips the review as before.
+ */
+export function humanReviewReviewsWholeRecord(selection: unknown): boolean {
+  const written = asRecord(selection);
+  if (!written || written.mode !== 'explicit') return false;
+  return (['include', 'exclude', 'fields'] as const).every((key) => written[key] === undefined);
+}
+
+/**
+ * Whether a stored task asks a person to check the whole record (a `review` step without a
+ * selection). Such a task was created in explicit mode while nothing was named, so no field was
+ * selected (`explicit`) or excluded; its untouched fields read `unmatched`. Read from the task, so
+ * tasks created before this helper existed are recognized too.
+ */
+export function humanReviewTaskReviewsWholeRecord(task: {
+  fieldMetadata: Record<string, { display?: Record<string, unknown> } | undefined>;
+  selectionReasons: Record<string, string>;
+}): boolean {
+  const mode = task.fieldMetadata[HUMAN_REVIEW_TASK_SELECTION_POINTER]?.display?.mode;
+  if (mode !== 'explicit') return false;
+  return Object.values(task.selectionReasons).every(
+    (reason) => reason !== 'explicit' && reason !== 'excluded'
+  );
+}
+
+/**
+ * Whether a review step passes its data through without asking a person. `selection` is the step's
+ * selection as written (its resolved config), not the parsed one.
+ */
+export function humanReviewSkipsPerson(
+  selection: unknown,
+  resolved: { leaves: readonly unknown[]; requiredPaths: readonly string[] }
+): boolean {
+  if (resolved.requiredPaths.length > 0) return false;
+  if (resolved.leaves.length === 0) return true;
+  return !humanReviewReviewsWholeRecord(selection);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -1099,7 +1236,7 @@ export function validateHumanReviewEffectiveSchema(
   if (!effectiveSchema) {
     return { valid: true, errors: [] };
   }
-  return validateOutput(draftData, effectiveSchema);
+  return validateOutputReadable(draftData, effectiveSchema);
 }
 
 export function applyHumanReviewEdits(

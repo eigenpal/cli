@@ -1,0 +1,123 @@
+/**
+ * The EigenPal project compiler: one implementation for `eigenpal check`,
+ * `dev` and `deploy` in the CLI and for the server build.
+ *
+ * Locally, workflow modules are evaluated in a child process under Node's
+ * permission model (file access limited to a scratch folder). Under Bun that
+ * needs `node` (22+) on PATH; without it the evaluator runs under Bun with an
+ * empty environment but no file sandbox. The server build passes its own
+ * `evaluate` (`CompileOptions.evaluate`) that runs the bundle in the code
+ * sandbox, so no repository code runs on the worker host.
+ */
+export {
+  AGENT_SOURCE_MAX_BYTES,
+  AGENT_SOURCE_MAX_FILES,
+  AgentSourceLimitError,
+  captureAgentSource,
+  captureAgentSourceFiles,
+} from './agent-source';
+export {
+  PROJECT_CONFIG,
+  assertNoNestedProjects,
+  assertTsconfigsInsideProject,
+  findProjectRoot,
+  nestedProjectCache,
+  projectBoundaryPlugin,
+  type NestedProjectCache,
+  type NestedProjectOptions,
+} from './boundary';
+export {
+  PROJECT_BUILD_FORMAT,
+  bundleEntry,
+  bundleProject,
+  hasWorkflows,
+  importedProjectFiles,
+  skillFolderFiles,
+  unloadableSchemas,
+  unresolvedInvokes,
+  withSkillFolders,
+  type ProjectBundle,
+  type ProjectBundleOptions,
+} from './build';
+export {
+  checkProject,
+  checkWorkflowSource,
+  errorFindings,
+  formatFindings,
+  type CheckedFile,
+  type Finding,
+  type ProjectCheck,
+} from './check';
+export {
+  agentReferencePlugin,
+  bundleSource,
+  compileWorkflowFolder,
+  compilerEnv,
+  displayPath,
+  evaluateDefaultExport,
+  formatBuildMessages,
+  importBundle,
+  installPackages,
+  permissionFlag,
+  projectFilePlugin,
+  projectSdkDir,
+  type BundleEvaluator,
+  type BundleOptions,
+  type BundlePlugin,
+  type CompileOptions,
+  type CompiledFolder,
+  type SourceBundle,
+} from './compile';
+export {
+  automationFiles,
+  discoverProject,
+  listProjectFiles,
+  listProjectFilesAsync,
+} from './discover';
+export {
+  BuildInterruptedError,
+  WorkflowSourceError,
+  isBuildInterruption,
+  type BuildDiagnostic,
+} from './errors';
+export { isInside, leavesFolder } from './paths';
+export {
+  buildProject,
+  findWorkflowFolders,
+  projectFileEntries,
+  projectFilePathProblem,
+  projectFileProblems,
+  readProjectText,
+  withAgentFolderId,
+  workflowSkillProblems,
+  type ProjectBuildOptions,
+  type ProjectBuildResult,
+} from './project-build';
+export { BUILD_REF_PREFIX, createPublicationCommit } from './publication';
+export {
+  PackageRegistryUnavailableError,
+  applicableRegistry,
+  describeRegistry,
+  hasRegistrySettings,
+  registryInstallEnv,
+  type AppliedRegistry,
+  type OrganizationRegistry,
+} from './registry';
+export {
+  NEEDS_TYPESCRIPT,
+  TYPESCRIPT_FILE,
+  fallbackTsconfig,
+  locksTypescript,
+  parseTscOutput,
+  tscArgs,
+  typecheck,
+  type TscRun,
+  type TypeDiagnostic,
+} from './typecheck';
+export { ENV_TYPES_FILE, projectEnvTypes, writeProjectEnvTypes } from './types';
+export {
+  upgradeInstructionsAndFiles,
+  upgradeProjectInstructionsAndFiles,
+  type InstructionsFilesUpgrade,
+} from './upgrade-instructions-files';
+export { COMPILER_VERSION } from './version';

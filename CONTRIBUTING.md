@@ -34,7 +34,7 @@ node dist/cli.js --help
 
 The CLI bundles its dependencies into a single `dist/cli.js` via
 `bun build`. Source files import internal helpers via `@eigenpal/types` and
-`@eigenpal/workflow-yaml` aliases that resolve to vendored copies under
+the other `@eigenpal/*` aliases that resolve to vendored copies under
 `internal/` (see `tsconfig.json` paths).
 
 ## Code of conduct

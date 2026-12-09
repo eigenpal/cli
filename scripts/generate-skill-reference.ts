@@ -13,14 +13,8 @@
  */
 
 import { HumanReviewEvaluationFixtureSchema } from '@eigenpal/types';
-import {
-  renderDatasetArchiveReference,
-  renderEvaluatorCatalog,
-  renderRetryReference,
-  renderStepCatalog,
-  renderWorkflowReference,
-} from '@eigenpal/types/docs';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { renderDatasetArchiveReference } from '@eigenpal/types/docs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { toJSONSchema } from 'zod';
@@ -28,8 +22,6 @@ import { toJSONSchema } from 'zod';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const SKILL_DIR = join(__dirname, '..', 'src', 'skill', 'reference');
-const CLI_DOCS_SRC = join(__dirname, '..', 'docs');
-const CLI_DOCS_DEST = join(SKILL_DIR, 'cli');
 const REPO_ROOT = join(__dirname, '..', '..', '..');
 
 function renderDatasetMetaReview(): string {
@@ -43,6 +35,91 @@ function renderDatasetMetaReview(): string {
   ].join('\n');
 }
 
+interface CatalogSetting {
+  name: string;
+  required: boolean;
+  type?: string;
+  description?: string;
+  was?: string;
+  schema: {
+    type?: string | string[];
+    enum?: unknown[];
+    default?: unknown;
+    anyOf?: unknown[];
+    oneOf?: unknown[];
+  };
+}
+interface CatalogStep {
+  type: string;
+  family: string;
+  label: string;
+  description: string;
+  today: string;
+  settings: CatalogSetting[];
+}
+
+/** A setting's type as one short line: the SDK's own type, else the schema's. */
+function settingType(setting: CatalogSetting): string {
+  if (setting.type)
+    return setting.type
+      .replace(/z\.ZodObject \| RawJsonSchema<Record<string, unknown>>/, 'zod object | JSON Schema')
+      .replace(/\bSchemaLike\b/, 'zod type | JSON Schema')
+      .replace(/\bEnvRef\b/, 'env.NAME')
+      .replace(/\bText\b/g, 'string');
+  const { schema } = setting;
+  if (schema.enum) return schema.enum.map((v) => JSON.stringify(v)).join(' \\| ');
+  if (Array.isArray(schema.type)) return schema.type.join(' \\| ');
+  return schema.type ?? (schema.anyOf || schema.oneOf ? 'one of several shapes' : 'any');
+}
+
+/**
+ * The SDK 1.0.0 step catalog (spec A.3), from the catalog the SDK's gen-registry.ts writes from the same schemas
+ * as the SDK's types. `code` takes no settings and has its own line.
+ */
+function renderSdkStepCatalog(): string {
+  const catalog = JSON.parse(
+    readFileSync(
+      join(REPO_ROOT, 'packages/automations/scripts/step-catalog.generated.json'),
+      'utf8'
+    )
+  ) as Record<string, CatalogStep>;
+  const cell = (text: string) =>
+    text
+      .replace(/\|/g, '\\|')
+      .replace(/\s*\n+\s*/g, ' ')
+      .trim();
+  const lines = [
+    '## SDK 1.0.0 catalog',
+    '',
+    '<!-- Generated from packages/automations/scripts/step-catalog.generated.json (the SDK registry). Do not hand-edit between the GENERATED fences: run `bun run --cwd packages/cli generate:skill`. -->',
+    '',
+    '### `code`: Code',
+    '',
+    'Your TypeScript, run in the sandbox: `execute: (ctx) => value`, async allowed, `ctx` has `input`, `steps`, `env` (real values), `runId`, `path`, `attempt`, `idempotencyKey`, `signal`. Runs at most once unless it declares `retry`. Was `transform.script` (and the glue steps `transform.set`, `remove`, `combine`, `split`, `merge`, `custom`).',
+    '',
+  ];
+  for (const step of Object.values(catalog)) {
+    lines.push(`### \`${step.type}\`: ${step.label}`, '');
+    lines.push(`${cell(step.description)} Was \`${step.today}\`.`, '');
+    lines.push('| Setting | Type | Notes |', '| --- | --- | --- |');
+    for (const setting of step.settings) {
+      const notes = [
+        setting.required ? '**required**' : '',
+        setting.schema.default !== undefined
+          ? `default \`${JSON.stringify(setting.schema.default)}\``
+          : '',
+        setting.was ? `was \`${setting.was}\`` : '',
+        setting.description ? cell(setting.description) : '',
+      ].filter(Boolean);
+      lines.push(
+        `| \`${setting.name}\` | \`${cell(settingType(setting))}\` | ${notes.join('; ')} |`
+      );
+    }
+    lines.push('');
+  }
+  return lines.join('\n').trimEnd();
+}
+
 interface Generation {
   file: string;
   blocks: Record<string, string>;
@@ -51,18 +128,9 @@ interface Generation {
 const GENERATIONS: Generation[] = [
   {
     file: 'step-types.md',
-    blocks: { STEP_CATALOG: renderStepCatalog() },
-  },
-  {
-    file: 'evaluators.md',
-    blocks: { EVALUATOR_CATALOG: renderEvaluatorCatalog() },
-  },
-  {
-    file: 'workflow-yaml.md',
-    blocks: {
-      RETRY_REFERENCE: renderRetryReference(),
-      WORKFLOW_REFERENCE: renderWorkflowReference(),
-    },
+    // The SDK 1.0.0 catalog only: YAML workflows were converted at the 1.0 upgrade, and an agent reading
+    // the old YAML catalog would write YAML (dogfood, 3 Dec: 8-9k lines, mostly legacy).
+    blocks: { STEP_CATALOG: renderSdkStepCatalog() },
   },
   {
     file: 'dataset-format.md',
@@ -86,59 +154,6 @@ function applyBlock(content: string, name: string, body: string): string {
   const before = content.slice(0, startIdx + fenceStart.length);
   const after = content.slice(endIdx);
   return `${before}\n${body.trimEnd()}\n${after}`;
-}
-
-function readFileOrNull(path: string): string | null {
-  try {
-    return readFileSync(path, 'utf8');
-  } catch {
-    return null;
-  }
-}
-
-function readMdFiles(dir: string): string[] {
-  try {
-    return readdirSync(dir).filter((f) => f.endsWith('.md'));
-  } catch {
-    return [];
-  }
-}
-
-function syncCliDocs(check: boolean): boolean {
-  const sourceFiles = readMdFiles(CLI_DOCS_SRC);
-  let drift = false;
-
-  if (!check) {
-    rmSync(CLI_DOCS_DEST, { recursive: true, force: true });
-    mkdirSync(CLI_DOCS_DEST, { recursive: true });
-  }
-
-  for (const file of sourceFiles) {
-    const sourcePath = join(CLI_DOCS_SRC, file);
-    const destPath = join(CLI_DOCS_DEST, file);
-    const sourceContent = readFileSync(sourcePath, 'utf8');
-    if (readFileOrNull(destPath) === sourceContent) continue;
-    if (check) {
-      drift = true;
-      console.error(
-        `✗ ${relative(REPO_ROOT, destPath)} is out of date vs ${relative(REPO_ROOT, sourcePath)}.`
-      );
-      continue;
-    }
-    writeFileSync(destPath, sourceContent);
-    console.log(`✓ wrote ${relative(REPO_ROOT, destPath)}`);
-  }
-
-  if (check) {
-    const expected = new Set(sourceFiles);
-    for (const f of readMdFiles(CLI_DOCS_DEST)) {
-      if (expected.has(f)) continue;
-      drift = true;
-      console.error(`✗ ${relative(REPO_ROOT, join(CLI_DOCS_DEST, f))} is stale (no source).`);
-    }
-  }
-
-  return drift;
 }
 
 function main(): void {
@@ -176,21 +191,13 @@ function main(): void {
     console.log(`✓ wrote ${relative(REPO_ROOT, path)}`);
   }
 
-  drift = syncCliDocs(check) || drift;
-
   if (check && drift) {
     console.error('');
-    console.error(
-      "Run 'bun run --cwd packages/cli generate:cli-docs' (if CLI docs are stale) followed by " +
-        "'bun run --cwd packages/cli generate:skill' and commit the result."
-    );
+    console.error("Run 'bun run --cwd packages/cli generate:skill' and commit the result.");
     process.exit(1);
   }
   if (!check) {
-    const cliDocCount = readdirSync(CLI_DOCS_DEST).filter((f) => f.endsWith('.md')).length;
-    console.log(
-      `✓ skill reference up to date (${GENERATIONS.length} fenced + ${cliDocCount} CLI docs mirrored).`
-    );
+    console.log(`✓ skill reference up to date (${GENERATIONS.length} fenced).`);
   }
 }
 

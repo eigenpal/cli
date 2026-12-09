@@ -1,0 +1,166 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { checkProject, packageScriptCommand, runPackageScript } from './check-project';
+import { loadRepo } from './local-automations';
+
+// `eigenpal check --tests` runs the project's own scripts. A Node-only user has
+// no bun, so a project without a bun lockfile must run them through npm.
+
+const dirs: string[] = [];
+const originalPath = process.env.PATH;
+afterEach(() => {
+  process.env.PATH = originalPath;
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function project(lockfile: string) {
+  const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-scripts-'));
+  dirs.push(root);
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify({
+      name: 'scripts-fixture',
+      private: true,
+      scripts: { test: `node -e "require('fs').writeFileSync('ran.txt', 'ok')"` },
+    })
+  );
+  writeFileSync(join(root, lockfile), lockfile.endsWith('.json') ? '{}' : '');
+  return root;
+}
+
+describe('project scripts', () => {
+  test('use bun only when the project has a bun lockfile', () => {
+    expect(packageScriptCommand(project('bun.lock'), 'test')[0]).toBe('bun');
+    expect(packageScriptCommand(project('bun.lockb'), 'test')[0]).toBe('bun');
+    expect(packageScriptCommand(project('package-lock.json'), 'test')[0]).toMatch(/^npm/);
+  });
+
+  const npm = Bun.which('npm');
+  const node = Bun.which('node');
+  const nodeOnlyPath =
+    npm && node ? [...new Set([dirname(npm), dirname(node), '/usr/bin', '/bin'])].join(':') : '';
+  const runnable = Boolean(nodeOnlyPath) && !Bun.which('bun', { PATH: nodeOnlyPath });
+  test.skipIf(!runnable)('run through npm with no bun on PATH', () => {
+    const root = project('package-lock.json');
+    process.env.PATH = nodeOnlyPath;
+
+    const result = runPackageScript(root, 'test');
+
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(existsSync(join(root, 'ran.txt'))).toBe(true);
+    expect(readFileSync(join(root, 'ran.txt'), 'utf8')).toBe('ok');
+  });
+});
+
+// An agent imports code and resources from anywhere in the project, as a workflow does: shared code in
+// `shared/` and a resource folder elsewhere. Without a sign-in `eigenpal check` must not refuse either.
+describe('agents', () => {
+  test('an agent may import shared/ code and project files anywhere', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-agent-'));
+    dirs.push(root);
+    const write = (path: string, text: string) => {
+      const file = join(root, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text);
+    };
+    write('eigenpal.config.ts', 'export default {};\n');
+    write('shared/report.ts', 'export const report = {};\n');
+    write('policies/style.md', 'Two decimals.\n');
+    // The types of imported project files are opt-in (a tsconfig.json lists `@eigenpal/automations/files`);
+    // a project without one declares them itself.
+    write(
+      'files.d.ts',
+      "declare module '*.md' {\n  const file: { readonly kind: 'file'; readonly path: string };\n  export default file;\n}\n"
+    );
+    write(
+      'agents/analyst/agent.ts',
+      "import { report } from '../../shared/report.ts';\nimport style from '../../policies/style.md';\nexport default { report, style };\n"
+    );
+    const repo = await loadRepo(root);
+    const { report } = await checkProject(repo!);
+    // Not compiled without a sign-in, and not refused either.
+    expect(report.automations.find((a) => a.name === 'analyst')).toMatchObject({
+      status: 'skipped',
+    });
+    expect(report.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+  }, 60_000);
+});
+
+// b-haiku, 4 Dec 2026: `eigenpal check --fix` rewrote node_modules/@eigenpal/automations/AUTHORING.md. The local
+// build ran the compiler's install (`npm ci`, which deletes node_modules first) when its own marker was missing,
+// as after the author's own `npm install`. An install that matches the lockfile is kept; a changed lockfile (a
+// pulled SDK bump, a new dependency) still reinstalls, so a check never passes on packages the server would not install.
+describe('installed packages', () => {
+  function installed() {
+    const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-install-'));
+    dirs.push(root);
+    const write = (path: string, text: string) => {
+      const file = join(root, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text);
+    };
+    const lock = (zod: string) =>
+      JSON.stringify({
+        name: 'install-fixture',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'install-fixture', dependencies: { zod: '^4.0.0' } },
+          'node_modules/zod': { version: zod },
+          'node_modules/fsevents': { version: '2.3.3', optional: true },
+        },
+      });
+    write('eigenpal.config.ts', 'export default {};\n');
+    write(
+      'package.json',
+      JSON.stringify({ name: 'install-fixture', private: true, dependencies: { zod: '^4.0.0' } })
+    );
+    write('package-lock.json', lock('4.0.0'));
+    // What `npm install` leaves: the packages and npm's own record of them (no optional fsevents here).
+    write('node_modules/zod/package.json', '{"name":"zod","version":"4.0.0"}\n');
+    write(
+      'node_modules/.package-lock.json',
+      JSON.stringify({
+        name: 'install-fixture',
+        lockfileVersion: 3,
+        packages: { 'node_modules/zod': { version: '4.0.0' } },
+      })
+    );
+    write(
+      'invoices/workflow.ts',
+      [
+        "import { createWorkflow } from '@eigenpal/automations';",
+        "import { z } from 'zod';",
+        '',
+        'export default createWorkflow({',
+        "  description: 'Echo the invoice.',",
+        '  inputSchema: z.object({ id: z.string() }),',
+        '  outputSchema: z.object({ id: z.string() }),',
+        '}).output(({ input }) => ({ id: input.id }));',
+        '',
+      ].join('\n')
+    );
+    // A fake npm that records that it ran.
+    const bin = join(root, '.bin');
+    write('.bin/npm', `#!/bin/sh\necho "$@" >> "${join(root, 'npm-ran.txt')}"\nexit 1\n`);
+    Bun.spawnSync(['chmod', '+x', join(bin, 'npm')]);
+    process.env.PATH = `${bin}:${originalPath}`;
+    return { root, write, lock };
+  }
+
+  test('a check keeps the node_modules the author installed from this lockfile', async () => {
+    const { root } = installed();
+    await checkProject((await loadRepo(root))!);
+    expect(existsSync(join(root, 'npm-ran.txt'))).toBe(false);
+    expect(existsSync(join(root, 'node_modules/zod/package.json'))).toBe(true);
+  });
+
+  test('a check reinstalls when the lockfile changed since node_modules was installed', async () => {
+    const { root, write, lock } = installed();
+    write('package-lock.json', lock('4.1.0'));
+    await checkProject((await loadRepo(root))!);
+    expect(readFileSync(join(root, 'npm-ran.txt'), 'utf8')).toStartWith('ci ');
+  });
+});

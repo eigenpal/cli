@@ -236,6 +236,9 @@ export const ParseUsageSchema = z.object({
   visionPagesProcessed: z.number().int().nonnegative().optional(),
   visionPromptTokens: z.number().int().nonnegative().optional(),
   visionCompletionTokens: z.number().int().nonnegative().optional(),
+  /** Of `visionPromptTokens`, those read from or written to the provider cache (priced at cache rates). */
+  visionCacheReadTokens: z.number().int().nonnegative().optional(),
+  visionCacheWriteTokens: z.number().int().nonnegative().optional(),
   /** True when this run served a prior parse from tenant content cache (no OCR/vision work). */
   cached: z.boolean().optional(),
 });

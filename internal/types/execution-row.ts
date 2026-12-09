@@ -33,6 +33,67 @@ export const EXECUTION_STATUSES = [
 ] as const;
 export type ExecutionStatus = (typeof EXECUTION_STATUSES)[number];
 
+/**
+ * The six words the public API and the CLI use for where a run or an
+ * experiment stands (CLI_SPEC 4.4). `waiting`: a person must act (a human
+ * review). The stored statuses keep their own words.
+ */
+export const RUN_STATES = [
+  'queued',
+  'running',
+  'waiting',
+  'succeeded',
+  'failed',
+  'cancelled',
+] as const;
+export type RunState = (typeof RUN_STATES)[number];
+
+/**
+ * How a run was started: the one list the platform writes on a run, the API
+ * (`trigger.type`), webhooks and the docs use. There is no schedule trigger.
+ */
+/** What started a run. `workflow`: a step of another run (an agent or a sub-workflow it invoked). */
+export const RUN_TRIGGER_TYPES = [
+  'api',
+  'cli',
+  'manual',
+  'webhook',
+  'email',
+  'eval',
+  'workflow',
+] as const;
+export type RunTriggerKind = (typeof RUN_TRIGGER_TYPES)[number];
+const RUN_TRIGGER_TYPE_SET = new Set<string>(RUN_TRIGGER_TYPES);
+
+/** The public trigger word of a stored run's trigger; null for a value outside the list. */
+export function publicRunTriggerType(stored: string | null | undefined): RunTriggerKind | null {
+  return stored && RUN_TRIGGER_TYPE_SET.has(stored) ? (stored as RunTriggerKind) : null;
+}
+
+/** The shared word of a stored run status; an unknown one reads as `running`. */
+export function runStateOf(status: string | null | undefined): RunState {
+  switch (status) {
+    case 'created':
+    case 'pending':
+    case 'queued':
+      return 'queued';
+    case 'waiting':
+      return 'waiting';
+    case 'completed':
+    case 'succeeded':
+    case 'success':
+      return 'succeeded';
+    case 'failed':
+    case 'failure':
+    case 'rejected':
+      return 'failed';
+    case 'cancelled':
+      return 'cancelled';
+    default:
+      return 'running';
+  }
+}
+
 export const EXECUTION_PHASES = [
   'queued',
   'starting',

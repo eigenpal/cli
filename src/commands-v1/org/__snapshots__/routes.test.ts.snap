@@ -1,0 +1,144 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`routes list and get list: one column per environment 1`] = `
+{
+  "environment": "dev",
+  "items": [
+    {
+      "dev": "eig/automations · develop",
+      "name": "default",
+      "origin": "default",
+      "prod": "eig/prod · main",
+      "projects": 1,
+      "status": "active",
+      "url": "http://eigenpal.test/settings/promotion",
+    },
+    {
+      "dev": "risk/automations · develop",
+      "name": "risk",
+      "origin": "app",
+      "prod": "bank/prod · main · risk/",
+      "projects": 2,
+      "status": "active",
+      "url": "http://eigenpal.test/settings/promotion",
+    },
+  ],
+  "locked": false,
+  "nextCursor": null,
+  "warnings": [],
+}
+`;
+
+exports[`routes list and get get: the document set takes, and what this installation sees 1`] = `
+{
+  "environments": [
+    {
+      "branch": "develop",
+      "credential": "risk-dev",
+      "folder": "",
+      "name": "dev",
+      "repository": "risk/automations",
+    },
+    {
+      "acceptsFrom": "project_15_bot",
+      "branch": "main",
+      "credential": "bank-prod",
+      "folder": "risk",
+      "name": "prod",
+      "repository": "bank/prod",
+    },
+  ],
+  "name": "risk",
+  "origin": "app",
+  "problems": [],
+  "projects": 2,
+  "status": "active",
+  "url": "http://eigenpal.test/settings/promotion",
+  "visible": {
+    "dev": true,
+    "prod": false,
+  },
+  "warnings": [],
+}
+`;
+
+exports[`routes set get --json into set --config is a no-op: nothing is written 1`] = `
+{
+  "changed": false,
+  "changes": [],
+  "checks": [
+    {
+      "branchExists": true,
+      "environment": "dev",
+      "problem": null,
+      "visible": true,
+      "writesAs": "project_7_bot",
+    },
+  ],
+  "created": false,
+  "name": "risk",
+  "url": "http://eigenpal.test/settings/promotion",
+  "warnings": [],
+}
+`;
+
+exports[`routes set --dry-run prints the plan, changes nothing and exits 0 1`] = `
+{
+  "applied": false,
+  "plan": {
+    "changes": [
+      "environments.prod.folder",
+    ],
+    "checks": [
+      {
+        "branchExists": true,
+        "environment": "dev",
+        "problem": null,
+        "visible": true,
+        "writesAs": "project_7_bot",
+      },
+    ],
+    "created": false,
+    "route": "risk",
+    "summary": "Replace route risk",
+  },
+  "warnings": [],
+}
+`;
+
+exports[`routes set a new route is created without asking; replacing one needs a yes 1`] = `
+{
+  "changed": true,
+  "changes": [
+    "environments",
+  ],
+  "checks": [
+    {
+      "branchExists": true,
+      "environment": "dev",
+      "problem": null,
+      "visible": true,
+      "writesAs": "project_7_bot",
+    },
+  ],
+  "created": true,
+  "name": "risk",
+  "next": [
+    "eigenpal routes get risk",
+  ],
+  "url": "http://eigenpal.test/settings/promotion",
+  "warnings": [],
+}
+`;
+
+exports[`routes delete with --yes it deletes 1`] = `
+{
+  "changed": true,
+  "deleted": true,
+  "name": "risk",
+  "next": [
+    "eigenpal routes list",
+  ],
+  "warnings": [],
+}
+`;

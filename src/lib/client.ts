@@ -1,6 +1,7 @@
 import { isNodeReadableStream, type StreamableRequestInit } from '@eigenpal/sdk/upload';
-import { resolveRequestUrl } from './api-paths';
-import { requireApiKey, resolveConfig, type CliConfig } from './config';
+import { canonicalApiPath, resolveRequestUrl } from './api-paths';
+import { assertKeyProject, type CliConfig, type KeyProject } from './config';
+import { fetchNamingUrl, isConnectionFailure, UnreachableError } from './format-error';
 import { buildCliTelemetryHeaders } from './telemetry';
 import { dim } from './ui';
 
@@ -14,24 +15,35 @@ export class ApiError extends Error {
     super(apiErrorMessage(status, body));
     this.name = 'ApiError';
   }
+
+  /**
+   * The stable error code, when the server sent one (`code` on the body, or on
+   * its first issue). Branch on this, not on the message, which may be reworded.
+   */
+  get code(): string | undefined {
+    if (typeof this.body !== 'object' || this.body === null) return undefined;
+    const body = this.body as { code?: unknown; issues?: Array<{ code?: unknown }> };
+    const code = body.code ?? (Array.isArray(body.issues) ? body.issues[0]?.code : undefined);
+    return typeof code === 'string' ? code : undefined;
+  }
 }
 
 /**
- * Message for a non-2xx response: the first issue of the modern
- * `{ issues, requestId }` envelope, then the legacy `{ error }` field, then
+ * Message for a non-2xx response: the first issue of the
+ * `{ message, issues, requestId }` envelope, then `message`, then
  * `HTTP <status>`. Appends the request id so a user can quote it to support.
  */
 function apiErrorMessage(status: number, body: unknown): string {
   if (typeof body !== 'object' || body === null) return `HTTP ${status}`;
-  const envelope = body as { issues?: unknown; error?: unknown; requestId?: unknown };
+  const envelope = body as { issues?: unknown; message?: unknown; requestId?: unknown };
   const firstIssue = Array.isArray(envelope.issues)
     ? (envelope.issues[0] as { message?: unknown } | undefined)
     : undefined;
   const base =
     typeof firstIssue?.message === 'string' && firstIssue.message.length > 0
       ? firstIssue.message
-      : typeof envelope.error === 'string' && envelope.error.length > 0
-        ? envelope.error
+      : typeof envelope.message === 'string' && envelope.message.length > 0
+        ? envelope.message
         : `HTTP ${status}`;
   return typeof envelope.requestId === 'string' && envelope.requestId.length > 0
     ? `${base} (request id: ${envelope.requestId})`
@@ -39,29 +51,58 @@ function apiErrorMessage(status: number, body: unknown): string {
 }
 
 /**
- * Thrown when the server replies with `Content-Type: text/html` instead of
- * JSON. Almost always means the base URL points at the wrong port (e.g. the
- * dashboard's Next.js 404 page) — surface a one-line, agent-friendly message
- * instead of dumping 100 KB of HTML.
+ * Thrown when the server replies with `Content-Type: text/html` instead of JSON. What it means depends on
+ * the status: a 5xx page comes from the load balancer while the server restarts or is overloaded; a 404
+ * page means no API route has that path; anything else means the base URL is not the API (the dashboard's
+ * Next.js pages, say). One line each, never 100 KB of HTML.
  */
 export class HtmlResponseError extends Error {
-  constructor(public readonly resolvedUrl: string) {
-    super(
-      `API not reachable at ${resolvedUrl} — got HTML response (likely wrong base URL or API not running)`
-    );
+  constructor(
+    public readonly resolvedUrl: string,
+    public readonly status = 200
+  ) {
+    super(htmlResponseMessage(resolvedUrl, status));
     this.name = 'HtmlResponseError';
   }
 }
 
+function htmlResponseMessage(url: string, status: number): string {
+  if (status >= 500)
+    return `The server is not answering: ${url} returned HTTP ${status} (a web page from the load balancer, not the API). It is restarting or overloaded.`;
+  if (status === 404)
+    return `No API route at ${url} (HTTP 404). /v1/... and /api/v1/... name the same routes.`;
+  return `API not reachable at ${url}: got HTML response (likely wrong base URL or API not running)`;
+}
+
+/** HTTP statuses of a server that is down for a moment (a restart, a deploy, an overload). */
+const UNAVAILABLE_STATUSES = new Set([502, 503, 504]);
+
+/**
+ * The server is away for a moment, so asking again later can work: a 502/503/504 (as JSON or as the load
+ * balancer's web page) or no connection at all. A wait keeps following through this.
+ */
+export function isServerUnavailable(err: unknown): boolean {
+  // A failure mapped onto the CLI catalog (a CliError) keeps the HTTP failure as its cause: look
+  // through it, or a 502 while a release builds ends the wait instead of being ridden out.
+  let cursor: unknown = err;
+  for (let i = 0; i < 4 && cursor instanceof Error; i++) {
+    if (cursor instanceof HtmlResponseError) return cursor.status >= 500;
+    if (cursor instanceof ApiError) return UNAVAILABLE_STATUSES.has(cursor.status);
+    if (cursor instanceof UnreachableError) return true;
+    cursor = cursor.cause;
+  }
+  return isConnectionFailure(err);
+}
+
 /**
  * Throw a structured error when the server sends back HTML instead of the
- * expected JSON envelope. Skips reading the body — Next.js 404 pages weigh
+ * expected JSON envelope. Skips reading the body: Next.js 404 pages weigh
  * ~100 KB and dumping them buries the actual problem.
  */
 function assertNotHtml(res: Response, resolvedUrl: string): void {
   const contentType = res.headers.get('content-type') ?? '';
   if (contentType.toLowerCase().startsWith('text/html')) {
-    throw new HtmlResponseError(resolvedUrl);
+    throw new HtmlResponseError(resolvedUrl, res.status);
   }
 }
 
@@ -72,7 +113,7 @@ function assertNotHtml(res: Response, resolvedUrl: string): void {
  * exponential backoff. Bounded: a few attempts, and a `Retry-After` longer
  * than `maxDelayMs` fails at once so the caller sees how long to wait.
  */
-export interface RateLimitRetryOptions {
+interface RateLimitRetryOptions {
   maxRetries: number;
   baseDelayMs: number;
   maxDelayMs: number;
@@ -99,10 +140,97 @@ export function parseRetryAfterSeconds(
   return Math.max(0, Math.ceil((at - now) / 1000));
 }
 
+/**
+ * Calls that act on one project: the source API, opening a dev session or a
+ * preview draft, looking a workflow up by name and every
+ * `/v1/automations/<name>` route (a name resolves inside the project). The linked project goes along as `project`;
+ * without one the server answers 400 (or resolves a name across projects).
+ */
+function isProjectScopedPath(
+  path: string,
+  method = 'GET',
+  query: URLSearchParams = new URLSearchParams(path.split('?')[1] ?? '')
+): boolean {
+  const bare = canonicalApiPath(path.split('?')[0]!);
+  if (bare.startsWith('/v1/source/') || bare === '/api/dev-sessions') return true;
+  // An automation named by its bare name (not an id), and any route under it.
+  if (/^\/v1\/automations\/(?!(wf|awf|agent)_)[^/]+/.test(bare)) return true;
+  if (method === 'GET') return bare === '/api/workflows' && query.has('name');
+  // Listing runs or drafts takes no project; uploading a draft does.
+  return method === 'POST' && (bare === '/api/workflow-drafts' || bare === '/api/agent-drafts');
+}
+
+/** A run start names its project in the body: the server refuses `?project=` on it. */
+function isRunStart(path: string, method: string): boolean {
+  return method === 'POST' && canonicalApiPath(path.split('?')[0]!) === '/v1/runs';
+}
+
+/**
+ * Socket errors from a kept-alive connection the server had already closed
+ * (its keep-alive timeout ran out while the CLI was busy). The request either
+ * never left (`EPIPE`) or met a closed socket before any response.
+ */
+const DROPPED_CONNECTION_CODES = new Set(['EPIPE', 'ECONNRESET', 'UND_ERR_SOCKET']);
+
+/** The dropped-connection code anywhere in `fetch`'s cause chain, if any. */
+function droppedConnectionCode(err: unknown): string | undefined {
+  let cursor: unknown = err;
+  for (let i = 0; i < 4 && cursor instanceof Error; i++) {
+    const code = (cursor as { code?: unknown }).code;
+    if (typeof code === 'string' && DROPPED_CONNECTION_CODES.has(code)) return code;
+    cursor = (cursor as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+/** Methods a server may receive twice with the same effect. */
+const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']);
+
+/** `fetch`, sent once more on a fresh connection when the pooled one was dead. */
+async function fetchReconnecting(
+  url: string,
+  init: RequestInit,
+  replaySafe: boolean
+): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    const code = droppedConnectionCode(err);
+    if (!code || (code !== 'EPIPE' && !replaySafe)) throw namingUrl(url, err);
+    return fetchNamingUrl(url, init);
+  }
+}
+
+/** A failure to connect, as an error that names the URL it tried; any other error as it is. */
+function namingUrl(url: string, err: unknown): unknown {
+  return isConnectionFailure(err) && !(err instanceof UnreachableError)
+    ? new UnreachableError(url, err)
+    : err;
+}
+
+function pathQuery(path: string): URLSearchParams {
+  return new URLSearchParams(path.split('?')[1] ?? '');
+}
+
+/** `/v1/auth/check` project per key, asked at most once per process. */
+const envKeyProjects = new Map<string, Promise<KeyProject | null>>();
+
+/** Test hook: forget the memoized key projects. */
+export function resetEnvKeyProjectCache(): void {
+  envKeyProjects.clear();
+}
+
+/** Query parameters; a list is sent as the key repeated. */
+export type QueryParams = Record<string, string | readonly string[]>;
+
 export class ApiClient {
   private baseUrl: string;
   private apiKey: string;
   private tenantId?: string;
+  private project?: string;
+  private linkedProject?: string;
+  private keyFromEnv: boolean;
+  private cachedKeyProject?: KeyProject;
   private retry: RateLimitRetryOptions;
 
   constructor(
@@ -112,16 +240,32 @@ export class ApiClient {
     this.baseUrl = config.baseUrl;
     this.apiKey = config.apiKey;
     this.tenantId = config.tenantId;
+    this.project = config.project;
+    this.linkedProject = config.linkedProject;
+    this.keyFromEnv = !!config.keyFromEnv;
+    this.cachedKeyProject = config.keyProject;
     this.retry = { ...DEFAULT_RATE_LIMIT_RETRY, ...options.rateLimitRetry };
   }
 
   /**
    * `fetch` with the 429 retry policy. Pass `replayable: false` for bodies
    * that can only be read once (Node streams); those return the 429 as is.
+   *
+   * A request that meets a connection the server already closed is sent once
+   * more on a fresh one: always when it never left (`EPIPE`), otherwise only
+   * when sending it twice is harmless (an idempotent method, or a caller that
+   * says so, like creating a project whose replay answers 409).
    */
-  private async send(url: string, init: RequestInit, replayable = true): Promise<Response> {
+  private async send(
+    url: string,
+    init: RequestInit,
+    replayable = true,
+    replaySafe = IDEMPOTENT_METHODS.has((init.method ?? 'GET').toUpperCase())
+  ): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
-      const res = await fetch(url, init);
+      const res = replayable
+        ? await fetchReconnecting(url, init, replaySafe)
+        : await fetchNamingUrl(url, init);
       if (res.status !== 429 || !replayable || attempt >= this.retry.maxRetries) return res;
       const retryAfter = parseRetryAfterSeconds(res.headers.get('retry-after'));
       const delayMs =
@@ -137,8 +281,75 @@ export class ApiClient {
     }
   }
 
-  private buildUrl(path: string): string {
-    return resolveRequestUrl(this.baseUrl, path);
+  /**
+   * The project an `EIGENPAL_API_KEY` project key is for, from one memoized
+   * `/v1/auth/check`. A login caches it in the profile; an env key has no
+   * profile. Null when the key has no project or the check fails.
+   */
+  private envKeyProject(): Promise<KeyProject | null> {
+    const cacheKey = `${this.baseUrl}\n${this.apiKey}`;
+    let pending = envKeyProjects.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          const url = resolveRequestUrl(this.baseUrl, '/v1/auth/check');
+          const res = await this.send(url, { headers: this.headers() });
+          if (!res.ok) return null;
+          const body = (await res.json()) as { project?: { id?: unknown; slug?: unknown } | null };
+          const { id, slug } = body.project ?? {};
+          return typeof id === 'string' && typeof slug === 'string' ? { id, slug } : null;
+        } catch {
+          return null;
+        }
+      })();
+      envKeyProjects.set(cacheKey, pending);
+    }
+    return pending;
+  }
+
+  /**
+   * The project this key is limited to, or null for an organization-wide key:
+   * cached at login, else one memoized `/v1/auth/check`. A project key cannot
+   * list or create projects, so commands that would ask for its own project.
+   */
+  async keyProject(): Promise<KeyProject | null> {
+    return this.cachedKeyProject ?? this.envKeyProject();
+  }
+
+  private async buildUrl(path: string, params?: QueryParams, method = 'GET'): Promise<string> {
+    const url = resolveRequestUrl(this.baseUrl, path);
+    // A list filter repeats its key (`?tag=a&tag=b`).
+    const query = new URLSearchParams(
+      Object.entries(params ?? {}).flatMap(([key, value]) =>
+        (typeof value === 'string' ? [value] : value).map((one) => [key, one])
+      )
+    );
+    const named = query.has('project') || /[?&]project=/.test(path);
+    if (isRunStart(path, method)) {
+      // Nothing about the run goes in the query string.
+    } else if (
+      !named &&
+      isProjectScopedPath(path, method, new URLSearchParams([...pathQuery(path), ...query]))
+    ) {
+      if (this.keyFromEnv) {
+        const keyProject = await this.envKeyProject();
+        if (keyProject) {
+          if (this.project) assertKeyProject(keyProject, this.project, this.linkedProject);
+          else this.project = keyProject.id;
+        }
+      }
+      if (this.project) query.set('project', this.project);
+    } else if (!named) {
+      // A project key names its project on every call: the server refuses a
+      // write without it and answers reads inside it anyway. An env key's
+      // project costs one `/v1/auth/check`, so reads skip that lookup.
+      const read = method === 'GET' || method === 'HEAD';
+      const keyProject =
+        this.cachedKeyProject ?? (this.keyFromEnv && !read ? await this.envKeyProject() : null);
+      if (keyProject) query.set('project', keyProject.id);
+    }
+    const qs = query.toString();
+    return qs ? `${url}${url.includes('?') ? '&' : '?'}${qs}` : url;
   }
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
@@ -180,28 +391,37 @@ export class ApiClient {
     return res;
   }
 
-  async get(path: string, params?: Record<string, string>): Promise<unknown> {
-    let url = this.buildUrl(path);
-    if (params) {
-      const qs = new URLSearchParams(params).toString();
-      if (qs) url += `?${qs}`;
-    }
+  async get(path: string, params?: QueryParams): Promise<unknown> {
+    const url = await this.buildUrl(path, params);
     const res = await this.send(url, { headers: this.headers() });
     return this.handleResponse(res, url);
   }
 
-  async post(path: string, body?: unknown): Promise<unknown> {
-    const url = this.buildUrl(path);
-    const res = await this.send(url, {
-      method: 'POST',
-      headers: this.headers({ 'Content-Type': 'application/json' }),
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+  /**
+   * `replaySafe`: a second delivery of this POST does no harm (it answers a
+   * conflict instead of creating twice), so a dropped connection is retried.
+   */
+  async post(
+    path: string,
+    body?: unknown,
+    options: { replaySafe?: boolean } = {}
+  ): Promise<unknown> {
+    const url = await this.buildUrl(path, undefined, 'POST');
+    const res = await this.send(
+      url,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      },
+      true,
+      options.replaySafe ?? false
+    );
     return this.handleResponse(res, url);
   }
 
   async put(path: string, body?: unknown): Promise<unknown> {
-    const url = this.buildUrl(path);
+    const url = await this.buildUrl(path, undefined, 'PUT');
     const res = await this.send(url, {
       method: 'PUT',
       headers: this.headers({ 'Content-Type': 'application/json' }),
@@ -212,7 +432,7 @@ export class ApiClient {
 
   /** Authenticated PUT of raw bytes (http-chunked file uploads). */
   async putBytes(path: string, body: BodyInit): Promise<unknown> {
-    const url = this.buildUrl(path);
+    const url = await this.buildUrl(path, undefined, 'PUT');
     const stream = isNodeReadableStream(body);
     const init: StreamableRequestInit = {
       method: 'PUT',
@@ -225,7 +445,7 @@ export class ApiClient {
   }
 
   async patch(path: string, body: unknown): Promise<unknown> {
-    const url = this.buildUrl(path);
+    const url = await this.buildUrl(path, undefined, 'PATCH');
     const res = await this.send(url, {
       method: 'PATCH',
       headers: this.headers({ 'Content-Type': 'application/json' }),
@@ -235,7 +455,7 @@ export class ApiClient {
   }
 
   async postFormData(path: string, formData: FormData): Promise<unknown> {
-    const url = this.buildUrl(path);
+    const url = await this.buildUrl(path, undefined, 'POST');
     const res = await this.send(url, {
       method: 'POST',
       headers: this.headers(),
@@ -245,7 +465,7 @@ export class ApiClient {
   }
 
   async putFormData(path: string, formData: FormData): Promise<unknown> {
-    const url = this.buildUrl(path);
+    const url = await this.buildUrl(path, undefined, 'PUT');
     const res = await this.send(url, {
       method: 'PUT',
       headers: this.headers(),
@@ -255,7 +475,7 @@ export class ApiClient {
   }
 
   async patchFormData(path: string, formData: FormData): Promise<unknown> {
-    const url = this.buildUrl(path);
+    const url = await this.buildUrl(path, undefined, 'PATCH');
     const res = await this.send(url, {
       method: 'PATCH',
       headers: this.headers(),
@@ -265,7 +485,7 @@ export class ApiClient {
   }
 
   async delete(path: string): Promise<unknown> {
-    const url = this.buildUrl(path);
+    const url = await this.buildUrl(path, undefined, 'DELETE');
     const res = await this.send(url, {
       method: 'DELETE',
       headers: this.headers(),
@@ -274,7 +494,7 @@ export class ApiClient {
   }
 
   async getStream(path: string): Promise<Response> {
-    const url = this.buildUrl(path);
+    const url = await this.buildUrl(path);
     const res = await this.send(url, {
       headers: this.headers(),
     });
@@ -294,7 +514,7 @@ export class ApiClient {
    * Caller must check res.ok and consume res.body.
    */
   async postStream(path: string, body: unknown): Promise<Response> {
-    const url = this.buildUrl(path);
+    const url = await this.buildUrl(path, undefined, 'POST');
     const res = await this.send(url, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
@@ -313,7 +533,7 @@ export class ApiClient {
    * a 100 KB Next.js 404 page into the import-progress parser.
    */
   async postFormDataStream(path: string, formData: FormData): Promise<Response> {
-    const url = this.buildUrl(path);
+    const url = await this.buildUrl(path, undefined, 'POST');
     const res = await this.send(url, {
       method: 'POST',
       headers: this.headers(),
@@ -322,14 +542,4 @@ export class ApiClient {
     assertNotHtml(res, url);
     return res;
   }
-}
-
-/**
- * Resolve the config, require an API key (so a missing key fails locally), and build the
- * client.
- */
-export function buildClient(opts: { baseUrl?: string }): ApiClient {
-  const config = resolveConfig(opts);
-  requireApiKey(config);
-  return new ApiClient(config);
 }

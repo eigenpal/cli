@@ -198,17 +198,11 @@ export function refineJsonToXlsxLayout(
     });
   }
   if (!hasSheets) {
-    if (!Array.isArray(cfg.columns) || cfg.columns.length === 0) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Provide columns and rows, or a sheets array',
-        path: ['columns'],
-      });
-    }
+    // Columns may be left out: the sheet then has a column per key of the rows.
     if (cfg.rows === undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'Provide columns and rows, or a sheets array',
+        message: 'Provide rows (and optionally columns), or a sheets array',
         path: ['rows'],
       });
     }
@@ -283,7 +277,9 @@ export const JsonToXlsxConfigSchema = z
       .array(JsonToXlsxColumnSchema)
       .min(1)
       .optional()
-      .describe('Ordered columns for a single-sheet workbook. Use sheets for multiple sheets.'),
+      .describe(
+        'Ordered columns for a single-sheet workbook. Omit to write one column per key of the rows, in the order they first appear. Use sheets for multiple sheets.'
+      ),
     rows: JsonToXlsxResolvedRowsSchema.optional(),
     sheets: z
       .array(JsonToXlsxSheetSchema)

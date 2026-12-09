@@ -7,29 +7,20 @@ import { buildS3PathSuffix } from '../storage/s3-paths';
  * - omitted / null — durable reusable file (explicit `files.upload`)
  * - `run-input` — maintained-client run pre-upload; retained briefly for safe
  *   run-start retries and reaped after 24 hours. Explicit uploads must not set this.
- * - `builder-attachment` — Studio builder intermediary; any MIME (ZIP, octet-stream).
- *   Retained briefly for handoff retries and reaped after 24 hours. Only the Studio
- *   builder upload helper may set this.
  */
-export const FILE_UPLOAD_PURPOSES = ['run-input', 'builder-attachment'] as const;
+export const FILE_UPLOAD_PURPOSES = ['run-input'] as const;
 export const FileUploadPurposeSchema = z.enum(FILE_UPLOAD_PURPOSES);
 export type FileUploadPurpose = z.infer<typeof FileUploadPurposeSchema>;
 
 export const FILE_PURPOSE_RUN_INPUT = 'run-input' as const satisfies FileUploadPurpose;
-export const FILE_PURPOSE_BUILDER_ATTACHMENT =
-  'builder-attachment' as const satisfies FileUploadPurpose;
 
 export function isRunInputFilePurpose(purpose: string | null | undefined): boolean {
   return purpose === FILE_PURPOSE_RUN_INPUT;
 }
 
-export function isBuilderAttachmentFilePurpose(purpose: string | null | undefined): boolean {
-  return purpose === FILE_PURPOSE_BUILDER_ATTACHMENT;
-}
-
 /** Ephemeral reusable-pool files reaped after 24 hours when not consumed. */
 export function isEphemeralPoolFilePurpose(purpose: string | null | undefined): boolean {
-  return isRunInputFilePurpose(purpose) || isBuilderAttachmentFilePurpose(purpose);
+  return isRunInputFilePurpose(purpose);
 }
 
 /**
@@ -151,7 +142,7 @@ export function isReusablePoolObjectKey(key: string): boolean {
 
 /**
  * Reusable-pool objects (`files/<fileId>`) can be referenced by a new files row
- * without copying bytes. Ephemeral pool files (`run-input`, `builder-attachment`)
+ * without copying bytes. Ephemeral pool files (`run-input`)
  * are included: last-reference deletion plus the blob advisory lock keep the
  * object alive while any alias remains, so the 24-hour reaper cannot delete
  * bytes a run still needs. `purpose` / `executionId` are accepted so callers
@@ -163,4 +154,30 @@ export function canShareReusableStorageKey(file: {
   executionId?: string | null;
 }): boolean {
   return isReusablePoolStorageKey(file.key);
+}
+
+/**
+ * The API spells these values in snake_case (`run_input`, `presigned_put`, `http_chunked`), the rule for every
+ * value a caller writes or reads. Storage keeps its own spelling; the routes translate at the boundary.
+ */
+export const API_FILE_UPLOAD_PURPOSES = ['run_input'] as const;
+export const ApiFileUploadPurposeSchema = z.enum(API_FILE_UPLOAD_PURPOSES);
+export const API_FILE_UPLOAD_TRANSPORTS = [
+  'presigned_put',
+  'presigned_multipart',
+  'multipart',
+  'http_chunked',
+] as const;
+export type ApiFileUploadTransport = (typeof API_FILE_UPLOAD_TRANSPORTS)[number];
+
+/** A stored purpose or transport as the API spells it (`run-input` is `run_input`). */
+export function apiFileValue<T extends string | null | undefined>(value: T): T {
+  return (typeof value === 'string' ? value.replace(/-/g, '_') : value) as T;
+}
+
+/** An API purpose as storage spells it (`run_input` is `run-input`). */
+export function storedFilePurpose(
+  purpose: (typeof API_FILE_UPLOAD_PURPOSES)[number]
+): FileUploadPurpose {
+  return purpose.replace(/_/g, '-') as FileUploadPurpose;
 }

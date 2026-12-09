@@ -5,24 +5,22 @@
  * topic, generated schema fences, and step/evaluator coverage agents rely on.
  */
 
-import { getAllStepJsonSchemas } from '@eigenpal/types';
 import {
   AGENT_REFERENCE_TOPICS,
   SKILL_REFERENCE_GENERATIONS,
   renderDatasetArchiveReference,
-  renderEvaluatorCatalog,
-  renderStepCatalog,
 } from '@eigenpal/types/docs';
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listDocs, resolveDoc } from '../src/commands/docs';
+import { stepCatalog, stepPage } from '../../../apps/docs/scripts/step-catalog';
+import { listDocs, resolveDoc } from '../src/commands-v1/org/lib/docs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const cliDir = join(scriptDir, '..');
 const referenceDir = join(cliDir, 'src', 'skill', 'reference');
-const cliDocsDir = join(cliDir, 'docs');
+const cliDocsDir = join(cliDir, 'src', 'skill', 'reference', 'cli');
 
 describe('docs bundle completeness', () => {
   test('includes every canonical agent reference topic', () => {
@@ -33,7 +31,7 @@ describe('docs bundle completeness', () => {
 
   test('includes OpenAPI and representative public docs', () => {
     expect(resolveDoc('api-reference/openapi').source).toBe('api');
-    expect(resolveDoc('steps/transform/script').source).toBe('public');
+    expect(resolveDoc('steps/engine/code').source).toBe('public');
   });
 
   test('mirrors every CLI top-level command reference', () => {
@@ -56,25 +54,28 @@ describe('docs bundle completeness', () => {
     }
   });
 
-  test('step-types reference matches live step catalog output', () => {
+  test('step-types reference is the SDK 1.0.0 catalog only', () => {
     const doc = resolveDoc('reference/step-types').content;
-    const live = renderStepCatalog();
-    expect(doc).toContain(live.trim().slice(0, 120));
-    for (const step of getAllStepJsonSchemas()) {
-      expect(doc).toContain(`\`${step.type}\``);
-      expect(resolveDoc(`steps/${step.type.replace('.', '/')}`).source).toBe('public');
+    // Every 1.0.0 step type is in the reference and has a public page.
+    for (const step of stepCatalog()) {
+      expect(doc).toContain(`### \`${step.type}\``);
+      expect(resolveDoc(stepPage(step)).source).toBe('public');
     }
-    expect(doc).toContain('Complete machine-readable schemas');
+    // Dogfood, 3 Dec: the page was 8-9k lines, mostly the YAML catalog, and agents followed it.
+    expect(doc).not.toContain('YAML step types');
+    expect(doc).not.toMatch(/\b(action|transform|control)\.[a-z-]+`? *\n *config:/);
+    expect(doc.split('\n').length).toBeLessThan(1000);
   });
 
-  test('evaluators reference documents exact-diff comparison knobs', () => {
+  test('evaluators reference teaches evaluators as code only', () => {
     const doc = resolveDoc('reference/evaluators').content;
-    const live = renderEvaluatorCatalog();
-    expect(doc).toContain(live.trim().slice(0, 120));
-    for (const field of ['order', 'items', 'matchBy', 'ignore']) {
+    expect(doc).toContain('.defineEvaluator(');
+    expect(doc).toContain('.defineEvalPass(');
+    for (const field of ['order', 'items', 'matchBy', 'ignore: true']) {
       expect(doc).toContain(`\`${field}\``);
     }
-    expect(doc).toContain('Complete machine-readable `evaluators.yaml` schema');
+    // The YAML spelling left the page with `PUT .../evaluators` in 1.0.
+    expect(doc).not.toMatch(/evaluators?\.yaml|type: exact-diff|scoreScript/);
   });
 
   test('dataset-format reference is schema-generated', () => {
@@ -83,13 +84,6 @@ describe('docs bundle completeness', () => {
     expect(doc).toContain('DatasetMetaSchema');
     expect(doc).toContain('`$file`');
     expect(doc).toContain('Complete machine-readable component schemas');
-  });
-
-  test('workflow reference contains nested syntax and the complete schema', () => {
-    const doc = resolveDoc('reference/workflow-yaml').content;
-    expect(doc).toContain('Nested input property fields');
-    expect(doc).toContain('Trigger method variants');
-    expect(doc).toContain('Complete machine-readable workflow schema');
   });
 
   test('listDocs agent-reference filter returns core topics', () => {

@@ -33,12 +33,18 @@ export function runErrorJsonSchema(): Record<string, unknown> {
   return schema;
 }
 
-/** Project only public fields, including typed failures stored by older workers. */
+/**
+ * Project only public fields, including typed failures stored by older workers. A cancelled run with no
+ * recorded failure (a person's cancel, the 1.0 upgrade) says `cancelled` and why, not `unknown_error`.
+ */
 export function publicRunError(
   error: string | null | undefined,
-  failure?: InternalExecutionFailure | null
+  failure?: InternalExecutionFailure | null,
+  status?: string
 ): RunError | null {
   if (!error && !failure) return null;
+  if (status === 'cancelled' && !failure)
+    return { code: 'cancelled', message: error ?? 'Cancelled.', retryable: false };
   const envelope = parseFailureEnvelope(failure?.rawMessage) ?? parseFailureEnvelope(error);
   const statusCode = failure?.statusCode ?? envelope?.code;
   const typed =

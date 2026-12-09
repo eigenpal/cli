@@ -1,17 +1,17 @@
 /**
- * Client protocol for `http-chunked` file uploads.
+ * Client protocol for `http_chunked` file uploads.
  *
  * Sequential PUTs of byte ranges, then POST complete. Resume listing is not
  * implemented — a retry re-sends from chunk 0. The server accepts idempotent
  * overwrite of an already-staged index.
  */
-import { isAbortError, isTransientHttpStatus, sleep } from './upload-presigned-multipart';
+import { isAbortError, isTransientHttpStatus, sleep } from './upload-presigned-multipart.js';
 
 export const HTTP_CHUNKED_MAX_RETRIES = 4;
 export const HTTP_CHUNKED_RETRY_BASE_MS = 250;
 
 export type HttpChunkedSession = {
-  transport: 'http-chunked';
+  transport: 'http_chunked';
   uploadId: string;
   fileId: string;
   chunkSizeBytes: number;

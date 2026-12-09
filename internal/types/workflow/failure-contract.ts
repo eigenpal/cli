@@ -87,7 +87,7 @@ export function collectWorkflowFailureContract(
           walk(branch.steps, `${path}.${branch.name}`, conditions, stack);
       } else if (step.type === 'control.foreach' || step.type === 'control.parallel_map') {
         walk(step.steps, `${path}[]`, [...conditions, `for each item in ${step.items}`], stack);
-      } else if (step.type === 'action.invoke-workflow') {
+      } else if (step.type === 'action.invoke') {
         const config = step.with as Record<string, unknown> | undefined;
         const mode = getInvokeExecutionMode(config);
         // Fire-and-forget child outcomes belong to the child run, not its parent.
@@ -146,15 +146,11 @@ export function workflowFailureRunExample(
   base: Record<string, unknown>,
   failure: WorkflowFailureOutcome
 ): Record<string, unknown> {
-  const { output: _output, files: _files, ...rest } = base;
+  const { output: _output, artifacts: _artifacts, ...rest } = base;
   return {
     ...rest,
-    finished: true,
-    execution: {
-      ...(base.execution as Record<string, unknown> | undefined),
-      status: 'failed',
-      schemaValid: null,
-    },
+    state: 'failed',
+    schemaValid: null,
     error: {
       code: 'workflow_rejected',
       statusCode: failure.statusCode,

@@ -1,15 +1,17 @@
 /**
- * Credentials live in one home-level file as a map of named profiles:
+ * Credentials live in one file as a map of named profiles:
  *
- *   ~/.config/eigenpal/credentials.json
+ *   $EIGENPAL_CONFIG_DIR/credentials.json, else $XDG_CONFIG_HOME/eigenpal/credentials.json,
+ *   else ~/.config/eigenpal/credentials.json
  *
  *   {
+ *     "version": 1,
  *     "current": "staging",
  *     "profiles": {
  *       "default": { "apiKey": "eig_…", "baseUrl": "https://studio.eigenpal.com",
- *                    "tenantId": "org_…", "tenantName": "Acme Inc." },
+ *                    "organizationId": "org_…", "organizationName": "Acme Inc." },
  *       "staging": { "apiKey": "eig_…", "baseUrl": "https://staging.eigenpal.com",
- *                    "tenantId": "org_…", "tenantName": "Acme Staging" }
+ *                    "organizationId": "org_…", "organizationName": "Acme Staging" }
  *     }
  *   }
  *
@@ -19,36 +21,58 @@
  *   3. `current` field in the file (persistent default — `eigenpal auth use`)
  *   4. `default` profile if it exists
  *
- * Switching tenants:
+ * Switching organizations:
  *   eigenpal auth login            # adds/updates profile, becomes current
  *   eigenpal auth use <profile>    # switch persistent default
  *   EIGENPAL_PROFILE=staging <cmd>     # switch for one shell / one command
  */
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'fs';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
+import { getProcessEnv } from '../env';
 
-// Dynamic resolution so tests can override `$HOME` via process.env. Reads
-// `process.env.HOME` first (which tests can mutate per-`beforeEach`) and
-// falls back to `os.homedir()` — bun's `homedir()` snapshots before tests
-// can override it, so we can't rely on that path for isolation.
-function credentialsFilePath(): string {
-  // eslint-disable-next-line no-process-env
-  const home = process.env.HOME ?? homedir();
-  return join(home, '.config', 'eigenpal', 'credentials.json');
+/**
+ * The folder of the CLI's own files: EIGENPAL_CONFIG_DIR, else $XDG_CONFIG_HOME/eigenpal, else
+ * ~/.config/eigenpal. Read on every call, so tests can point HOME elsewhere (bun's `homedir()`
+ * snapshots before they can).
+ */
+export function configDir(): string {
+  const env = getProcessEnv();
+  if (env.EIGENPAL_CONFIG_DIR) return env.EIGENPAL_CONFIG_DIR;
+  if (env.XDG_CONFIG_HOME) return join(env.XDG_CONFIG_HOME, 'eigenpal');
+  return join(env.HOME ?? homedir(), '.config', 'eigenpal');
 }
+
+function credentialsFilePath(): string {
+  return join(configDir(), 'credentials.json');
+}
+
+/** The format of credentials.json this CLI reads and writes. */
+export const CREDENTIALS_VERSION = 1;
 
 export const DEFAULT_PROFILE_NAME = 'default';
 
 export interface ProfileCredentials {
   apiKey: string;
   baseUrl: string;
-  tenantId?: string;
-  tenantName?: string;
+  organizationId?: string;
+  organizationName?: string;
+  /** The project a project API key is limited to (from `auth/check`); absent for organization-wide keys. */
+  project?: { id: string; slug: string };
 }
 
 interface CredentialsFile {
+  /** The format; a file without one is version 1. */
+  version?: number;
   /** Name of the active profile. Falls back to `default` when absent. */
   current?: string;
   profiles: Record<string, ProfileCredentials>;
@@ -58,29 +82,49 @@ export function getCredentialsPath(): string {
   return credentialsFilePath();
 }
 
-function readFile(): CredentialsFile | null {
-  if (!existsSync(credentialsFilePath())) return null;
-  let raw: string;
-  try {
-    raw = readFileSync(credentialsFilePath(), 'utf-8');
-  } catch {
-    return null;
-  }
+type FileState = { file: CredentialsFile } | { missing: true } | { invalid: string };
+
+function readState(): FileState {
+  const path = credentialsFilePath();
+  if (!existsSync(path)) return { missing: true };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
+    parsed = JSON.parse(readFileSync(path, 'utf-8'));
+  } catch (error) {
+    return { invalid: error instanceof Error ? error.message : String(error) };
   }
-  if (parsed && typeof parsed === 'object') {
-    const maybeFile = parsed as CredentialsFile;
-    if (maybeFile.profiles && typeof maybeFile.profiles === 'object') {
-      return maybeFile;
-    }
-  }
-  // Malformed or unrecognized shape — ignore and treat as "not configured".
-  // The user can re-run `auth login` to recreate a valid file.
-  return null;
+  const maybeFile = parsed as CredentialsFile | null;
+  if (maybeFile && typeof maybeFile === 'object' && (maybeFile.version ?? 1) > CREDENTIALS_VERSION)
+    return {
+      invalid: `version ${maybeFile.version} was written by a newer EigenPal CLI; update the CLI (npm install -g @eigenpal/cli)`,
+    };
+  if (
+    maybeFile &&
+    typeof maybeFile === 'object' &&
+    maybeFile.profiles &&
+    typeof maybeFile.profiles === 'object'
+  )
+    return { file: maybeFile };
+  return { invalid: 'no profiles object' };
+}
+
+/** The file for reading: a malformed one reads as "not configured". */
+function readFile(): CredentialsFile | null {
+  const state = readState();
+  return 'file' in state ? state.file : null;
+}
+
+/**
+ * The file for changing: a malformed one is never replaced, since that would
+ * drop every profile in it; the user fixes or deletes it.
+ */
+function readFileForUpdate(): CredentialsFile | null {
+  const state = readState();
+  if ('invalid' in state)
+    throw new Error(
+      `${credentialsFilePath()} is not valid (${state.invalid}). Fix it or delete it, then run eigenpal auth login again.`
+    );
+  return 'file' in state ? state.file : null;
 }
 
 // Defense in depth around `credentials.json`. `writeFileSync`'s `mode:` is
@@ -102,11 +146,16 @@ function writeFile(file: CredentialsFile): void {
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true });
   tighten(dir, 0o700);
-  writeFileSync(path, JSON.stringify(file, null, 2) + '\n', {
+  // Written next to it and renamed, so a crash never leaves half a file.
+  const temporary = `${path}.${process.pid}.tmp`;
+  const { version: _version, ...rest } = file;
+  const versioned = { version: CREDENTIALS_VERSION, ...rest };
+  writeFileSync(temporary, JSON.stringify(versioned, null, 2) + '\n', {
     encoding: 'utf-8',
     mode: 0o600,
   });
-  tighten(path, 0o600);
+  tighten(temporary, 0o600);
+  renameSync(temporary, path);
 }
 
 /** Return all profiles + which one is current. Empty profiles map if not set up. */
@@ -148,24 +197,53 @@ export function activeProfileName(profileOverride?: string): string {
 }
 
 /**
- * Upsert a profile. Picks `name` automatically when omitted: prefers
- * `tenantId` (so re-login to the same tenant updates the same profile),
- * then `tenantName` slugified, then `default`. Sets `current` pointer
- * to the upserted profile.
+ * Upsert a profile and make it current. Without `name`, a login to the same
+ * server, organization and key scope updates that profile in place (whatever
+ * its name); anything else gets a new readable name: the organization's name
+ * for an organization-wide key, `<organization>-<project>` for a project key,
+ * with a number appended if that name is taken. So a key for another project
+ * never replaces the profile a project folder relies on.
  */
 export function upsertProfile(creds: ProfileCredentials, name?: string): string {
-  const file = readFile() ?? { profiles: {} };
+  const file = readFileForUpdate() ?? { profiles: {} };
   const resolvedName =
-    name ?? slugify(creds.tenantId ?? creds.tenantName ?? '') ?? DEFAULT_PROFILE_NAME;
+    name ?? sameScopeProfile(file, creds) ?? freeName(file, profileBaseName(creds));
   file.profiles[resolvedName] = creds;
   file.current = resolvedName;
   writeFile(file);
   return resolvedName;
 }
 
+/** The readable name a new profile for `creds` starts from. */
+function profileBaseName(creds: ProfileCredentials): string {
+  const organization =
+    slugify(creds.organizationName ?? '') ??
+    slugify(creds.organizationId ?? '') ??
+    DEFAULT_PROFILE_NAME;
+  return creds.project
+    ? `${organization}-${slugify(creds.project.slug) ?? 'project'}`
+    : organization;
+}
+
+/** The profile an earlier login with a key of the same scope saved, if any. */
+function sameScopeProfile(file: CredentialsFile, creds: ProfileCredentials): string | undefined {
+  if (!creds.organizationId) return undefined;
+  return Object.entries(file.profiles).find(
+    ([, saved]) =>
+      saved.baseUrl === creds.baseUrl &&
+      saved.organizationId === creds.organizationId &&
+      (saved.project?.id ?? null) === (creds.project?.id ?? null)
+  )?.[0];
+}
+
+function freeName(file: CredentialsFile, base: string): string {
+  if (!file.profiles[base]) return base;
+  for (let n = 2; ; n++) if (!file.profiles[`${base}-${n}`]) return `${base}-${n}`;
+}
+
 /** Switch the persistent `current` pointer. Returns false if profile missing. */
 export function setCurrentProfile(name: string): boolean {
-  const file = readFile();
+  const file = readFileForUpdate();
   if (!file) return false;
   const resolved = resolveProfileKey(name, file.profiles);
   if (!resolved) return false;
@@ -180,7 +258,7 @@ export function setCurrentProfile(name: string): boolean {
  * if a profile was actually deleted.
  */
 export function deleteProfile(name?: string): boolean {
-  const file = readFile();
+  const file = readFileForUpdate();
   if (!file) return false;
   const target = name ?? file.current ?? DEFAULT_PROFILE_NAME;
   if (!file.profiles[target]) return false;
@@ -210,7 +288,7 @@ function slugify(value: string): string | null {
   return slug || null;
 }
 
-/** Resolve a profile key by exact name, tenant display name, or slugified alias. */
+/** Resolve a profile key by exact name, organization display name, or slugified alias. */
 export function resolveProfileKey(
   name: string,
   profiles: Record<string, ProfileCredentials>
@@ -219,7 +297,7 @@ export function resolveProfileKey(
   const normalized = name.trim().toLowerCase();
   for (const [key, creds] of Object.entries(profiles)) {
     if (key.toLowerCase() === normalized) return key;
-    if (creds.tenantName?.trim().toLowerCase() === normalized) return key;
+    if (creds.organizationName?.trim().toLowerCase() === normalized) return key;
   }
   const slug = slugify(name);
   if (slug && profiles[slug]) return slug;

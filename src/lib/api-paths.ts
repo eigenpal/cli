@@ -34,6 +34,27 @@ function parseBaseUrl(baseUrl: string): URL {
   return new URL(baseUrl.match(/^https?:\/\//i) ? baseUrl : `https://${baseUrl}`);
 }
 
+/**
+ * The EigenPal API hosts answer `/v1/...` only (`api-domain-alias.ts` in the
+ * app); Studio routes and pages live on the Studio origin of the same
+ * environment, which accepts the same API key.
+ */
+const STUDIO_OF_API_HOST: Record<string, string> = {
+  'api.eigenpal.com': 'https://studio.eigenpal.com',
+  'sapi.eigenpal.com': 'https://staging.eigenpal.com',
+};
+
+/**
+ * The Studio origin for a CLI `baseUrl`: an `/api` or `/api/v1` suffix
+ * dropped, and an EigenPal API host replaced by its Studio origin.
+ */
+export function studioOrigin(baseUrl: string): string {
+  const base = parseBaseUrl(baseUrl.replace(/\/+$/, ''));
+  const studio = STUDIO_OF_API_HOST[base.hostname.toLowerCase()];
+  if (studio) return studio;
+  return `${base.origin}${base.pathname.replace(/\/+$/, '').replace(/\/api(\/v1)?$/, '')}`;
+}
+
 function endsWithApiPrefix(basePath: string): boolean {
   return basePath === '/api' || basePath.endsWith('/api');
 }
@@ -68,6 +89,10 @@ export function resolveRequestUrl(baseUrl: string, path: string): string {
     }
     return `${base.origin}${requestPath}`;
   }
+
+  // A Studio route (`/api/workflow-drafts`, ...) is not served on an API host.
+  const studio = STUDIO_OF_API_HOST[base.hostname.toLowerCase()];
+  if (studio) return `${studio}${requestPath}`;
 
   if (
     requestPath.startsWith('/api/') &&

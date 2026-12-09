@@ -1,84 +1,146 @@
 # eigenpal docs
 
-List, search, and read the complete release-matched Eigenpal documentation offline.
+The EigenPal documentation that ships with this CLI version, offline.
 
-## Contents
+| Command                           | What it does                                   |
+| --------------------------------- | ---------------------------------------------- |
+| `eigenpal docs list [prefix]`     | The documentation topics bundled with the CLI. |
+| `eigenpal docs search <query...>` | Search the bundled documentation.              |
+| `eigenpal docs read <topic>`      | Print a documentation page as Markdown.        |
 
-- [Surface](#surface)
-- [Commands](#commands)
-  - [Core](#core)
-- [Details](#details)
-  - [`eigenpal docs list|ls [options] [prefix]`](#eigenpal-docs-listls-options-prefix)
-  - [`eigenpal docs search [options] <query>`](#eigenpal-docs-search-options-query)
-  - [`eigenpal docs read [options] <topic>`](#eigenpal-docs-read-options-topic)
+## eigenpal docs list
 
-## Surface
+The documentation topics bundled with the CLI.
 
-```
-docs
-├── list|ls [prefix]
-├── search <query>
-└── read <topic>
+```text
+eigenpal docs list [prefix]
 ```
 
-## Commands
+### Examples
 
-### Core
-
-| Command                                     | Description                                                        |
-| ------------------------------------------- | ------------------------------------------------------------------ |
-| `eigenpal docs list\|ls [options] [prefix]` | List bundled documentation topics, optionally under a path prefix. |
-| `eigenpal docs search [options] <query>`    | Search every public page and detailed agent reference.             |
-| `eigenpal docs read [options] <topic>`      | Print one bundled documentation topic to stdout.                   |
-
-## Details
-
-### `eigenpal docs list|ls [options] [prefix]`
-
-List bundled documentation topics, optionally under a path prefix.
+```bash
+eigenpal docs list
+eigenpal docs list cli
+eigenpal docs list steps
+```
 
 ### Arguments
 
-| Name     | Required | Variadic | Description |
-| -------- | -------- | -------- | ----------- |
-| `prefix` | no       | no       |             |
+| Argument | Meaning                                         |
+| -------- | ----------------------------------------------- |
+| `prefix` | Only topics under this prefix (cli, sdk, steps) |
 
-### Options
+### Flags
 
-| Flag                | Required | Default | Description                               |
-| ------------------- | -------- | ------- | ----------------------------------------- |
-| `--json`            | no       |         | Emit machine-readable JSON on stdout      |
-| `--source <source>` | no       |         | Filter by public, agent-reference, or api |
+| Flag               | Meaning                                   |
+| ------------------ | ----------------------------------------- |
+| `--limit <n>`      | How many items (default 30, at most 100)  |
+| `--cursor <token>` | Continue a list where the last page ended |
+| `--all`            | Follow every page (up to 10,000 items)    |
 
-### `eigenpal docs search [options] <query>`
+### Output
 
-Search every public page and detailed agent reference.
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ items[]{topic,title,description,source}, nextCursor }
+```
+
+### Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| 0    | listed  |
+
+Reads only; never asks.
+
+See also: `eigenpal docs read <topic>`.
+
+## eigenpal docs search
+
+Search the bundled documentation.
+
+```text
+eigenpal docs search <query...>
+```
+
+### Examples
+
+```bash
+eigenpal docs search transform script
+eigenpal docs search dataset review --limit 5
+eigenpal docs search release
+```
 
 ### Arguments
 
-| Name    | Required | Variadic | Description |
-| ------- | -------- | -------- | ----------- |
-| `query` | yes      | no       |             |
+| Argument | Meaning                        |
+| -------- | ------------------------------ |
+| `query`  | Words to search for (required) |
 
-### Options
+### Flags
 
-| Flag          | Required | Default | Description                          |
-| ------------- | -------- | ------- | ------------------------------------ |
-| `--json`      | no       |         | Emit machine-readable JSON on stdout |
-| `--limit <n>` | no       | `20`    | Maximum matches                      |
+| Flag          | Meaning                       |
+| ------------- | ----------------------------- |
+| `--limit <n>` | How many results (default 10) |
 
-### `eigenpal docs read [options] <topic>`
+### Output
 
-Print one bundled documentation topic to stdout.
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ items[]{topic,title,excerpt}, nextCursor, next[] (when nothing matched) }
+```
+
+### Exit codes
+
+| Code | Meaning  |
+| ---- | -------- |
+| 0    | searched |
+
+Reads only; never asks.
+
+See also: `eigenpal docs read <topic>`.
+
+## eigenpal docs read
+
+Print a documentation page as Markdown.
+
+```text
+eigenpal docs read <topic>
+```
+
+### Examples
+
+```bash
+eigenpal docs read cli/run
+eigenpal docs read sdk/workflow
+eigenpal docs read cli/errors
+```
 
 ### Arguments
 
-| Name    | Required | Variadic | Description |
-| ------- | -------- | -------- | ----------- |
-| `topic` | yes      | no       |             |
+| Argument | Meaning                                    |
+| -------- | ------------------------------------------ |
+| `topic`  | Topic, as `docs list` prints it (required) |
 
-### Options
+### Output
 
-| Flag     | Required | Default | Description                          |
-| -------- | -------- | ------- | ------------------------------------ |
-| `--json` | no       |         | Emit machine-readable JSON on stdout |
+Printed as it is; `--json` wraps it.
+
+```text
+{ topic, title, markdown }
+```
+
+### Exit codes
+
+| Code | Meaning                           |
+| ---- | --------------------------------- |
+| 0    | printed                           |
+| 5    | no such topic: eigenpal docs list |
+
+Reads only; never asks.
+
+See also: `eigenpal docs search <query>`.
+
+Global flags (`--json`, `--yes`, `--project`, `--env` and others): `eigenpal docs read cli/global-flags`.

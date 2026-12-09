@@ -1,0 +1,594 @@
+/** Error mapping, pagination, values and sign-in resolution of the kernel. */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { allCommands } from '../commands-v1';
+import { getProcessEnv } from '../env';
+import { evalSignIn } from '../evals/sign-in';
+import { ApiError, HtmlResponseError } from '../lib/client';
+import { renderCompletion } from './completion';
+import { resolveContext } from './context';
+import { renderDocsPages } from './docs';
+import { CliError, toCliError } from './errors';
+import { GUIDES } from './guides';
+import {
+  emitLine,
+  flushWarnings,
+  listFooter,
+  namedList,
+  newPipedClock,
+  resetOutput,
+  warning,
+  withPipedWait,
+} from './output';
+import { cursorSource, decodeCursor, encodeCursor, offsetSource, paginate } from './paginate';
+import { redactArgv } from './trace';
+import { parseDuration, parseInputFlag } from './values';
+import { waitFor } from './wait';
+
+describe('server errors map to the catalog', () => {
+  const cases: Array<[number, unknown, string, number]> = [
+    [401, { issues: [{ message: 'Invalid API key' }] }, 'key_rejected', 4],
+    [403, { error: 'Forbidden' }, 'forbidden', 4],
+    [404, { error: 'Run not found' }, 'not_found', 5],
+    [409, { issues: [{ message: 'Version changed' }], hint: 'Get it again.' }, 'conflict', 6],
+    [
+      422,
+      { issues: [{ path: ['input', 'amount'], message: 'Expected number', code: 'invalid_type' }] },
+      'validation_failed',
+      1,
+    ],
+    [429, {}, 'rate_limited', 1],
+    [500, 'Internal Server Error', 'server_error', 1],
+    [503, 'Service Unavailable', 'server_unavailable', 1],
+  ];
+  for (const [status, body, code, exit] of cases)
+    test(`HTTP ${status} is ${code}`, () => {
+      const err = toCliError(new ApiError(status, body));
+      expect(err.code).toBe(code as CliError['code']);
+      expect(err.exitCode).toBe(exit as CliError['exitCode']);
+      expect(err.status).toBe(status);
+      expect(err.hint.length).toBeGreaterThan(0);
+    });
+
+  test('the 1.0 envelope keeps its code, message, hint, issues and request id', () => {
+    const err = toCliError(
+      new ApiError(409, {
+        code: 'unpushed_commits',
+        message: 'The branch has 1 commit that is not on the server.',
+        hint: 'Run `git push`.',
+        issues: [],
+        requestId: 'req_1',
+      })
+    );
+    expect(err.toEnvelope().error).toMatchObject({
+      code: 'unpushed_commits',
+      exitCode: 6,
+      message: 'The branch has 1 commit that is not on the server.',
+      hint: 'Run `git push`.',
+      requestId: 'req_1',
+      status: 409,
+    });
+  });
+
+  test('extra top-level fields of a refusal travel in the error document', () => {
+    const err = toCliError(
+      new ApiError(409, {
+        code: 'approval_required',
+        message: 'Needs a review.',
+        hint: 'Merge it.',
+        request: { number: 14, url: 'u', state: 'open' },
+      })
+    );
+    expect(err.toEnvelope().error).toMatchObject({
+      code: 'approval_required',
+      exitCode: 6,
+      request: { number: 14 },
+    });
+  });
+
+  test('issues carry the field path', () => {
+    const err = toCliError(
+      new ApiError(422, {
+        issues: [{ path: ['input', 'amount'], message: 'Expected number', code: 'invalid_type' }],
+      })
+    );
+    expect(err.issues).toEqual([
+      { field: 'input.amount', message: 'Expected number', code: 'invalid_type' },
+    ]);
+    expect(err.message).toBe('Expected number');
+  });
+
+  test('a server code outside the catalog falls back to the status', () => {
+    expect(toCliError(new ApiError(404, { code: 'workflow_missing', message: 'x' })).code).toBe(
+      'not_found'
+    );
+  });
+
+  test('a fetch that never reached the server is network; HTML is network; anything else is internal', () => {
+    const refused = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }),
+    });
+    expect(toCliError(refused).code).toBe('network');
+    expect(toCliError(new HtmlResponseError('http://x')).code).toBe('network');
+    // The load balancer's page while the server restarts, and a path no route has (c-sonnet: `eigenpal
+    // api GET /api/v1/openapi.json` was told the API was not reachable).
+    expect(toCliError(new HtmlResponseError('http://x/v1/runs', 502))).toMatchObject({
+      code: 'server_unavailable',
+      status: 502,
+    });
+    const missing = toCliError(new HtmlResponseError('http://x/v1/openapi.json', 404));
+    expect(missing).toMatchObject({ code: 'not_found', exitCode: 5 });
+    expect(missing.message).toContain('No API route at http://x/v1/openapi.json');
+    expect(toCliError(new ApiError(503, { message: 'down' })).code).toBe('server_unavailable');
+    expect(toCliError(new Error('boom'))).toMatchObject({
+      code: 'internal',
+      exitCode: 1,
+      message: 'boom',
+    });
+  });
+});
+
+describe('pagination', () => {
+  const rows = Array.from({ length: 250 }, (_, i) => ({ id: `r_${i}` }));
+  const source = offsetSource(async ({ limit, offset }) => ({
+    items: rows.slice(offset, offset + limit),
+    total: rows.length,
+  }));
+
+  test('one page of 30 by default, with an opaque cursor to the next', async () => {
+    const page = await paginate({ flags: {} }, source);
+    expect(page.items).toHaveLength(30);
+    expect(page.total).toBe(250);
+    const next = await paginate({ flags: { cursor: page.nextCursor } }, source);
+    expect(next.items[0]).toEqual({ id: 'r_30' });
+  });
+
+  test('--all follows every page; the last page has no cursor', async () => {
+    const page = await paginate({ flags: { all: true } }, source);
+    expect(page.items).toHaveLength(250);
+    expect(page.nextCursor).toBeNull();
+  });
+
+  test('--limit is 1 to 100', async () => {
+    await expect(paginate({ flags: { limit: 101 } }, source)).rejects.toMatchObject({
+      code: 'invalid_value',
+    });
+    await expect(paginate({ flags: { limit: 0 } }, source)).rejects.toMatchObject({
+      code: 'invalid_value',
+    });
+  });
+
+  test('a native cursor is wrapped, and a foreign cursor is refused', async () => {
+    const native = cursorSource(async ({ cursor }) => ({
+      items: [{ id: cursor ?? 'first' }],
+      nextCursor: cursor ? null : 'abc',
+    }));
+    const first = await paginate({ flags: {} }, native);
+    expect(first.nextCursor).not.toBe('abc');
+    const second = await paginate({ flags: { cursor: first.nextCursor } }, native);
+    expect(second.items).toEqual([{ id: 'abc' }]);
+    expect(() => decodeCursor('not-a-cursor')).toThrow(CliError);
+    expect(decodeCursor(encodeCursor({ o: 5 }))).toEqual({ o: 5 });
+  });
+});
+
+describe('values', () => {
+  test('durations', () => {
+    expect(parseDuration('90s')).toBe(90_000);
+    expect(parseDuration('10m')).toBe(600_000);
+    expect(parseDuration('2h')).toBe(7_200_000);
+    expect(parseDuration('7d')).toBe(604_800_000);
+    expect(() => parseDuration('soon')).toThrow(CliError);
+    // R7 (Terra T4): `--timeout 60` read as seconds silently; the unit is required.
+    expect(() => parseDuration('60')).toThrow(CliError);
+  });
+
+  test('--input takes pairs and documents; pairs win', () => {
+    expect(parseInputFlag(['{"amount": 1, "currency": "USD"}', 'currency=EUR'])).toEqual({
+      document: { amount: 1, currency: 'USD' },
+      pairs: { currency: 'EUR' },
+    });
+    expect(() => parseInputFlag(['7200'])).toThrow(CliError);
+  });
+
+  test('trace argv masks secret-ish values', () => {
+    expect(redactArgv(['auth', 'login', '--api-key', 'k', '--token=t'])).toEqual([
+      'auth',
+      'login',
+      '--api-key',
+      '***',
+      '--token=***',
+    ]);
+    expect(redactArgv(['variables', 'set', 'A', 'v'])).toEqual(['variables', 'set', 'A', '***']);
+  });
+});
+
+describe('generated from the table', () => {
+  test('completion knows every visible noun and verb in each shell', () => {
+    for (const shell of ['bash', 'zsh', 'fish'] as const) {
+      const script = renderCompletion(allCommands(), shell);
+      expect(script).toContain('automations');
+      expect(script).toContain('compare');
+      expect(script).toContain('git-credential');
+    }
+  });
+
+  test('docs pages: one per top-level command, plus global flags, errors, the guides and the surface', () => {
+    const pages = renderDocsPages(allCommands());
+    const runs = pages.find((p) => p.topic === 'cli/runs')!.markdown;
+    expect(runs).toContain('## eigenpal runs list');
+    expect(runs).toContain('### Examples');
+    expect(pages.find((p) => p.topic === 'cli/status')!.markdown).toContain('## Exit codes');
+    expect(pages.find((p) => p.topic === 'cli/errors')?.markdown).toContain(
+      '`confirmation_required`'
+    );
+    const visible = allCommands().filter((c) => !c.hidden);
+    const tops = new Set(visible.map((c) => c.path.split(' ')[0]));
+    expect(pages.length).toBe(tops.size + 3 + GUIDES.length);
+    expect(pages.find((p) => p.topic === 'cli/change-an-automation')?.markdown).toContain(
+      'eigenpal run <automation>'
+    );
+    // Every visible command is on its page.
+    for (const c of visible)
+      expect(pages.find((p) => p.name === c.path.split(' ')[0])!.markdown).toContain(
+        `eigenpal ${c.path}`
+      );
+  });
+});
+
+describe('sign-in resolution (CLI_SPEC 8.2)', () => {
+  const env = getProcessEnv();
+  let home: string;
+  let saved: Record<string, string | undefined>;
+  const KEYS = [
+    'HOME',
+    'EIGENPAL_API_KEY',
+    'EIGENPAL_BASE_URL',
+    'EIGENPAL_PROFILE',
+    'EIGENPAL_PROJECT',
+  ];
+  const key = (name: string) => `key-${name}-${Math.random().toString(36).slice(2)}`;
+  let keys: Record<string, string>;
+  let cwd: string;
+
+  beforeEach(() => {
+    saved = Object.fromEntries(KEYS.map((k) => [k, env[k]]));
+    cwd = process.cwd();
+    home = mkdtempSync(join(tmpdir(), 'eigenpal-ctx-'));
+    for (const k of KEYS) delete env[k];
+    env.HOME = home;
+    keys = { dev: key('dev'), prod: key('prod') };
+    mkdirSync(join(home, '.config', 'eigenpal'), { recursive: true });
+    writeFileSync(
+      join(home, '.config', 'eigenpal', 'credentials.json'),
+      JSON.stringify({
+        current: 'finance-prod',
+        profiles: {
+          'finance-dev': {
+            apiKey: keys.dev,
+            baseUrl: 'https://dev.example.com',
+            organizationId: 'org_1',
+          },
+          'finance-prod': {
+            apiKey: keys.prod,
+            baseUrl: 'https://prod.example.com',
+            organizationId: 'org_1',
+          },
+        },
+      })
+    );
+    process.chdir(home);
+  });
+
+  afterEach(() => {
+    process.chdir(cwd);
+    for (const k of KEYS)
+      if (saved[k] === undefined) delete env[k];
+      else env[k] = saved[k];
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const global = (over: Record<string, unknown> = {}) => ({ yes: false, quiet: false, ...over });
+
+  test('the active profile', async () => {
+    const ctx = await resolveContext({ global: global() });
+    expect(ctx).toMatchObject({
+      baseUrl: 'https://prod.example.com',
+      signInSource: 'active',
+      profile: { name: 'finance-prod' },
+    });
+  });
+
+  test('--profile, and --base-url picks the saved profile for that server', async () => {
+    expect((await resolveContext({ global: global({ profile: 'finance-dev' }) })).baseUrl).toBe(
+      'https://dev.example.com'
+    );
+    const byUrl = await resolveContext({ global: global({ baseUrl: 'https://dev.example.com/' }) });
+    expect(byUrl.profile?.name).toBe('finance-dev');
+  });
+
+  test('--base-url of a server without a sign-in is not_signed_in, never another key', async () => {
+    await expect(
+      resolveContext({ global: global({ baseUrl: 'https://other.example.com' }) })
+    ).rejects.toMatchObject({
+      code: 'not_signed_in',
+      next: ['eigenpal auth login --base-url https://other.example.com'],
+    });
+  });
+
+  test('--profile for another server than --base-url is wrong_server', async () => {
+    await expect(
+      resolveContext({
+        global: global({ baseUrl: 'https://prod.example.com', profile: 'finance-dev' }),
+      })
+    ).rejects.toMatchObject({ code: 'wrong_server' });
+  });
+
+  test('EIGENPAL_API_KEY reads no profile', async () => {
+    env.EIGENPAL_API_KEY = key('env');
+    env.EIGENPAL_BASE_URL = 'https://ci.example.com';
+    const ctx = await resolveContext({ global: global({ project: 'finance-ops' }) });
+    expect(ctx).toMatchObject({
+      baseUrl: 'https://ci.example.com',
+      profile: null,
+      signInSource: 'env-key',
+      project: { ref: 'finance-ops', source: 'flag' },
+    });
+  });
+
+  test('a linked folder picks the profile for its server (step 6)', async () => {
+    const root = join(home, 'finance-ops');
+    mkdirSync(join(root, '.eigenpal'), { recursive: true });
+    writeFileSync(join(root, 'eigenpal.config.ts'), 'export default {};\n');
+    writeFileSync(
+      join(root, '.eigenpal', 'project.json'),
+      JSON.stringify({
+        version: 1,
+        name: 'finance-ops',
+        baseUrl: 'https://dev.example.com',
+        gitRepositoryPath: 'projects/prj_1.git',
+        remoteUrl: 'https://dev.example.com/git/projects/prj_1.git',
+        project: { id: 'prj_1', slug: 'finance-ops' },
+      })
+    );
+    process.chdir(root);
+    const ctx = await resolveContext({ global: global() });
+    expect(ctx).toMatchObject({
+      baseUrl: 'https://dev.example.com',
+      signInSource: 'link',
+      profile: { name: 'finance-dev' },
+      project: { ref: 'prj_1', slug: 'finance-ops', source: 'link' },
+    });
+    // The Vitest eval runner signs in the same way, not with the active profile (another server).
+    const evalConfig = await evalSignIn();
+    expect(evalConfig).toMatchObject({ baseUrl: 'https://dev.example.com', apiKey: keys.dev });
+  });
+
+  test("a linked folder takes its own project's key, never the active profile's other project", async () => {
+    const own = key('own');
+    const other = key('other');
+    const credentials = (current: string, profiles: Record<string, unknown>) =>
+      writeFileSync(
+        join(home, '.config', 'eigenpal', 'credentials.json'),
+        JSON.stringify({ current, profiles })
+      );
+    const server = { baseUrl: 'https://dev.example.com', organizationId: 'org_1' };
+    // Another terminal made the other project's sign-in active.
+    credentials('contracts', {
+      contracts: { ...server, apiKey: other, project: { id: 'prj_2', slug: 'contracts' } },
+      'finance-ops': { ...server, apiKey: own, project: { id: 'prj_1', slug: 'finance-ops' } },
+    });
+    const root = join(home, 'finance-ops');
+    mkdirSync(join(root, '.eigenpal'), { recursive: true });
+    writeFileSync(join(root, 'eigenpal.config.ts'), 'export default {};\n');
+    writeFileSync(
+      join(root, '.eigenpal', 'project.json'),
+      JSON.stringify({
+        version: 1,
+        name: 'finance-ops',
+        baseUrl: 'https://dev.example.com',
+        gitRepositoryPath: 'projects/prj_1.git',
+        remoteUrl: 'https://dev.example.com/git/projects/prj_1.git',
+        project: { id: 'prj_1', slug: 'finance-ops' },
+      })
+    );
+    process.chdir(root);
+    const ctx = await resolveContext({ global: global() });
+    expect(ctx).toMatchObject({ signInSource: 'link', profile: { name: 'finance-ops' } });
+    expect(ctx.config.apiKey).toBe(own);
+
+    // Only another project's key for that server: say so, naming both and the fix.
+    credentials('contracts', {
+      contracts: { ...server, apiKey: other, project: { id: 'prj_2', slug: 'contracts' } },
+    });
+    const refused = await resolveContext({ global: global() }).catch((err: unknown) => err);
+    expect(refused).toMatchObject({
+      code: 'key_for_other_project',
+      exitCode: 4,
+      next: ['eigenpal auth login --base-url https://dev.example.com --profile finance-ops'],
+    });
+    expect((refused as Error).message).toContain('linked to project finance-ops');
+    expect((refused as Error).message).toContain('contracts (project contracts)');
+  });
+
+  test('signed out: not_signed_in, exit 4', async () => {
+    rmSync(join(home, '.config'), { recursive: true, force: true });
+    await expect(resolveContext({ global: global() })).rejects.toMatchObject({
+      code: 'not_signed_in',
+      exitCode: 4,
+    });
+  });
+});
+
+describe('list footers and named lists', () => {
+  test('one item is singular; a page of a total keeps the plural', () => {
+    // Dogfood R6 #15: "1 releases".
+    expect(listFooter({ items: [{}], nextCursor: null }, 'releases')).toContain('1 release');
+    expect(listFooter({ items: [{}], nextCursor: null }, 'releases')).not.toContain('releases');
+    expect(listFooter({ items: [{}], nextCursor: null }, 'matches')).toContain('1 match');
+    expect(listFooter({ items: [{}, {}], nextCursor: null }, 'releases')).toContain('2 releases');
+    expect(listFooter({ items: [{}], total: 3, nextCursor: null }, 'releases')).toContain(
+      '1 of 3 releases'
+    );
+  });
+
+  test('named records read as one line; new and removed say what changed means', () => {
+    expect(
+      namedList([
+        { name: 'employee-note', kind: 'agent', changed: true, added: true },
+        { name: 'read-receipt', kind: 'workflow', changed: false },
+        { name: 'pass-through', kind: 'workflow', changed: true, removed: true },
+      ])
+    ).toBe('employee-note (agent, new), read-receipt (workflow), pass-through (workflow, removed)');
+    expect(namedList([{ id: 1 }])).toBeNull();
+  });
+});
+
+// F11 decision: an agent with a 30s tool window saw nothing while run, eval or promote --wait waited.
+describe('long waits without a terminal', () => {
+  const waitLines = async (state: Parameters<typeof resetOutput>[0], seconds: number) => {
+    resetOutput(state);
+    const lines: string[] = [];
+    const write = process.stderr.write;
+    process.stderr.write = ((chunk: string) => {
+      lines.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    let now = 0;
+    let polls = 0;
+    try {
+      await waitFor({
+        poll: async () => ++polls,
+        done: () => now >= seconds * 1000,
+        timeoutMs: 3_600_000,
+        intervalMs: 2000,
+        describe: (_, ms) => `queued: waiting for a sandbox ${Math.round(ms / 1000)}s`,
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+      });
+    } finally {
+      process.stderr.write = write;
+      resetOutput({});
+    }
+    return lines;
+  };
+
+  test('piped: one plain line after 10s, then every 30s; stdout untouched', async () => {
+    expect(await waitLines({ json: true }, 8)).toEqual([]);
+    expect(await waitLines({ json: true }, 75)).toEqual([
+      'waiting: queued: waiting for a sandbox 10s\n',
+      'waiting: queued: waiting for a sandbox 40s\n',
+      'waiting: queued: waiting for a sandbox 70s\n',
+    ]);
+  });
+
+  test('one long request (the draft build) gets the same line', async () => {
+    resetOutput({ json: true });
+    const lines: string[] = [];
+    const write = process.stderr.write;
+    process.stderr.write = ((chunk: string) => {
+      lines.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    let calls = 0;
+    // Each tick reads the clock once after the start: 12s in on the first tick.
+    const now = () => (calls++ === 0 ? 0 : 12_000);
+    try {
+      const value = await withPipedWait(
+        new Promise((done) => setTimeout(() => done('built'), 1300)),
+        (ms) => `building the draft of payment-review, ${Math.round(ms / 1000)}s`,
+        now
+      );
+      expect(value).toBe('built');
+    } finally {
+      process.stderr.write = write;
+      resetOutput({});
+    }
+    expect(lines).toEqual(['waiting: building the draft of payment-review, 12s\n']);
+  });
+
+  test('phases in a row share one cadence: 10s after the start, not 10s into each phase', async () => {
+    // Dogfood R6 #39: an eval spent its first seconds building the draft, uploading the examples and
+    // starting the experiment, each restarting the 10s of silence; a piped caller saw nothing.
+    resetOutput({ json: true });
+    const lines: string[] = [];
+    const write = process.stderr.write;
+    process.stderr.write = ((chunk: string) => {
+      lines.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    let now = 0;
+    const clock = newPipedClock(() => now);
+    try {
+      // The build: 8s, no line yet.
+      await withPipedWait(
+        new Promise((done) => {
+          now = 8_000;
+          setTimeout(done, 1100);
+        }),
+        () => 'building the draft',
+        () => now,
+        clock
+      );
+      // The experiment wait starts at 8s; the line is due 2s in (10s after the start).
+      await waitFor({
+        poll: async () => now,
+        done: () => now >= 8_000 + 6_000,
+        timeoutMs: 3_600_000,
+        intervalMs: 2000,
+        pipedClock: clock,
+        describe: (_, ms) => `evb_1 0 of 8 examples done · ${Math.round(ms / 1000)}s`,
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+      });
+    } finally {
+      process.stderr.write = write;
+      resetOutput({});
+    }
+    expect(lines).toEqual(['waiting: evb_1 0 of 8 examples done · 2s\n']);
+  });
+
+  test('on a terminal the updating line instead; with -q nothing', async () => {
+    const tty = await waitLines({ json: true, stderrIsTTY: true }, 75);
+    expect(tty.some((line) => line.startsWith('waiting:'))).toBe(false);
+    expect(await waitLines({ json: true, quiet: true }, 75)).toEqual([]);
+  });
+});
+
+describe('piped output keeps its warnings', () => {
+  const stderrOf = (fn: () => void) => {
+    const lines: string[] = [];
+    const write = process.stderr.write;
+    const out = process.stdout.write;
+    process.stderr.write = ((chunk: string) => (lines.push(String(chunk)), true)) as never;
+    process.stdout.write = (() => true) as never;
+    try {
+      fn();
+    } finally {
+      process.stderr.write = write;
+      process.stdout.write = out;
+    }
+    return lines.join('');
+  };
+  test('a warning no JSON document carries (JSON lines, content) goes to stderr at the end', () => {
+    const err = stderrOf(() => {
+      resetOutput({ json: true, stderrIsTTY: false });
+      emitLine({ step: 1 });
+      warning('late', 'A warning after the lines.');
+      flushWarnings();
+    });
+    expect(err).toContain('A warning after the lines.');
+    const content = stderrOf(() => {
+      resetOutput({ json: false, content: true, stderrIsTTY: false });
+      warning('stale', 'The docs bundle is old.');
+      flushWarnings();
+    });
+    expect(content).toContain('The docs bundle is old.');
+  });
+});

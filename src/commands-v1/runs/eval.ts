@@ -1,0 +1,107 @@
+import { defineCommand, NO_WAIT, TIMEOUT } from '../../kernel';
+import { evalHandler } from './lib/eval';
+
+export const evalCommand = defineCommand({
+  path: 'eval',
+  sdk: {
+    op: 'automations.experiments.create',
+    custom: true,
+    also: [
+      'automations.get',
+      'automations.list',
+      'projects.status',
+      'automations.experiments.get',
+      'automations.experiments.list',
+      'automations.examples.list',
+      'automations.dataset.draft',
+      'automations.dataset.draft.objects.verify',
+      'experiments.resolve',
+      'runs.get',
+      'runs.list',
+      'files.uploads.create',
+      'files.create',
+      'files.uploads.get',
+      'files.uploads.complete',
+      'files.uploads.parts.list',
+      'files.uploads.parts.presign',
+      'files.uploads.chunks.put',
+      'files.uploads.abort',
+    ],
+  },
+  lane: 'R',
+  group: 'project',
+  summary: 'Run the dataset as an experiment; report what failed. Nothing live changes.',
+  description:
+    'Runs every dataset example over the local source (or, with @live or @<version>, what is live or a release; with @<branch> or @<commit>, the preview of a pushed branch, on its own examples) and reports passed and failed examples by field and evaluator. An example is only checked when the automation has an evaluator (.defineEvaluator and .defineEvalPass after .output in its workflow.ts or agent.ts); without one, eval runs the examples, compares nothing, and fails with exit 4, error code not_checked: the message (first line) is "Nothing was checked: <automation> has no evaluator", next[0] the exact edit (the two calls after .output(...) in the absolute path of its file), next[1] the eval to rerun, and `result` the result with the examples that ran (status not_checked, checked false). No examples (or with @live none live yet, with @<branch> none pushed to that branch) is not_checked too ("has no examples", "has no live examples", "has no examples at <branch>"). An @<branch> eval of an agent runs the examples pushed to that branch, also before the agent was ever released. `summary` is the one line to read first. When the wait runs out (exit 3), next follows the experiment by its id. Piped, a `waiting:` line names the experiment as soon as it starts; stopping the command (Ctrl+C, a timeout) leaves the experiment running and says how to follow it (`eigenpal experiments get <experiment> --wait`) or stop it (`eigenpal experiments cancel <experiment> --yes`).',
+  usage: '<automation>[@<version|range|live|branch|commit>]',
+  args: [
+    {
+      name: 'automation',
+      summary:
+        'Name or path. Optionally @<version>: @live (what is live, not the local source), @1.2.3, @^1, @<commit> (7 or more characters) or @<branch> (the preview of a pushed branch)',
+      required: true,
+    },
+  ],
+  flags: [
+    {
+      name: 'example',
+      type: 'string',
+      value: '<name>',
+      repeatable: true,
+      summary: 'Only these examples (default: every example)',
+    },
+    { name: 'concurrency', type: 'number', value: '<n>', summary: 'Examples at once (default 5)' },
+    {
+      name: 'baseline',
+      type: 'string',
+      value: '<experiment>',
+      summary:
+        'Compare with this experiment (default: the newest succeeded experiment of a released version)',
+    },
+    {
+      name: 'progress',
+      type: 'string',
+      value: '<text|ndjson>',
+      choices: ['text', 'ndjson'],
+      summary:
+        'How progress goes to stderr while the eval runs (default text). ndjson: one JSON object per line ({"event":"started"|"progress"|"waiting"|"note", "at", ...}), for an agent that follows a long eval; stdout stays the one result',
+    },
+    NO_WAIT,
+    TIMEOUT,
+  ],
+  examples: [
+    'eigenpal eval invoice-extraction',
+    'eigenpal eval payment-review --example over-limit-eur',
+    'eigenpal eval invoice-extraction@feature/new-vendor',
+    'eigenpal eval invoice-extraction@live --no-wait',
+    'eigenpal eval invoice-extraction@1.4.0 --progress ndjson > result.json',
+  ],
+  result: [
+    'id',
+    'automation',
+    'status',
+    'checked',
+    'summary',
+    'ungraded',
+    'passed',
+    'failed',
+    'total',
+    'note',
+    'examples[]',
+    'source (live, draft or preview)',
+    'preview{branch,pullRequest,commit} (what a preview eval ran; null otherwise)',
+    'baseline',
+    'url',
+    'next[]',
+  ],
+  exitCodes: {
+    0: 'the examples were checked and none failed',
+    1: 'examples failed: eigenpal experiments get <experiment> --failed',
+    3: 'still running: eigenpal experiments get <experiment> --wait',
+    4: 'nothing was checked (not_checked): no evaluator (next[0] is the edit that adds it), no examples (next[0] says where to add one); or not signed in: eigenpal auth login',
+    5: 'no such automation: eigenpal automations list; or @<branch> has no preview because its commit is already live (not_found): next[0] runs <automation>@live',
+  },
+  confirm: 'reversible',
+  seeAlso: ['eigenpal experiments list', 'eigenpal check'],
+  handler: (ctx) => evalHandler(ctx),
+});

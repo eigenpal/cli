@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { WebhookClientCertificateInputSchema } from './client-certificate';
-import { EXECUTION_STATUSES } from './execution-row';
+import { RUN_STATES, RUN_TRIGGER_TYPES, runStateOf, type RunState } from './execution-row';
 import { HumanReviewSourceKindSchema, type HumanReviewSourceKind } from './human-review';
 
-export const WEBHOOK_API_VERSION = '2026-07-01' as const;
+/** The 1.0 wire contract. The 0.25 translation (`webhooks-v0.ts`) keeps sending `2026-07-01`. */
+export const WEBHOOK_API_VERSION = '2026-12-01' as const;
 /**
  * When a rotated signing secret stops signing deliveries. `now` is for a
  * leaked secret; the others give receivers time to switch.
@@ -18,7 +19,7 @@ export const WEBHOOK_NOTIFY_CHANNEL = 'eigenpal:webhooks' as const;
 export const WEBHOOK_MAX_PAYLOAD_BYTES = 1024 * 1024;
 export const WEBHOOK_MAX_HEADERS = 20;
 export const WEBHOOK_MAX_HEADER_BYTES = 16 * 1024;
-export const WEBHOOK_EVENT_TYPES = ['run.created', 'run.status_changed'] as const;
+export const WEBHOOK_EVENT_TYPES = ['run.created', 'run.state_changed'] as const;
 export const WEBHOOK_DELIVERY_STATES = [
   'pending',
   'processing',
@@ -50,7 +51,6 @@ export const WebhookDeliveryStateSchema = z.enum(WEBHOOK_DELIVERY_STATES);
 export const WebhookEndpointIdSchema = z.string().regex(/^whep_[A-Za-z0-9_-]+$/);
 export const WebhookEventIdSchema = z.string().regex(/^whev_[A-Za-z0-9_-]+$/);
 export const WebhookDeliveryIdSchema = z.string().regex(/^whdl_[A-Za-z0-9_-]+$/);
-export const WebhookAttemptIdSchema = z.string().regex(/^what_[A-Za-z0-9_-]+$/);
 
 const HeaderNameSchema = z
   .string()
@@ -83,17 +83,42 @@ export const RedactedWebhookCustomHeaderSchema = z.object({
   configured: z.literal(true),
 });
 
+/** The names a receiver can read a run by, next to its database id. */
+export const WebhookRunNamesSchema = z.object({
+  /** The project's slug. */
+  project: z.string().min(1),
+  /** The automation's name within the project. */
+  automation: z.string().min(1),
+  /**
+   * The release number the run used (`X.Y.Z`). With no release: an agent run
+   * carries what it asked for (`live`, a commit), a workflow run null.
+   */
+  version: z.string().nullable(),
+});
+
+/**
+ * The run a webhook carries: the fields of the API's run list item
+ * (`GET /api/v1/runs`) with the same names and shapes, plus `automationId`
+ * (endpoints are scoped by automation id) and the optional `output`. Receivers
+ * must tolerate fields added later.
+ */
 export const PublicWebhookRunSchema = z.object({
   id: z.string().min(1),
+  kind: z.enum(['workflow', 'agent']),
+  ...WebhookRunNamesSchema.shape,
   automationId: z.string().min(1),
-  type: z.enum(['workflow', 'agent']),
-  status: z.enum(EXECUTION_STATUSES),
-  triggerType: z.string(),
+  /** One of the six public run states (`RUN_STATES`), the same words the API and CLI use. */
+  state: z.enum(RUN_STATES),
   /** Tags the run was started with; kept when `output` is omitted. */
   tags: z.array(z.string()).default([]),
-  createdAt: z.string().datetime(),
-  startedAt: z.string().datetime().nullable(),
-  completedAt: z.string().datetime().nullable(),
+  timing: z.object({
+    createdAt: z.string().datetime(),
+    startedAt: z.string().datetime().nullable(),
+    completedAt: z.string().datetime().nullable(),
+    durationMs: z.number().int().nonnegative().nullable(),
+  }),
+  /** How the run was started; null for a start the public list has no word for. */
+  trigger: z.object({ type: z.enum(RUN_TRIGGER_TYPES).nullable() }),
   output: z.unknown().optional(),
   outputOmitted: z.boolean().optional(),
 });
@@ -133,19 +158,19 @@ export const RunCreatedWebhookEventSchema = EnvelopeBaseSchema.extend({
   data: z.object({ run: PublicWebhookRunSchema }),
 });
 
-export const RunStatusChangedWebhookEventSchema = EnvelopeBaseSchema.extend({
-  type: z.literal('run.status_changed'),
+export const RunStateChangedWebhookEventSchema = EnvelopeBaseSchema.extend({
+  type: z.literal('run.state_changed'),
   data: z.object({
     run: PublicWebhookRunSchema,
-    previousStatus: z.enum(EXECUTION_STATUSES),
-    currentStatus: z.enum(EXECUTION_STATUSES),
+    previousState: z.enum(RUN_STATES),
+    currentState: z.enum(RUN_STATES),
     humanReview: PublicWebhookHumanReviewSchema.optional(),
   }),
 });
 
 export const WebhookEventEnvelopeSchema = z.discriminatedUnion('type', [
   RunCreatedWebhookEventSchema,
-  RunStatusChangedWebhookEventSchema,
+  RunStateChangedWebhookEventSchema,
 ]);
 
 /** Serialize once so the exact validated bytes can be persisted and signed. */
@@ -321,44 +346,33 @@ export const CreateWebhookEndpointResponseSchema = z.object({
   signingSecret: z.string().regex(/^whsec_[A-Za-z0-9+/]+={0,2}$/),
 });
 
-export const WebhookDeliverySchema = z.object({
-  id: WebhookDeliveryIdSchema,
-  tenantId: z.string(),
-  endpointId: WebhookEndpointIdSchema,
-  eventId: WebhookEventIdSchema,
-  state: WebhookDeliveryStateSchema,
-  attemptCount: z.number().int().nonnegative(),
-  nextAttemptAt: z.coerce.date().nullable(),
-  latestStatusCode: z.number().int().nullable(),
-  latestErrorCategory: z.string().nullable(),
-  createdAt: z.coerce.date(),
-  completedAt: z.coerce.date().nullable(),
-});
-
-export const WebhookDeliveryAttemptSchema = z.object({
-  id: WebhookAttemptIdSchema,
-  deliveryId: WebhookDeliveryIdSchema,
-  attemptNumber: z.number().int().positive(),
-  startedAt: z.coerce.date(),
-  completedAt: z.coerce.date(),
-  latencyMs: z.number().int().nonnegative(),
-  statusCode: z.number().int().nullable(),
-  errorCategory: z.string().nullable(),
-  responseExcerpt: z.string().nullable(),
-});
-
 export type WebhookEventType = z.infer<typeof WebhookEventTypeSchema>;
 export type WebhookDeliveryState = z.infer<typeof WebhookDeliveryStateSchema>;
 export type WebhookCustomHeader = z.infer<typeof WebhookCustomHeaderSchema>;
 export type PublicWebhookRun = z.infer<typeof PublicWebhookRunSchema>;
+export type WebhookRunNames = z.infer<typeof WebhookRunNamesSchema>;
 export type PublicHumanReviewEventMetadata = z.infer<typeof PublicHumanReviewEventMetadataSchema>;
 export type PublicWebhookHumanReview = z.infer<typeof PublicWebhookHumanReviewSchema>;
 export type HumanReviewWebhookOutcome = (typeof HUMAN_REVIEW_WEBHOOK_OUTCOMES)[number];
 export type WebhookEventEnvelope = z.infer<typeof WebhookEventEnvelopeSchema>;
 export type RunCreatedWebhookEvent = z.infer<typeof RunCreatedWebhookEventSchema>;
-export type RunStatusChangedWebhookEvent = z.infer<typeof RunStatusChangedWebhookEventSchema>;
+export type RunStateChangedWebhookEvent = z.infer<typeof RunStateChangedWebhookEventSchema>;
 export type CreateWebhookEndpoint = z.infer<typeof CreateWebhookEndpointSchema>;
 export type UpdateWebhookEndpoint = z.infer<typeof UpdateWebhookEndpointSchema>;
+
+/**
+ * The public states a stored status change moves between. Undefined when both
+ * stored statuses read as the same public state (for example `created` and
+ * `pending`, or `running` and `finalizing`): such a change sends no event.
+ */
+export function webhookStateChange(
+  previousStatus: string,
+  currentStatus: string
+): { previousState: RunState; currentState: RunState } | undefined {
+  const previousState = runStateOf(previousStatus);
+  const currentState = runStateOf(currentStatus);
+  return previousState === currentState ? undefined : { previousState, currentState };
+}
 
 export function humanReviewWebhookOutcome(input: {
   previousStatus: string;
@@ -422,7 +436,7 @@ export function toPublicWebhookHumanReview(input: {
   });
 }
 
-/** Drop run output whenever a status webhook describes human review. */
+/** Drop run output whenever a state-change webhook describes human review. */
 export function omitWebhookRunOutput(run: PublicWebhookRun): PublicWebhookRun {
   const next = { ...run };
   delete next.output;

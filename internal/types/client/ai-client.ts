@@ -43,6 +43,10 @@ export type ModelReasoningConfig = z.infer<typeof ModelReasoningConfigSchema>;
  * Token usage information
  */
 export interface TokenUsage {
+  /**
+   * Every input token of the call, including those read from or written to the provider cache. Price it with
+   * `llmCreditsForUsage`, which charges the cached part at the cache rates.
+   */
   promptTokens?: number;
   completionTokens?: number;
   totalTokens?: number;

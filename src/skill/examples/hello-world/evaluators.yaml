@@ -1,7 +1,0 @@
-passThreshold: 1.0
-evaluators:
-  - name: exact-match
-    type: exact-diff
-    config:
-      rules:
-        $: {}

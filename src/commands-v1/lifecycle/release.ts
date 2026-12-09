@@ -1,0 +1,893 @@
+import {
+  CliError,
+  confirm,
+  defineCommand,
+  DRY_RUN,
+  emitChange,
+  emitStarted,
+  NO_WAIT,
+  readValue,
+  resolveContext,
+  TIMEOUT,
+  timeoutOf,
+  waitFor,
+  warning,
+  withNulls,
+  type HandlerContext,
+} from '../../kernel';
+import { isServerUnavailable, type ApiClient } from '../../lib/client';
+import { git, gitText } from '../../lib/git';
+import { automationState, removedAutomations } from '../../lib/local-automations';
+import { discoverRepo } from '../../lib/repo';
+import { localGitState } from './lib/git-state';
+import {
+  BUMPS,
+  clock,
+  exactVersion,
+  getJson,
+  getOperation,
+  nextCommand,
+  operationError,
+  operationOpen,
+  operationStep,
+  planOf,
+  postStep,
+  projectPath,
+  projectStatus,
+  releasesUrl,
+  serverCode,
+  short,
+  WaitLog,
+  withAdvice,
+  type ProjectOperation,
+  type ProjectRelease,
+  type ReleaseAnswer,
+} from './lib/shared';
+
+/** Between calls while the build is not live, when the server names no Retry-After. */
+const DEFAULT_RETRY_S = 5;
+
+export const release = defineCommand({
+  path: 'release',
+  sdk: {
+    op: 'projects.releases.create',
+    custom: true,
+    also: [
+      'projects.status',
+      'projects.operations.get',
+      'projects.releases.list',
+      'projects.releases.get',
+    ],
+  },
+  lane: 'L',
+  group: 'project',
+  summary:
+    'Release this branch: it is built, merged only when the build passes (it never waits for evals), goes live and is tagged; its evals then score the live build.',
+  description:
+    'The one way to ship a change: edit on a branch, `eigenpal check`, commit, `git push -u origin <branch>`, then `eigenpal release patch` on that branch (never push to the tracked branch yourself). On GitHub and GitLab it opens (or reuses) the request into the tracked branch, builds the branch head first (compile, type check and the `eigenpal check` rules, as `eigenpal check` runs them; a head built already is not built again) and merges it only when that build passed and the branch rules let you; a head that does not build is never merged: it stops with build_failed (exit 1), the first error with its file and line, the request left open and what is live unchanged. Then it waits until the build is live and tags the commit that landed it on the tracked branch (a merge commit where the repository allows one, so the branch shares its history and the next change can go on from it; where the repository allows only squash merges, a squash commit, and the next change starts from the tracked branch). It does not wait for evals: the build goes live before any eval scores it, and the evals of the release then score the live build. To see scores first, run `eigenpal eval <automation>@<branch>` before releasing. The project check EigenPal / <project> (its evals) is shown in the plan and the result (`check`: status, summary, commit, url) but never waited for, so a pending or failed check does not hold the release. Piped, stdout stays empty while it waits (stderr gets a `waiting: ...` line after 10s, then every 30s) and the final document lists what happened in `waited` (building the head, the build passed, merging, waiting until it is live). When the Git host is still preparing the request (status merging, waiting host; also while it lists the request at an older head than the branch, `request.head`) the server keeps trying. The server works on the release on its own once asked (a release operation): --no-wait, a timeout or Ctrl+C leaves it running, and the same command again follows the same release. When the branch rules leave merging to a person it stops with approval_required, the request URL and the rule or the reason the Git host gave (the plan warns of it up front): once a person merged it (that merge is the approval, whatever the check says), the server numbers it on its own, and the same command run again follows it at once. A commit that was released already answers that release (changed false) instead of numbering it twice. Then `eigenpal promote --to <environment>` from this environment ships the release on (no sign-in to the other environment; merging the promotion request there is its approval). When the tracked branch moved since the branch left it, release merges it into the branch first (as Update in Studio), says so in `waited`, then lands the new head; only a real conflict stops (conflict, exit 6, with the files and the commands to merge by hand). On the tracked branch itself it numbers what is live. The size is required, for the plan (--dry-run) too: patch for a fix, minor for a new capability, major for a breaking change, or the exact X.Y.Z; without one it exits 2 (missing_argument) and next holds the command with each size. The plan counts aheadOfTracked and behindTracked: the commits of the branch the tracked branch lacks, and the commits of the tracked branch (in any folder) the branch lacks, which release merges in itself. They differ from the behindLive of `eigenpal status`, which counts against the commit live in this environment. A dry run with uncommitted changes in the project folder still shows the plan, and plan.blockedBy says the release itself would be refused. Merged through a request, `commit` is the commit on the tracked branch (live and tagged): a squash commit that holds the files of request.head, or a merge commit that holds request.head itself; note says which. When the tracked branch moved and changed the same files as the branch, the plan says so (warning release_conflicts, blockedBy conflict) before anything merges.',
+  usage: '<patch|minor|major|X.Y.Z>',
+  args: [
+    {
+      name: 'version',
+      // Required, but checked by the command so the error lists the sizes with the caller's flags.
+      summary:
+        'Required: patch (a fix), minor (a new capability), major (a breaking change) or X.Y.Z',
+    },
+  ],
+  flags: [
+    {
+      name: 'notes',
+      type: 'string',
+      value: '<text|@file|->',
+      summary: 'Release notes: the text, @file to read a file, or - for stdin',
+    },
+    {
+      name: 'ref',
+      type: 'string',
+      value: '<commit>',
+      summary: 'Number a commit that is or was live here, instead of this branch',
+    },
+    DRY_RUN,
+    NO_WAIT,
+    TIMEOUT,
+  ],
+  examples: [
+    'eigenpal release patch --dry-run',
+    'eigenpal release patch --yes',
+    'eigenpal release minor --notes "Limit raised to 7,500" --yes',
+    'eigenpal release 2.0.0 --notes @CHANGES.md --yes',
+    'eigenpal release patch --ref 9f8e7d6 --yes',
+  ],
+  result: [
+    'version',
+    'project',
+    'commit',
+    'status',
+    'changed',
+    'request',
+    'check{name,status,summary,commit,url} (shown, never waited for)',
+    'note (merged through a request: commit is the squash or merge commit, live and tagged)',
+    'url',
+    'waited{durationMs,steps[]{atMs,message}}',
+    'next[]',
+  ],
+  exitCodes: {
+    0: 'released (or the plan, with --dry-run; with --no-wait: merging or building)',
+    1: 'the build failed (the head before the merge: nothing merged, the request left open): eigenpal check',
+    2: 'needs --yes without a terminal: read the plan, add --yes',
+    3: 'still verifying, merging or building when the timeout ran out (commit names the commit it waits for): run the command in next',
+    4: 'not allowed: ask an organization admin',
+    6: 'uncommitted or unpushed work, a merge conflict with the tracked branch, a person must approve and merge the request, or the head or the landed commit was not built and live within 45 minutes (not_live, naming the commit): follow the hint',
+  },
+  confirm: 'consequential',
+  seeAlso: ['eigenpal promote', 'eigenpal releases list', 'eigenpal status'],
+  handler: runRelease,
+});
+
+/** `patch|minor|major|X.Y.Z` (a leading `v` is dropped), or undefined to let the server pick. */
+function requestedVersion(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const v = value.trim().replace(/^v(?=\d)/, '');
+  if ((BUMPS as readonly string[]).includes(v) || exactVersion(v) === v) return v;
+  throw new CliError(
+    'invalid_value',
+    `A release is patch, minor, major or X.Y.Z (three numbers, no leading zeros), not "${value}".`,
+    { hint: 'Write `eigenpal release patch`, or name the number: `eigenpal release 1.8.0`.' }
+  );
+}
+
+function notesOf(ctx: HandlerContext): string | undefined {
+  const value = ctx.flags.notes as string | undefined;
+  return value === undefined ? undefined : readValue(value).trim() || undefined;
+}
+
+/** `--notes` again for `next`; notes read from stdin cannot be repeated. */
+function notesTokens(ctx: HandlerContext): string[] {
+  const value = ctx.flags.notes;
+  return typeof value === 'string' && value !== '-' ? ['--notes', value] : [];
+}
+
+/** The tokens of this same command, for `next`: `release patch --notes ... --yes`. */
+function again(ctx: HandlerContext, version: string | undefined): string {
+  const tokens = ['release'];
+  if (version) tokens.push(version);
+  if (ctx.flags.ref) tokens.push('--ref', String(ctx.flags.ref));
+  tokens.push(...notesTokens(ctx));
+  tokens.push('--yes');
+  return nextCommand(ctx, tokens);
+}
+
+/** This command with a size in front of the caller's own flags, for `next` of a missing size. */
+function withSize(ctx: HandlerContext, size: string): string {
+  const tokens = ['release', size];
+  if (ctx.flags.ref) tokens.push('--ref', String(ctx.flags.ref));
+  tokens.push(...notesTokens(ctx));
+  if (ctx.flags.dryRun === true) tokens.push('--dry-run');
+  if (ctx.global.yes) tokens.push('--yes');
+  return nextCommand(ctx, tokens);
+}
+
+async function runRelease(ctx: HandlerContext): Promise<void> {
+  const requested = requestedVersion(ctx.args.version as string | undefined);
+  // One way: the size is named every time, for the plan too, never picked silently.
+  if (!requested)
+    throw new CliError(
+      'missing_argument',
+      'Name the size of the release: patch, minor, major or X.Y.Z.',
+      {
+        hint: 'patch for a fix, minor for a new capability, major for a breaking change, or the exact number (1.8.0). `--dry-run` needs it too: the plan shows the number it makes.',
+        next: BUMPS.map((size) => withSize(ctx, size)),
+      }
+    );
+  const notes = notesOf(ctx);
+  const ref = (ctx.flags.ref as string | undefined)?.trim() || undefined;
+  const resolved = await resolveContext(ctx, { needProject: true });
+  const { client, baseUrl } = resolved;
+  const project = resolved.project!;
+  const slug = project.slug ?? project.ref;
+  const path = projectPath(project.ref, '/releases');
+  const size = requested;
+  const retry = again(ctx, size);
+
+  // Branch form: the branch checked out in this project folder, clean and pushed.
+  let blockedBy: { code: string; message: string } | null = null;
+  let branch: string | undefined;
+  let head: string | null = null;
+  if (!ref && resolved.root) {
+    const local = localGitState(resolved.root);
+    if (local) {
+      if (!local.branch)
+        throw new CliError('usage', 'HEAD is detached: there is no branch to release.', {
+          hint: 'Check out the branch to release, or number a commit that is live here with --ref <commit>.',
+        });
+      branch = local.branch;
+      head = local.head;
+      if (local.uncommitted.length) {
+        const changes = `The project folder has ${local.uncommitted.length} uncommitted change${local.uncommitted.length === 1 ? '' : 's'}; a release holds only what is pushed`;
+        // A dry run still shows the plan, and says up front that the release itself would be refused.
+        if (ctx.flags.dryRun === true) {
+          blockedBy = {
+            code: 'uncommitted_changes',
+            message: `${changes}, so \`--yes\` would be refused.`,
+          };
+          warning(
+            'release_blocked',
+            `${blockedBy.message} Commit them (\`git add\`, \`git commit\`) and \`git push\` first.`
+          );
+        } else
+          throw new CliError('uncommitted_changes', `${changes}.`, {
+            hint: 'Commit them (`git add`, `git commit`) and `git push`, then run `eigenpal release` again.',
+            next: ['git status', 'git push', retry],
+          });
+      }
+      if (!local.upstream) {
+        // A name someone else already pushed is theirs: a fresh one carries this commit's short hash.
+        const fresh = `${branch}-${(head ?? '').slice(0, 7) || 'new'}`;
+        throw new CliError('unpushed_commits', `The branch ${branch} is not on the server yet.`, {
+          hint: `Run \`git push -u origin ${branch}\`, then \`eigenpal release\` again. If git rejects the push because ${branch} already exists on the server with other commits, that branch is someone else's: pick another name (\`git switch -c ${fresh}\`, \`git push -u origin ${fresh}\`) instead of pulling theirs.`,
+          next: [`git push -u origin ${branch}`, retry],
+        });
+      }
+      // Both sides have commits the other lacks: the server's branch of that name is not this one.
+      if (local.unpushed && local.behind) {
+        const fresh = `${branch}-${(head ?? '').slice(0, 7) || 'new'}`;
+        throw new CliError(
+          'branch_diverged',
+          `The branch ${branch} on the server has ${local.behind} commit${local.behind === 1 ? '' : 's'} yours does not have (and yours has ${local.unpushed} it does not): git push cannot update it.`,
+          {
+            hint: `If ${local.upstream} is someone else's work, pick another name: \`git switch -c ${fresh}\`, \`git push -u origin ${fresh}\`, then \`eigenpal release\` again. If it is yours, rebase on it (\`git pull --rebase\`) and push.`,
+            next: [`git switch -c ${fresh}`, `git push -u origin ${fresh}`, retry],
+          }
+        );
+      }
+      if (local.unpushed)
+        throw new CliError(
+          'unpushed_commits',
+          `The branch ${branch} has ${local.unpushed} commit${local.unpushed === 1 ? '' : 's'} that ${local.unpushed === 1 ? 'is' : 'are'} not on the server.`,
+          {
+            // A release merges the tracked branch into the branch on the server: a commit made
+            // after it is refused by `git push` until that merge is pulled in.
+            hint: 'Run `git push`, then `eigenpal release` again. When Git refuses the push because the branch moved on the server (an earlier release merged the tracked branch into it), run `git pull --no-rebase` first.',
+            next: ['git push', retry],
+          }
+        );
+    }
+  }
+
+  const body = {
+    ...(requested ? { version: requested } : {}),
+    ...(ref ? { ref } : {}),
+    ...(branch ? { branch } : {}),
+    ...(notes ? { notes } : {}),
+  };
+  const refuse = (err: unknown): never => {
+    throw releaseRefusal(err, ctx, retry);
+  };
+
+  const planned = (
+    await postStep<ReleaseAnswer>(client, path, { ...body, dryRun: true }).catch(refuse)
+  ).body;
+  // The server answers `branch` only when it lands one; on the tracked branch it numbers what is live.
+  const fromBranch =
+    branch && planned.branch && branch !== planned.branch.trackedBranch ? branch : null;
+  const tracked = planned.branch?.trackedBranch ?? (branch && !fromBranch ? branch : null);
+  if (!fromBranch && branch && head && planned.commit && planned.commit !== head)
+    throw new CliError(
+      'not_live',
+      `${branch} is at ${short(head)}, but what is live is ${short(planned.commit)}: the build of ${short(head)} is not live yet.`,
+      {
+        hint: `Wait until it is live (\`eigenpal status\`), then release again; or number what is live with \`--ref ${short(planned.commit)}\`.`,
+        next: [nextCommand(ctx, ['status']), retry],
+      }
+    );
+  const version = planned.version ?? requested ?? null;
+  // A size names the step from the release before; the first release has none, so it is 1.0.0 whatever
+  // the size. Said in the plan, so `version 1.0.0` next to `size minor` does not read as a conflict.
+  const firstRelease = version === '1.0.0' && (BUMPS as readonly string[]).includes(size);
+  const shown = firstRelease
+    ? '1.0.0 (the first release is 1.0.0 whatever the size)'
+    : (exactVersion(version) ?? `next ${size}`);
+  // The commit was numbered already (a person merged the request, or the server numbered it):
+  // that release is the answer, no second number is made.
+  const already = planned.changed === false;
+  // The tracked branch moved and the release merges it into the branch first: a merge Git cannot
+  // make stops the release (conflict, exit 6). Predicted here from this clone, before anything merges
+  // (dogfood R7 #3: a squash-merged first commit left the branch and main without shared history).
+  const conflict =
+    fromBranch && tracked && resolved.root && !already && (planned.branch?.behind ?? 0) > 0
+      ? predictConflict(resolved.root, tracked)
+      : null;
+  if (conflict) {
+    const steps = [`git pull --no-rebase origin ${tracked}`, 'git push'];
+    const message = `${tracked} moved and does not merge cleanly into ${fromBranch}${conflict.files.length ? `: both changed ${listNames(conflict.files)}` : conflict.unrelated ? ': they share no history' : ''}. The release would stop with a conflict. Merge it now and keep your side where they differ: ${steps.map((c) => `\`${c}\``).join(', then ')}, then release.`;
+    warning('release_conflicts', message);
+    if (!blockedBy) blockedBy = { code: 'conflict', message };
+  }
+  // A real call would stop at approval: say so in the plan, with the rule that refuses the merge.
+  if (!blockedBy && planned.steps?.includes('approval')) {
+    blockedBy = {
+      code: 'approval_required',
+      message: `EigenPal may not merge ${fromBranch ?? 'the branch'} into ${tracked ?? 'the tracked branch'}${planned.approvalReason ? `: ${planned.approvalReason}` : ''}, so a person must approve and merge the request before it is released.`,
+    };
+    warning('release_needs_approval', blockedBy.message);
+  }
+  // What the release holds. The server reads it from the build of the branch head; before that build
+  // is done, this clone's source says it (each against the tracked branch as fetched here).
+  const fromSource =
+    planned.automations == null && fromBranch && resolved.root
+      ? await sourceAutomations(resolved.root)
+      : null;
+  const automations = planned.automations ?? fromSource;
+  const offline = (automations ?? []).filter((a) => a.removed).map((a) => a.name);
+  const held = (automations ?? []).filter((a) => !a.removed);
+  // An empty build never retires everything that is live: the server refuses to put it live and
+  // keeps the previous build, so such a release merges and then waits for a build that never goes live.
+  if (automations && !held.length && fromBranch && !already)
+    warning(
+      'release_holds_no_automations',
+      offline.length
+        ? `${fromBranch} holds no workflow or agent. EigenPal does not put a build with none live while ${listNames(offline)} ${offline.length === 1 ? 'is' : 'are'} live, so the release would merge it and then wait for a build that never goes live (the live build stays). Keep at least one workflow or agent before you release.`
+        : `${fromBranch} holds no workflow or agent: once it is live nothing runs. Add one (or keep the starter) before you release.`
+    );
+  else if (offline.length && fromBranch && !already)
+    warning(
+      'release_takes_offline',
+      `This release takes ${listNames(offline)} offline: ${offline.length === 1 ? 'it is' : 'they are'} live now but not in ${fromBranch}. Runs, API calls, email routes and workflows that use ${offline.length === 1 ? 'it' : 'them'} stop working.`
+    );
+  const mergeLater = fromBranch && !planned.commit;
+  const plan = planOf(
+    already
+      ? `${slug} ${shown} is released already: it numbers ${short(planned.commit)}. Nothing new is numbered`
+      : fromBranch
+        ? `Release ${slug} ${shown} from ${fromBranch} onto ${tracked}${!planned.commit && planned.branch?.head ? ` (lands ${short(planned.branch.head)} on ${tracked} with a merge commit, or a squash commit where the repository allows only that; the tag goes on it)` : ''}. ${mergesFirst(fromBranch, held)}`
+        : `Release ${slug} ${shown}: number ${ref ? `commit ${short(ref)}` : 'what is live'}`,
+    {
+      project: slug,
+      version,
+      size: (BUMPS as readonly string[]).includes(size) ? size : null,
+      sizeReason: firstRelease
+        ? `named on the command line; the first release is 1.0.0 whatever the size, and the size counts from the next release on (${size} after 1.0.0 is ${size === 'major' ? '2.0.0' : size === 'minor' ? '1.1.0' : '1.0.1'})`
+        : 'named on the command line',
+      tag: planned.tag,
+      commit: planned.commit,
+      buildId: planned.buildId,
+      branch: fromBranch,
+      // The branch commit the release lands; `commit` is the commit tagged, known once it landed.
+      head: fromBranch ? (planned.branch?.head ?? head) : null,
+      trackedBranch: tracked,
+      // Against the tracked branch, not against what is live (`status` counts behindLive).
+      aheadOfTracked: planned.branch?.ahead,
+      behindTracked: planned.branch?.behind,
+      steps: planned.steps ?? ['tag'],
+      request: planned.request,
+      // The request's check as it stands: shown, it does not hold the release.
+      check: planned.check ?? null,
+      notes,
+      // Each marked `changed` against the newest release, and `removed` when it is live now and the
+      // release takes it out; from this clone's source while the branch head is not built yet.
+      automations: automations ?? null,
+      automationsFrom: planned.automations ? 'build' : fromSource ? 'source' : null,
+      // Why a field is still null: a person reads these words instead of a bare "-".
+      pending: present({
+        commit: mergeLater
+          ? `the commit that lands ${short(planned.branch?.head ?? head)} on ${tracked ?? 'the tracked branch'} (a merge commit, or a squash commit where the repository allows only that), made when the release merges`
+          : null,
+        request:
+          !planned.request && planned.steps?.includes('request')
+            ? `the release opens one from ${fromBranch} into ${tracked ?? 'the tracked branch'}`
+            : null,
+        check:
+          !planned.check && planned.steps?.includes('request')
+            ? 'shown once the request is open; it never holds the release'
+            : null,
+        buildId: !planned.buildId && mergeLater ? 'the build of that commit' : null,
+        automations: !automations && fromBranch ? `known once ${short(head)} is built` : null,
+      }),
+      // What would refuse the release itself (a dry run only): fix it first.
+      blockedBy,
+      next:
+        blockedBy?.code === 'uncommitted_changes'
+          ? ['git status', 'git push', retry]
+          : blockedBy?.code === 'conflict' && tracked
+            ? [`git pull --no-rebase origin ${tracked}`, 'git push', retry]
+            : [retry],
+    },
+    [
+      'automations',
+      'automationsFrom',
+      'tag',
+      'commit',
+      'buildId',
+      'size',
+      'head',
+      'trackedBranch',
+      'aheadOfTracked',
+      'behindTracked',
+      'request',
+      'check',
+      'notes',
+    ]
+  );
+  if (!(await confirm(ctx, plan, { next: [retry] }))) return;
+
+  // The number the plan showed, whatever was released in between (a later
+  // call answers tag_exists instead of silently taking the next number).
+  const exact = exactVersion(planned.version);
+  const { branch: _branch, ...withoutBranch } = body;
+  const realBody = fromBranch
+    ? { ...body, ...(exact ? { version: exact } : {}) }
+    : // The commit the plan numbered, whatever went live in between.
+      {
+        ...withoutBranch,
+        ...(exact ? { version: exact } : {}),
+        ...(planned.commit ? { ref: planned.commit } : {}),
+      };
+  const wait = ctx.flags.wait !== false;
+  const log = new WaitLog();
+  // One POST stores the release operation; the server advances it on its own, this only polls it.
+  // A 502/503/504 or a lost connection does not say whether the server stored it: read it back.
+  const started = await postStep<ProjectOperation<ReleaseAnswer>>(client, path, realBody)
+    .then((answer) => answer.body)
+    .catch(async (err: unknown) => {
+      if (!isServerUnavailable(err)) return refuse(err);
+      log.note(
+        'The server did not answer the release request, so it may or may not have started. Reading back what it did...'
+      );
+      const { value } = await waitFor<ProjectOperation<ReleaseAnswer>>({
+        poll: () => readBack(client, project.ref, path, realBody, exact),
+        done: () => true,
+        timeoutMs: timeoutOf(ctx),
+        intervalMs: DEFAULT_RETRY_S * 1000,
+        sleep: clock.sleep,
+        now: clock.now,
+      }).catch(refuse);
+      return value;
+    });
+  // The host lists the request at another head than the branch: it has not processed the last push yet.
+  const lagging = (a: ReleaseAnswer) =>
+    a.request?.head && a.branch?.head && a.request.head !== a.branch.head
+      ? ` (the Git host still lists ${a.request.number !== undefined ? `#${a.request.number}` : 'the request'} at ${short(a.request.head)}, the branch is at ${short(a.branch.head)})`
+      : '';
+  /** The commit a running step names (verifying: the head it builds; building: the landed commit). */
+  const stepCommit = (op: ProjectOperation<ReleaseAnswer>) =>
+    (op.result as { commit?: string } | null)?.commit ?? null;
+  const stepNote = (op: ProjectOperation<ReleaseAnswer>) => {
+    const step = operationStep(op);
+    if (step.name === 'verifying')
+      return `Building ${short(stepCommit(op) ?? head)} (${fromBranch ?? 'the branch'}) before it merges: compile, type check and the \`eigenpal check\` rules...`;
+    if (step.name === 'merging')
+      return step.detail === 'update'
+        ? `${tracked ?? 'The tracked branch'} moved: merging it into ${fromBranch ?? 'the branch'} first. Run \`git pull --no-rebase\` before your next change (it merges the server's commit into yours, also when you committed meanwhile).`
+        : `Opened ${step.url ?? 'the request'}; the Git host is still preparing it to merge...`;
+    if (step.name === 'building')
+      return `Merged ${fromBranch ?? 'the branch'} onto ${tracked ?? 'the tracked branch'}; waiting until it is live...`;
+    return null;
+  };
+  let announced: string | null = null;
+  const announce = (op: ProjectOperation<ReleaseAnswer>) => {
+    const step = operationStep(op);
+    const key = step.name;
+    // The gate's build passed: it merges now (a failed one ends the operation instead).
+    if (wait && announced === 'verifying' && key !== 'verifying' && op.state !== 'failed')
+      log.note(
+        `Build passed: merging ${fromBranch ?? 'the branch'} into ${tracked ?? 'the tracked branch'}.`
+      );
+    const note = stepNote(op);
+    if (wait && note && key !== announced) log.note(note);
+    announced = key;
+  };
+  announce(started);
+  let first: ProjectOperation<ReleaseAnswer> | null = started;
+  const { value: op, timedOut } = await waitFor<ProjectOperation<ReleaseAnswer>>({
+    poll: async () => {
+      if (first) {
+        const value = first;
+        first = null;
+        return value;
+      }
+      const next = await getOperation<ReleaseAnswer>(client, project.ref, started.id);
+      announce(next);
+      return next;
+    },
+    done: (o) => !operationOpen(o) || !wait,
+    timeoutMs: timeoutOf(ctx),
+    intervalMs: DEFAULT_RETRY_S * 1000,
+    describe: (o, ms) => {
+      const step = operationStep(o);
+      return step.name === 'verifying'
+        ? `building ${short(stepCommit(o) ?? head)} before it merges ${step.detail ?? 'queued'} ${Math.round(ms / 1000)}s`
+        : step.name === 'merging'
+          ? step.detail === 'update'
+            ? `updating the branch with ${tracked ?? 'the tracked branch'} ${Math.round(ms / 1000)}s`
+            : `waiting for the Git host to let the request merge ${Math.round(ms / 1000)}s`
+          : step.name === 'building'
+            ? `building ${step.detail ?? 'queued'} ${Math.round(ms / 1000)}s`
+            : `${o.state} ${Math.round(ms / 1000)}s`;
+    },
+    sleep: clock.sleep,
+    now: clock.now,
+  });
+
+  const url = releasesUrl(baseUrl, slug);
+  if (op.state === 'failed' || op.state === 'waiting') throw refuse(operationError(op));
+  if (op.state !== 'succeeded' || !op.result) {
+    const step = operationStep(op);
+    const verifying = step.name === 'verifying';
+    const merging = step.name !== 'building' && !verifying;
+    // While it builds (the head before the merge, or the landed commit), the server names the
+    // commit it waits for (and its build).
+    const waitingOn = merging
+      ? null
+      : ((op.result as { commit?: string; build?: { status?: string } | null } | null) ?? null);
+    const building = waitingOn?.commit ?? null;
+    emitStarted(
+      withNulls(
+        {
+          status: verifying ? 'verifying' : merging ? 'merging' : 'building',
+          operation: op.id,
+          version,
+          project: slug,
+          branch: fromBranch,
+          trackedBranch: tracked,
+          step: step.name,
+          waiting: merging ? (step.detail ?? null) : null,
+          commit: building,
+          changed: true,
+          url: step.url ?? url,
+          waited: log.result(),
+        },
+        ['waiting', 'waited']
+      ),
+      {
+        timedOut,
+        next: merging ? [retry, nextCommand(ctx, ['releases', 'list'])] : [retry],
+        human: () =>
+          verifying
+            ? `${timedOut ? 'Still building' : 'Building'}: ${short(building ?? head)} (${fromBranch ?? 'the branch'}) builds before it merges (${waitingOn?.build?.status ? `its build is ${waitingOn.build.status}` : 'its build has not started yet'}), so nothing is on ${tracked ?? 'the tracked branch'} yet. It merges only when the build passes; the server goes on with it for up to 45 minutes, and the same command follows it.\nNext: ${retry}\n`
+            : merging
+              ? `${timedOut ? 'Still merging' : 'Merging'}: ${
+                  step.detail === 'update'
+                    ? `${tracked ?? 'the tracked branch'} is being merged into ${fromBranch ?? 'the branch'} first`
+                    : `the Git host is still preparing ${step.url ?? 'the request'} to merge`
+                }, so nothing is on ${tracked ?? 'the tracked branch'} yet. The server goes on with it; the same command follows it.\nNext: ${retry}\n`
+              : `${timedOut ? 'Still building' : 'Building'}: ${
+                  building
+                    ? `${short(building)} on ${tracked ?? 'the tracked branch'} is not live yet (${waitingOn?.build?.status ? `its build is ${waitingOn.build.status}` : 'no build of it has started yet'})`
+                    : 'the merged commit is not live yet'
+                }, so it has no number. The server goes on with it for up to 45 minutes, then stops and says why; the same command follows it (\`eigenpal status\` shows the build).\nNext: ${retry}\n`,
+      }
+    );
+    return;
+  }
+  const answer = op.result;
+  if (answer.updated)
+    log.note(
+      `${tracked ?? 'The tracked branch'} moved: merged ${answer.updated.commits ?? 'its new'} commit${answer.updated.commits === 1 ? '' : 's'} into ${fromBranch ?? 'the branch'} (${short(answer.updated.commit)}). Run \`git pull --no-rebase\` before your next change (it merges the server's commit into yours, also when you committed meanwhile).`
+    );
+  if (lagging(answer)) log.note(`The request${lagging(answer)}.`);
+  const released = answer.release;
+  const releasedVersion = answer.version ?? released?.version ?? null;
+  const changed = answer.changed !== false;
+  // The environment after this one in the chain: next names it (`promote <version> --to <env>`),
+  // and only then; a project with one environment, or released into its last, has nothing to promote.
+  const after = await projectStatus(client, project.ref).catch(() => null);
+  const chain = after?.environments ?? [];
+  const here = chain.findIndex((env) => env.current);
+  const promoteTo = here >= 0 ? (chain[here + 1]?.name ?? null) : null;
+  // Runs only here on a server with later environments: say what promoting it needs first.
+  const setUp = after?.setup
+    ? `To promote it to ${after.setup.environment.label}, first add environments.${after.setup.environment.name} ({ repo, branch, path }) to eigenpal.config.ts (or promote it in Studio, which asks for the branch and commits it).`
+    : null;
+  // Merged through a request: the tag and what is live is the commit on the tracked branch (a squash
+  // or a merge commit), not the branch head the request showed (T5 Sonnet R8, dogfood R7 #22).
+  const liveCommit = answer.commit ?? released?.commit ?? null;
+  const requestHead = answer.request?.head ?? null;
+  const landedAs =
+    liveCommit && requestHead && liveCommit !== requestHead && tracked && resolved.root
+      ? howLanded(resolved.root, tracked, requestHead, liveCommit)
+      : null;
+  const liveNote =
+    liveCommit && requestHead && liveCommit !== requestHead && tracked
+      ? landedAs === 'squash'
+        ? `Live and tagged is ${short(liveCommit)}, the squash commit of your branch head ${short(requestHead)} (request.head) on ${tracked}: it holds the same files, but your branch's commits are not in ${tracked}'s history (the repository allows only squash merges). Start your next change from ${tracked}: \`git switch ${tracked}\`, \`git pull\`, \`git switch -c <new-branch>\`.`
+        : landedAs === 'merge'
+          ? `Live and tagged is ${short(liveCommit)}, the merge commit on ${tracked}; it holds your branch head ${short(requestHead)} (request.head), so your next change can go on from ${fromBranch ?? 'this branch'}.`
+          : `Live and tagged is ${short(liveCommit)}, the commit that landed your branch head ${short(requestHead)} (request.head) on ${tracked}.`
+      : null;
+  // It merged at once and went live before any eval scored it: say so where it happens (dogfood R7 #11).
+  const unscored =
+    changed && fromBranch
+      ? `It went live without waiting for evals; they now score the live build (\`eigenpal releases get ${releasedVersion}\` shows them). Next time, to see scores first, run ${evalCommands(answer.automations ?? null, fromBranch)} before releasing.`
+      : null;
+  const takenOffline = (answer.automations ?? []).filter((a) => a.removed).map((a) => a.name);
+  emitChange(
+    withNulls(
+      {
+        version: releasedVersion,
+        tag: answer.tag ?? released?.tag,
+        project: slug,
+        commit: answer.commit ?? released?.commit,
+        buildId: answer.buildId ?? released?.buildId,
+        status: 'released',
+        branch: fromBranch,
+        trackedBranch: tracked,
+        request: answer.request,
+        check: answer.check,
+        notes: released?.notes ?? notes,
+        automations: answer.automations ?? [],
+        note: liveNote,
+        url,
+        waited: log.result(),
+      },
+      ['tag', 'commit', 'buildId', 'request', 'check', 'notes', 'note', 'waited']
+    ),
+    {
+      changed,
+      message: changed
+        ? `Released ${slug} ${releasedVersion}: tag ${answer.tag ?? released?.tag} on ${short(answer.commit ?? released?.commit)}.${liveNote ? ` ${liveNote}` : ''}${takenOffline.length ? ` Taken offline: ${listNames(takenOffline)} (live before, not in this release).` : ''}${answer.check ? ` Check ${answer.check.name}: ${answer.check.status} (${answer.check.url ?? answer.request?.url ?? ''}).` : ''}${unscored ? `\n${unscored}` : ''}${setUp ? `\n${setUp}` : ''}`
+        : `${slug} ${releasedVersion} was released already: it numbers ${short(answer.commit ?? released?.commit)}.`,
+      url,
+      // Promote only where an environment follows this one: from the last there is nowhere to go.
+      next: [
+        ...(promoteTo
+          ? [nextCommand(ctx, ['promote', String(releasedVersion), '--to', promoteTo, '--dry-run'])]
+          : []),
+        nextCommand(ctx, ['releases', 'get', String(releasedVersion)]),
+      ],
+    }
+  );
+}
+
+/**
+ * The line that says a release builds before it merges and does not wait for evals, with the gate
+ * to use instead: an eval of the branch preview before releasing (dogfood R7 #11).
+ */
+function mergesFirst(branch: string, automations: GateAutomations): string {
+  return `It builds the branch head first and merges only when that build passes (compile, type check, the \`eigenpal check\` rules); it does not wait for evals and goes live before any eval scores it (to see scores first, run ${evalCommands(automations, branch)} before releasing)`;
+}
+
+type GateAutomations = ReadonlyArray<{
+  name: string;
+  kind?: string;
+  changed?: boolean;
+  removed?: boolean;
+}> | null;
+
+/** How many eval commands a hint names before it says "and N more". */
+const GATE_COMMANDS = 3;
+
+/**
+ * The automations the release changes, for the eval commands that score them first: workflows before
+ * agents (an agent is mostly reached through the workflow that invokes it; dogfood R8: the hint named
+ * the agent `summary-writer`, not the workflow `expense-audit`), each one, not only the first.
+ */
+function gateNames(automations: GateAutomations): string[] {
+  const kept = (automations ?? []).filter((a) => !a.removed);
+  const changed = kept.filter((a) => a.changed);
+  const pool = changed.length ? changed : kept;
+  const rank = (a: { kind?: string }) => (a.kind === 'agent' ? 1 : 0);
+  return [...pool].sort((a, b) => rank(a) - rank(b)).map((a) => a.name);
+}
+
+/** "`eigenpal eval a@b`, `eigenpal eval c@b` and 2 more" for the hint. */
+function evalCommands(automations: GateAutomations, branch: string): string {
+  const names = gateNames(automations);
+  if (!names.length) return `\`eigenpal eval <name>@${branch}\``;
+  const shown = names.slice(0, GATE_COMMANDS).map((name) => `\`eigenpal eval ${name}@${branch}\``);
+  const more = names.length - shown.length;
+  return more > 0 ? `${shown.join(', ')} and ${more} more` : shown.join(', ');
+}
+
+/**
+ * Whether merging the tracked branch (as this clone fetches it) into HEAD conflicts, as the release's
+ * update would. Null when it merges cleanly or Git cannot tell (a Git older than 2.38, no network).
+ */
+function predictConflict(
+  root: string,
+  tracked: string
+): { files: string[]; unrelated: boolean } | null {
+  const remote = `refs/remotes/origin/${tracked}`;
+  if (!git(root, ['fetch', '-q', 'origin', `refs/heads/${tracked}:${remote}`]).ok) return null;
+  if (!git(root, ['merge-base', 'HEAD', remote]).ok) return { files: [], unrelated: true };
+  const merged = git(root, [
+    'merge-tree',
+    '--write-tree',
+    '--name-only',
+    '--no-messages',
+    'HEAD',
+    remote,
+  ]);
+  // Exit 1 is a conflict; anything else (0 clean, 128/129 an old Git) says nothing more.
+  if (merged.ok || !/^[0-9a-f]{40,64}\n/.test(merged.stdout)) return null;
+  const files = merged.stdout.split('\n').slice(1).filter(Boolean);
+  return { files: [...new Set(files)], unrelated: false };
+}
+
+/**
+ * How the release landed `head` on the tracked branch: `merge` when `commit` contains it, `squash` when
+ * it does not (one new commit with its files), null when this clone cannot tell (dogfood R7 #22).
+ */
+function howLanded(
+  root: string,
+  tracked: string,
+  head: string,
+  commit: string
+): 'merge' | 'squash' | null {
+  git(root, ['fetch', '-q', 'origin', `refs/heads/${tracked}:refs/remotes/origin/${tracked}`]);
+  if (!gitText(root, ['rev-parse', '--verify', '-q', `${commit}^{commit}`])) return null;
+  if (!gitText(root, ['rev-parse', '--verify', '-q', `${head}^{commit}`])) return null;
+  return git(root, ['merge-base', '--is-ancestor', head, commit]).ok ? 'merge' : 'squash';
+}
+
+/** The entries that have a value. */
+function present(record: Record<string, string | null>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(record).filter((entry): entry is [string, string] => entry[1] !== null)
+  );
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function listNames(names: string[]): string {
+  return names.length <= 1
+    ? (names[0] ?? '')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * What the branch holds, from this clone's source: every workflow and agent, `changed` against the
+ * tracked branch as fetched here, then those the tracked branch has and the branch removed. Null when
+ * the folder cannot be read.
+ */
+async function sourceAutomations(root: string): Promise<ReleaseAnswer['automations'] | null> {
+  try {
+    const { automations, diagnostics } = await discoverRepo(root);
+    const repo = { root, automations, diagnostics };
+    // `new` against the tracked branch reads as added, as the server's plan says it (dogfood R7 #36).
+    const held = automations.map((a) => {
+      const state = automationState(root, a);
+      return {
+        name: a.name,
+        kind: a.kind,
+        changed: state !== 'unchanged',
+        ...(state === 'new' ? { added: true } : {}),
+      };
+    });
+    const removed = (await removedAutomations(repo)).map((a) => ({
+      name: a.name,
+      kind: a.kind,
+      changed: true,
+      removed: true,
+    }));
+    return [...held, ...removed];
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * After the release POST got no answer (a 502 while the server restarts): the release, when the server
+ * made it already (a succeeded operation built from the record, so it is reported once and never
+ * numbered twice), else the same POST again, which answers the operation it stored while that is open
+ * and starts it otherwise. Throws while the server is still away; the wait asks again.
+ */
+async function readBack(
+  client: ApiClient,
+  projectRef: string,
+  path: string,
+  body: Record<string, unknown>,
+  version: string | null
+): Promise<ProjectOperation<ReleaseAnswer>> {
+  const made = await releaseMade(client, projectRef, path, version);
+  if (made) return made;
+  try {
+    return (await postStep<ProjectOperation<ReleaseAnswer>>(client, path, body)).body;
+  } catch (err) {
+    // The operation finished between the list and this POST (a new one then refuses the number it
+    // just took, tag_exists): that release is the answer, never an error and never a second number.
+    if (isServerUnavailable(err)) throw err;
+    const late = await releaseMade(client, projectRef, path, version).catch(() => null);
+    if (late) return late;
+    throw err;
+  }
+}
+
+/** The release numbered `version`, as a succeeded operation; null when there is none (yet). */
+async function releaseMade(
+  client: ApiClient,
+  projectRef: string,
+  path: string,
+  version: string | null
+): Promise<ProjectOperation<ReleaseAnswer> | null> {
+  if (version) {
+    const listed = await getJson<{ data?: ProjectRelease[] }>(client, path);
+    const made = (listed.data ?? []).find((row) => row.version === version && !row.withdrawn);
+    if (made) {
+      const automations = await getJson<ProjectRelease>(
+        client,
+        projectPath(projectRef, `/releases/${encodeURIComponent(made.version)}`)
+      )
+        .then((full) => full.automations)
+        .catch(() => undefined);
+      return {
+        id: made.id,
+        kind: 'release',
+        state: 'succeeded',
+        steps: [],
+        error: null,
+        result: {
+          status: 'released',
+          version: made.version,
+          tag: made.tag,
+          commit: made.commit,
+          buildId: made.buildId,
+          release: made,
+          automations,
+          changed: true,
+        },
+      };
+    }
+  }
+  return null;
+}
+
+/** A refusal of the release route, with the step that gets past it in `hint` and `next`. */
+function releaseRefusal(err: unknown, ctx: HandlerContext, retry: string): CliError {
+  const e = err as CliError;
+  const code = serverCode(err);
+  const request = (e.data?.request ?? null) as { url?: string; number?: number } | null;
+  // The server went away and did not come back within the wait: what it did is not known here.
+  // The same command follows (or answers) the release it made instead of numbering a second one.
+  if (e.code === 'server_unavailable' || e.code === 'network')
+    return withAdvice(e, {
+      hint: `The release may have been made before the server stopped answering. Once it answers, \`eigenpal releases list\` shows it; \`${retry}\` follows that same release (or answers it, changed false) and never numbers the commit twice.`,
+      next: [nextCommand(ctx, ['releases', 'list']), retry],
+    });
+  if (e.code === 'approval_required')
+    return withAdvice(e, {
+      message: request?.url
+        ? // The server names the rule or quotes the host's refusal; a missing App permission is its own code.
+          `A person must approve and merge the request ${request.number !== undefined ? `#${request.number} ` : ''}first: ${e.message.includes(request.url) ? e.message : `${request.url}. ${e.message}`}`
+        : e.message,
+      hint: `Ask a reviewer to approve and merge ${request?.url ?? 'the request'}. Once it is merged the server numbers the merged commit on its own; \`${retry}\` follows the same release, and \`eigenpal releases list\` shows it once it is numbered.`,
+      next: [retry, nextCommand(ctx, ['releases', 'list'])],
+    });
+  const tracked =
+    (typeof e.data?.trackedBranch === 'string' ? e.data.trackedBranch : null) ??
+    /newest commit of (\S+?)[,.]/.exec(e.message)?.[1] ??
+    'main';
+  if (e.code === 'behind_live') {
+    // The tracked branch moved and the server could not merge it in (its host refused): merge it here.
+    const reconcile = [`git pull --no-rebase origin ${tracked}`, 'git push', retry];
+    return withAdvice(e, {
+      hint: `${tracked} moved since this branch left it. Merge it in and push: ${reconcile.map((c) => `\`${c}\``).join(', then ')}.`,
+      next: reconcile,
+    });
+  }
+  // The tracked branch moved and changed the same files: only a person can merge it.
+  const files = Array.isArray(e.data?.files) ? (e.data.files as string[]) : null;
+  if (e.code === 'conflict' && files) {
+    const steps = [`git pull --no-rebase origin ${tracked}`, 'git push', retry];
+    return withAdvice(e, {
+      hint: `Run \`git pull --no-rebase origin ${tracked}\`, resolve the conflicts${files.length ? ` in ${files.join(', ')}` : ''}, commit, then \`git push\` and \`${retry}\`.`,
+      next: steps,
+    });
+  }
+  if (e.code === 'unpushed_commits' || (code === 'not_found' && e.issues[0]?.field === 'branch'))
+    return new CliError('unpushed_commits', e.message, {
+      hint: 'Push the branch (`git push -u origin <branch>`), then `eigenpal release` again.',
+      next: ['git push', retry],
+      status: e.status,
+      requestId: e.requestId,
+    });
+  if (e.code === 'build_failed')
+    return withAdvice(e, {
+      hint: 'Run `eigenpal check` to see what does not build, fix it, push, then release again.',
+      next: [nextCommand(ctx, ['check']), retry],
+    });
+  if (e.code === 'conflict' && request?.url)
+    return withAdvice(e, {
+      hint: `The request does not merge cleanly: ${request.url}. Merge the tracked branch into yours, push, then release again.`,
+      next: ['git push', retry],
+    });
+  return e;
+}

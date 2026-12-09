@@ -130,7 +130,7 @@ export const DocumentParserConfigSchema = z
       .default(false)
       .optional()
       .describe(
-        'When true, reuse a prior parse for identical file bytes and parse settings. Skips OCR/vision on cache hit. Stored in tenant blob storage with no automatic expiry (TTL/lifecycle is a follow-up). Default off.'
+        'When true, reuse a prior parse for identical file bytes and parse settings. Skips OCR/vision on cache hit. Stored in the organization storage with no automatic expiry (TTL/lifecycle is a follow-up). Default off.'
       ),
   })
   .superRefine(refineNativeParseModeConflicts)

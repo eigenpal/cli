@@ -6,7 +6,7 @@ import {
   type WorkflowDefinition,
 } from '../workflow/workflow';
 
-export const AUTOMATION_TRIGGER_TYPES = ['api', 'email', 'manual', 'cron'] as const;
+export const AUTOMATION_TRIGGER_TYPES = ['api', 'email', 'manual', 'webhook'] as const;
 export type AutomationTriggerType = (typeof AUTOMATION_TRIGGER_TYPES)[number];
 
 export type AutomationTriggerProjection = {
@@ -39,7 +39,7 @@ export function triggersFromWorkflowDefinition(
     // projects manual=true, mirroring agents, while authors can turn it off.
     { type: 'manual', enabled: isManualTriggerEnabled(definition) },
     { type: 'email', enabled: workflowMethodEnabled(methods, 'email') },
-    { type: 'cron', enabled: false },
+    { type: 'webhook', enabled: workflowMethodEnabled(methods, 'webhook') },
   ];
 }
 
@@ -52,7 +52,7 @@ export function triggersFromGitManifest(
     { type: 'api', enabled: triggers?.api ?? true },
     { type: 'email', enabled: emailEnabled },
     { type: 'manual', enabled: true },
-    { type: 'cron', enabled: false },
+    { type: 'webhook', enabled: false },
   ];
 }
 
@@ -85,12 +85,12 @@ export function triggersFromAgentConfig(input: {
       enabled: emailEnabled,
     },
     { type: 'manual', enabled: true },
-    { type: 'cron', enabled: false },
+    { type: 'webhook', enabled: false },
   ];
 }
 
 export function isAutomationTriggerEnabled(
-  rows: Array<{ type: AutomationTriggerType; enabled: boolean }>,
+  rows: ReadonlyArray<{ type: string; enabled: boolean }>,
   type: AutomationTriggerType
 ): boolean {
   return rows.find((row) => row.type === type)?.enabled ?? false;

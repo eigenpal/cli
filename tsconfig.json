@@ -31,14 +31,17 @@
       "@eigenpal/types/*": [
         "./internal/types/*"
       ],
+      "@eigenpal/lfs": [
+        "./internal/lfs/index.ts"
+      ],
+      "@eigenpal/lfs/pointer": [
+        "./internal/lfs/pointer.ts"
+      ],
       "@eigenpal/sdk/upload": [
         "./internal/sdk/upload.ts"
       ],
-      "@eigenpal/workflow-yaml": [
-        "./internal/workflow-yaml/index.ts"
-      ],
-      "@eigenpal/workflow-yaml/*": [
-        "./internal/workflow-yaml/*"
+      "@eigenpal/project-compiler": [
+        "./internal/project-compiler/index.ts"
       ]
     }
   },
@@ -48,6 +51,7 @@
   ],
   "exclude": [
     "node_modules",
-    "dist"
+    "dist",
+    "src/templates"
   ]
 }

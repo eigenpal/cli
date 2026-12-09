@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import { JsonSchemaSchema, TimestampSchema } from '../core/common';
+import { EvalConfigYamlSchema } from '../eval/evaluator-config';
 import {
   TriggerTypeSchema as ProcessorTriggerTypeSchema,
   TriggerTypeValue as ProcessorTriggerTypeValue,
 } from '../processor/execution';
 import { WorkflowRetryPolicySchema } from './retry';
 import { StepSchema } from './steps';
+import { WebhookTriggerMethodSchema } from './webhook-trigger';
 
 /**
  * Workflow `name:` is the human-readable slug. Must be URL-safe and
@@ -71,6 +73,8 @@ export interface WorkflowInputProperty {
   description?: string;
   /** Defaults to required (mirrors top-level inputs: required unless `false`). */
   required?: boolean;
+  /** Also accepts `null` besides a value of `type`. */
+  nullable?: boolean;
   /** Closed set of allowed values for `type: 'enum'`. */
   values?: string[];
   /** For `type: 'array'`: the element type. */
@@ -104,6 +108,10 @@ export const WorkflowInputPropertySchema: z.ZodType<WorkflowInputProperty> = z.l
       .boolean()
       .optional()
       .describe('Whether this property must be present; defaults to true when omitted.'),
+    nullable: z
+      .boolean()
+      .optional()
+      .describe('Whether null is accepted besides a value of the declared type.'),
     values: z.array(z.string()).optional().describe('Allowed strings when type is enum.'),
     items: z
       .object({
@@ -204,6 +212,11 @@ export const WorkflowInputDefSchema = z
     description: z.string().optional().describe('Human-readable input meaning shown to callers.'),
     /** Whether this input is required */
     required: z.boolean().default(true).describe('Whether callers must provide this input.'),
+    /** Also accepts `null` besides a value of `type` (a zod `.nullable()` field). */
+    nullable: z
+      .boolean()
+      .optional()
+      .describe('Whether null is accepted besides a value of the declared type.'),
     /** Default value if not provided */
     default: z.unknown().optional().describe('Value used when an optional input is omitted.'),
     /**
@@ -307,6 +320,14 @@ export const WorkflowInputDefSchema = z
     // other type a reference would overwrite a scalar with a file descriptor, so
     // reject it at authoring/push time instead.
     const isFileShaped = isFileOrFileArrayInput(def);
+    // A null file reference has nothing to materialize: a missing file is `required: false`.
+    if (def.nullable && isFileShaped) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['nullable'],
+        message: `File input "${def.name}" cannot be nullable; set "required: false" when the file may be missing.`,
+      });
+    }
     if (def.source && !isFileShaped) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -402,10 +423,13 @@ export const EmailTriggerMethodSchema = z.object({
 });
 export type EmailTriggerMethod = z.infer<typeof EmailTriggerMethodSchema>;
 
+export { WebhookTriggerMethodSchema };
+
 /**
  * Discriminated union of all trigger method types
  */
 export const TriggerMethodSchema = z.discriminatedUnion('type', [
+  WebhookTriggerMethodSchema,
   ManualTriggerMethodSchema,
   ApiTriggerMethodSchema,
   EmailTriggerMethodSchema,
@@ -474,6 +498,22 @@ export function isManualTriggerEnabled(definition: WorkflowDefinition): boolean 
  * Workflow definition - the complete YAML structure
  */
 export const WorkflowDefinitionSchema = z.object({
+  gitSource: z
+    .object({
+      commit: z.string().regex(/^[a-f0-9]{40}$/),
+      path: z.string().min(1),
+      ref: z.string().min(1),
+      /**
+       * Browser link (no credentials) to the repository the version's source
+       * commit is in, attached when the build went live. Provenance like the
+       * rest of `gitSource`: not part of the build digest.
+       */
+      repository: z.string().url().optional(),
+    })
+    .optional(),
+  evaluation: EvalConfigYamlSchema.optional().describe(
+    'Code-owned evaluators pinned to this workflow version. Edit the source repository to change them.'
+  ),
   /**
    * Workflow name — also serves as the URL-safe slug. Must match
    * `WORKFLOW_NAME_PATTERN` (lowercase letters/digits/`_`/`-`, 1–64 chars).
@@ -532,7 +572,7 @@ export const WorkflowDefinitionSchema = z.object({
   /**
    * Default LLM provider id for AI steps (`ai.parse` / `ai.extract` /
    * `ai.split`). The id refers to a provider configured in the workspace's
-   * `eigenpal.config.yaml`.
+   * `eigenpal.installation.yaml`.
    *
    * Resolution chain (most specific wins):
    *   step.with.model  >  workflow.defaultModel  >  tenant.defaultLlmProvider  >  worker default
@@ -546,6 +586,90 @@ export const WorkflowDefinitionSchema = z.object({
     .describe(
       'Default configured LLM provider id used by AI steps when the step does not select one.'
     ),
+
+  /**
+   * Workflows as code: the TypeScript this definition was compiled
+   * from. When present it is the workflow; the rest of the definition is the
+   * step graph derived from it.
+   */
+  source: z
+    .object({
+      language: z.literal('typescript'),
+      /**
+       * @deprecated Versions compiled before 1.1.0 of the project compiler
+       * carry the compiling clone's origin here; newer ones carry
+       * `gitSource.repository`.
+       */
+      repository: z.string().url().optional(),
+      /**
+       * Folder-relative path -> file content (workflow.ts, steps/, schema.ts).
+       * What the project build emits and what older stored versions carry.
+       */
+      files: z.record(z.string(), z.string()).optional(),
+      /**
+       * The same files once the platform stored them as one code artifact
+       * (see `code-artifacts.ts`). Stored versions carry this instead of
+       * `files`; the files are fetched by hash when a page shows them.
+       */
+      filesRef: z
+        .object({
+          sha256: z.string().regex(/^[a-f0-9]{64}$/),
+          bytes: z.number().int().nonnegative(),
+        })
+        .optional(),
+    })
+    .refine((source) => (source.files === undefined) !== (source.filesRef === undefined), {
+      message: 'TypeScript source needs exactly one of `files` or `filesRef`.',
+    })
+    .optional()
+    .describe('TypeScript source this definition was compiled from.'),
+  /**
+   * Compiled code of a TypeScript workflow's custom steps, once per bundle,
+   * keyed by SHA-256. Each `transform.custom` step names its bundle by
+   * `bundleSha256`.
+   */
+  bundles: z
+    .record(
+      z.string().regex(/^[a-f0-9]{64}$/),
+      // SANDBOX_BUNDLE_MAX_BYTES (step-configs.ts); repeated to avoid an import cycle.
+      z
+        .string()
+        .min(1)
+        .max(10 * 1024 * 1024, 'code bundle is too large (max 10 MiB)')
+    )
+    .optional()
+    .describe("Custom step code by SHA-256, shared by the workflow's code steps."),
+  /**
+   * Code bundles the platform stored by SHA-256 (see `code-artifacts.ts`).
+   * Stored versions and run snapshots carry these references instead of
+   * `bundles`; workers fetch the code by hash from the tenant's storage.
+   */
+  bundleRefs: z
+    .record(
+      z.string().regex(/^[a-f0-9]{64}$/),
+      z.object({
+        bytes: z
+          .number()
+          .int()
+          .positive()
+          .max(10 * 1024 * 1024, 'code bundle is too large (max 10 MiB)'),
+      })
+    )
+    .optional()
+    .describe('Stored custom step code by SHA-256, fetched by hash when a code step runs.'),
+  /**
+   * The workflow document exactly as it was uploaded, stored by SHA-256 when
+   * its code was moved to storage (see `code-artifacts.ts`). Exports return
+   * that text, so a stored version reads back byte for byte. Set only by the
+   * platform; ignored and dropped when it arrives in an upload.
+   */
+  documentRef: z
+    .object({
+      sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      bytes: z.number().int().nonnegative(),
+    })
+    .optional()
+    .describe('The uploaded workflow document, stored by SHA-256 (set by the platform).'),
 });
 
 export type WorkflowDefinition = z.infer<typeof WorkflowDefinitionSchema>;

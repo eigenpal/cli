@@ -33,6 +33,9 @@ export const PdfEmbedderInputSchema = z.object({
 
 export const PdfEmbedderOutputSchema = z.object({
   fileId: z.string().describe('File ID from files table'),
+  filename: z.string().describe('Filename of the produced file'),
+  mimeType: z.string().describe('MIME type of the produced file'),
+  size: z.number().int().min(0).describe('Size of the produced file in bytes'),
   pageCount: z.number().describe('Number of pages in the output PDF'),
   wordCount: z.number().describe('Number of words embedded'),
   text: z.string().describe('Extracted text (from parse step)'),
@@ -44,7 +47,7 @@ export const PdfEmbedderConfigSchema = z
     outputFilename: z
       .string()
       .optional()
-      .describe('Output filename - supports LiquidJS syntax e.g. "{{filename}}-searchable.pdf"'),
+      .describe('Resolved output filename. The .pdf extension is added if omitted.'),
 
     // Word filtering
     confidenceThreshold: z

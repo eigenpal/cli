@@ -15,22 +15,28 @@ export const TemplateInputSchema = z.object({
 
 export const TemplateOutputSchema = z.object({
   fileId: z.string().describe('File ID from files table'),
+  filename: z.string().describe('Filename of the produced file'),
+  mimeType: z.string().describe('MIME type of the produced file'),
+  size: z.number().int().min(0).describe('Size of the produced file in bytes'),
 });
 
 export const TemplateConfigSchema = z.object({
-  // Runtime compatibility only: old published workflows may still contain a
-  // files-table id. New authoring uses TransformTemplateConfigSchema, which
-  // accepts only tmpl_ identities.
+  // Runtime compatibility only (deprecated templates table, until 1.3.0): old published workflows may
+  // still contain a tmpl_ or files-table id. New workflows name a File template by its slug
+  // (`template` in TransformTemplateConfigSchema), read from the run's build, not through this processor config.
   templateId: z
     .union([TemplateIdSchema, z.string().regex(/^file_[A-Za-z0-9_-]{21}$/)])
-    .describe('Workspace template ID. Legacy file ids are runtime-only compatibility.'),
+    .optional()
+    .describe(
+      'Deprecated templates-table ID. Legacy file ids are runtime-only compatibility. Left out with a templateRevisionId.'
+    ),
   templateRevisionId: TemplateRevisionIdSchema.optional().describe(
-    'Optional immutable template revision ID (tmpr_...).'
+    'Deprecated: an immutable templates-table revision ID (tmpr_...), kept until 1.3.0.'
   ),
   outputFilename: z
     .string()
     .optional()
-    .describe('Output filename - supports LiquidJS syntax e.g. "{{invoice_id}}-report.docx"'),
+    .describe('Resolved output filename. The document extension is added if omitted.'),
   highlightNotFound: z
     .boolean()
     .default(true)

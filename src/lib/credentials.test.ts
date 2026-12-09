@@ -1,10 +1,19 @@
 /**
  * Tests run against a fake `$HOME` so they never touch the real
- * `~/.config/eigenpal/credentials.json`.
+ * `credentials.json` (EIGENPAL_CONFIG_DIR, XDG_CONFIG_HOME or ~/.config).
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 
@@ -35,24 +44,83 @@ afterEach(() => {
   if (originalProfile !== undefined) process.env.EIGENPAL_PROFILE = originalProfile;
 });
 
+describe('where credentials.json lives', () => {
+  afterEach(() => {
+    delete process.env.EIGENPAL_CONFIG_DIR;
+    delete process.env.XDG_CONFIG_HOME;
+  });
+
+  it('EIGENPAL_CONFIG_DIR wins, then XDG_CONFIG_HOME, then ~/.config', () => {
+    expect(getCredentialsPath()).toBe(join(fakeHome, '.config', 'eigenpal', 'credentials.json'));
+    process.env.XDG_CONFIG_HOME = join(fakeHome, 'xdg');
+    expect(getCredentialsPath()).toBe(join(fakeHome, 'xdg', 'eigenpal', 'credentials.json'));
+    process.env.EIGENPAL_CONFIG_DIR = join(fakeHome, 'own');
+    upsertProfile({ apiKey: 'eig_a', baseUrl: 'http://localhost:3000' });
+    expect(existsSync(join(fakeHome, 'own', 'credentials.json'))).toBe(true);
+  });
+
+  it('is written with its version, and a newer version is never read or replaced', () => {
+    upsertProfile({ apiKey: 'eig_a', baseUrl: 'http://localhost:3000' });
+    expect(JSON.parse(readFileSync(getCredentialsPath(), 'utf8')).version).toBe(1);
+    const newer = JSON.stringify({ version: 2, profiles: {} });
+    writeFileSync(getCredentialsPath(), newer);
+    expect(readActiveCredentials()).toBeNull();
+    expect(() => upsertProfile({ apiKey: 'k2', baseUrl: 'http://y' })).toThrow(
+      /newer EigenPal CLI/
+    );
+    expect(readFileSync(getCredentialsPath(), 'utf8')).toBe(newer);
+  });
+});
+
 describe('credentials (profile-based)', () => {
   it('returns null before any profile exists', () => {
     expect(readActiveCredentials()).toBeNull();
     expect(listProfiles().profiles).toEqual({});
   });
 
-  it('upsertProfile slugifies tenantId/tenantName and marks active', () => {
+  it('a malformed credentials file is never overwritten, so other profiles survive', () => {
+    mkdirSync(dirname(getCredentialsPath()), { recursive: true });
+    const broken = '{"profiles": {"acme": {"apiKey": "k", "baseUrl": "http://x"}},';
+    writeFileSync(getCredentialsPath(), broken);
+    expect(readActiveCredentials()).toBeNull();
+    expect(() => upsertProfile({ apiKey: 'k2', baseUrl: 'http://y' })).toThrow(
+      /credentials\.json is not valid.*fix it or delete it/i
+    );
+    expect(readFileSync(getCredentialsPath(), 'utf8')).toBe(broken);
+  });
+
+  it('upsertProfile names a profile after the organization and marks it active', () => {
     const name = upsertProfile({
       apiKey: 'eig_a',
       baseUrl: 'http://localhost:3000',
-      tenantId: 'org_AbC123',
-      tenantName: 'Acme Inc.',
+      organizationId: 'org_AbC123',
+      organizationName: 'Acme Inc.',
     });
 
-    expect(name).toBe('abc123');
-    expect(listProfiles().current).toBe('abc123');
+    expect(name).toBe('acme-inc');
+    expect(listProfiles().current).toBe('acme-inc');
     const creds = readActiveCredentials();
     expect(creds?.apiKey).toBe('eig_a');
+  });
+
+  it('project keys of one organization keep a profile each; a re-login updates its own', () => {
+    const org = {
+      baseUrl: 'http://localhost:3000',
+      organizationId: 'org_1',
+      organizationName: 'Acme Inc.',
+    };
+    const loans = upsertProfile({ ...org, apiKey: 'k1', project: { id: 'prj_1', slug: 'loans' } });
+    const cards = upsertProfile({ ...org, apiKey: 'k2', project: { id: 'prj_2', slug: 'cards' } });
+    const whole = upsertProfile({ ...org, apiKey: 'k3' });
+    expect([loans, cards, whole]).toEqual(['acme-inc-loans', 'acme-inc-cards', 'acme-inc']);
+    // A new key for the loans project replaces only the loans profile.
+    expect(upsertProfile({ ...org, apiKey: 'k4', project: { id: 'prj_1', slug: 'loans' } })).toBe(
+      'acme-inc-loans'
+    );
+    const { profiles } = listProfiles();
+    expect(Object.keys(profiles).sort()).toEqual(['acme-inc', 'acme-inc-cards', 'acme-inc-loans']);
+    expect(profiles['acme-inc-loans']?.apiKey).toBe('k4');
+    expect(profiles['acme-inc-cards']?.apiKey).toBe('k2');
   });
 
   it('upsertProfile falls back to `default` when no slug source', () => {
@@ -61,8 +129,8 @@ describe('credentials (profile-based)', () => {
   });
 
   it('multiple profiles coexist; setCurrentProfile switches', () => {
-    upsertProfile({ apiKey: 'k1', baseUrl: 'http://h1', tenantName: 'Acme' }, 'acme');
-    upsertProfile({ apiKey: 'k2', baseUrl: 'http://h2', tenantName: 'Staging' }, 'staging');
+    upsertProfile({ apiKey: 'k1', baseUrl: 'http://h1', organizationName: 'Acme' }, 'acme');
+    upsertProfile({ apiKey: 'k2', baseUrl: 'http://h2', organizationName: 'Staging' }, 'staging');
 
     expect(listProfiles().current).toBe('staging'); // last upsert wins
     expect(readActiveCredentials()?.apiKey).toBe('k2');
@@ -85,12 +153,12 @@ describe('credentials (profile-based)', () => {
     expect(readActiveCredentials()?.apiKey).toBe('k2');
   });
 
-  it('resolves profile by tenant display name', () => {
+  it('resolves profile by organization display name', () => {
     upsertProfile(
       {
         apiKey: 'k-staging',
         baseUrl: 'https://staging.eigenpal.com',
-        tenantName: "Timur's org",
+        organizationName: "Timur's org",
       },
       'staging'
     );

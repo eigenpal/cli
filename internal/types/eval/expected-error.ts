@@ -31,9 +31,12 @@ export const ExpectedErrorSchema = z
      */
     messageContains: z.string().min(1).max(1000).optional(),
     /**
-     * Name of the step expected to trigger the fail. Useful when multiple
-     * `control.fail` steps could fire under different conditions and you
-     * want to assert which one was reached.
+     * Name of the `fail` step expected to end the run. Useful when several
+     * `fail` steps could fire under different conditions and you
+     * want to assert which one was reached. A fail step inside an inline
+     * sub-workflow is reported by its path (`reading/rejectNotContract` for a
+     * step `rejectNotContract` of the sub-workflow invoked as `reading`); either
+     * that path or the step's own name matches.
      */
     step: z.string().min(1).max(200).optional(),
   })
@@ -149,7 +152,7 @@ export function compareExpectedError(
       actual: envelope.message ?? null,
     });
   }
-  if (expected.step != null && envelope.step !== expected.step) {
+  if (expected.step != null && !stepMatches(expected.step, envelope.step)) {
     mismatches.push({ field: 'step', expected: expected.step, actual: envelope.step });
   }
 
@@ -161,4 +164,15 @@ export function compareExpectedError(
     actualStatus,
     mismatches,
   };
+}
+
+/**
+ * Whether the failed step is the expected one: the same path, or the expected name is the last
+ * segment of the path the run reported (`rejectNotContract` matches `reading/rejectNotContract`, a
+ * fail step of the inline sub-workflow invoked as `reading`).
+ */
+function stepMatches(expected: string, actual: string | undefined): boolean {
+  if (!actual) return false;
+  if (actual === expected) return true;
+  return actual.endsWith(`/${expected}`);
 }

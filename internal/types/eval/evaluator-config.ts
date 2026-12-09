@@ -74,7 +74,7 @@ export const ExactDiffRulePathSchema = z
     'must be `$` or a dot-path such as `total`, `lineItems`, `lineItems[]`, or `lineItems[].unitPrice` (numeric indexes are not allowed)'
   );
 
-export const ExactDiffArrayItemsSchema = z.enum(['at-least', 'at-most', 'exactly']);
+export const ExactDiffArrayItemsSchema = z.enum(['at_least', 'at_most', 'exactly']);
 
 export const ExactDiffMatchByPathSchema = z
   .string()
@@ -118,7 +118,7 @@ export const ExactDiffPathRuleSchema = z
         `Array matching mode at this path. Independent of \`items\`. Set on the array path (\`lineItems\`), not the item path (\`lineItems[]\`). \`unordered\` matches distinct items in any order. Arrays stay ordered when omitted. Unordered matching is limited to ${MAX_UNORDERED_ARRAY_ITEMS} items, ${MAX_UNORDERED_PAIR_COMPARISONS} candidate pairs, and ${MAX_UNORDERED_COMPARISON_OPERATIONS} recursive operations per comparison.`
       ),
     items: ExactDiffArrayItemsSchema.optional().describe(
-      'How expected and actual array items relate. Set on the array path (`lineItems`), not the item path (`lineItems[]`). Independent of `order`. Ordered arrays use positional prefix matching: `at-least` (default) requires expected to match actual from index 0 and allows trailing actual extras; `at-most` requires actual to match expected from index 0 and allows trailing expected extras; `exactly` is equal-cardinality positional comparison. Unordered arrays match distinct items in any order: `at-least` requires every expected item and allows extra actual items (including extras with missing or duplicate identities); `at-most` requires every actual item and allows missing expected items (every actual item being checked needs a valid unique identity); `exactly` is a bijection (both sides need valid unique identities).'
+      'How expected and actual array items relate. Set on the array path (`lineItems`), not the item path (`lineItems[]`). Independent of `order`. Ordered arrays use positional prefix matching: `at_least` (default) requires expected to match actual from index 0 and allows trailing actual extras; `at_most` requires actual to match expected from index 0 and allows trailing expected extras; `exactly` is equal-cardinality positional comparison. Unordered arrays match distinct items in any order: `at_least` requires every expected item and allows extra actual items (including extras with missing or duplicate identities); `at_most` requires every actual item and allows missing expected items (every actual item being checked needs a valid unique identity); `exactly` is a bijection (both sides need valid unique identities).'
     ),
     matchBy: ExactDiffMatchBySchema.optional().describe(
       "Identity fields for unordered arrays of objects. Requires `order: unordered` on the same rule. Set on the array path (`lineItems`), not the item path (`lineItems[]`). A relative path (`sku`) or unique paths (`[country, sku]`) inside each item. Pairs expected and actual objects by exact identity, then diffs the paired objects with inherited nested rules. Identity type and value must both match: numeric `10` differs from string `'10'`; no coercion or numeric tolerance. Omitted = structural matching. Applies only at the array path where it is set and is not inherited by descendants. Nested object fields are allowed; array indexes, commas, and wildcards are not. Empty or comma-only values are rejected; composite paths must be unique."
@@ -182,7 +182,7 @@ export const ExactDiffConfigSchema = z
       .boolean()
       .optional()
       .describe(
-        'Legacy global extra-field/extra-item flag. Prefer `rules.<path>.allowExtraFields` and `rules.<path>.items`. `true` normalizes to object extras allowed and array `items: at-least`; `false` normalizes to object extras rejected and array `items: exactly`. Accepted only when `rules` is omitted.'
+        'Legacy global extra-field/extra-item flag. Prefer `rules.<path>.allowExtraFields` and `rules.<path>.items`. `true` normalizes to object extras allowed and array `items: at_least`; `false` normalizes to object extras rejected and array `items: exactly`. Accepted only when `rules` is omitted.'
       ),
     passThreshold: ScoreInUnitInterval.optional().describe(LEGACY_EVALUATOR_THRESHOLD_DESCRIPTION),
     paths: z
@@ -294,7 +294,7 @@ function legacyExactDiffToRules(config: ExactDiffConfig): ExactDiffRules {
   const base: ExactDiffPathRule = {
     numericTolerance,
     allowExtraFields: allowExtra,
-    items: allowExtra ? 'at-least' : 'exactly',
+    items: allowExtra ? 'at_least' : 'exactly',
   };
   const selected = config.paths && config.paths.length > 0 ? config.paths : ['$'];
   const rules: Record<string, ExactDiffPathRule> = {};
@@ -391,7 +391,7 @@ export type LlmJudgeConfig = z.infer<typeof LlmJudgeConfigSchema>;
 /**
  * Single source of truth for the custom-script function contract. Surfaced
  * verbatim in (a) the schema's `function.describe()` (so JSON Schema consumers
- * and `eigenpal workflow evaluator-type get custom-script` see it), and
+ * and the evaluator reference in `eigenpal docs` see it), and
  * (b) the dashboard help blurb above the editor.
  */
 export const CUSTOM_SCRIPT_CONTRACT = {
@@ -493,7 +493,11 @@ export const EvaluatorBaseEntrySchema = z.object({
     .string()
     .min(1)
     .max(64)
-    .regex(/^[a-z0-9-]+$/, 'name must be lowercase kebab-case')
+    // Kebab-case, or a name `.defineEvaluator()` takes: the stored evaluators of an SDK workflow keep theirs.
+    .regex(
+      /^([a-z0-9-]+|[a-zA-Z][a-zA-Z0-9_-]*)$/,
+      'name must use letters, numbers, hyphens or underscores'
+    )
     .describe(
       'Identifier used in eval results and the weighted-mean formula. Use a short kebab-case slug like header-exact or covenants-recall.'
     ),
@@ -530,24 +534,38 @@ export const EvaluatorConfigSchema = z.discriminatedUnion('type', [
 ]);
 export type EvaluatorConfig = z.infer<typeof EvaluatorConfigSchema>;
 
-export const EvalConfigYamlSchema = z.object({
-  evaluators: z
-    .array(EvaluatorConfigSchema)
-    .default([])
-    .describe('Evaluator entries run after each experiment execution.'),
-  /**
-   * Single workflow-level pass threshold in [0, 1] and the source of truth for
-   * pass/fail across the worker and the dashboards: a run passes when its
-   * weighted-mean score across evaluators clears this number, and every
-   * evaluator's own pass display is decided against it too. Optional on disk —
-   * when omitted, `resolveWorkflowPassThreshold` derives it (preserving the run
-   * gate of older per-evaluator configs), so always resolve through that helper
-   * rather than reading this field directly.
-   */
-  passThreshold: ScoreInUnitInterval.optional().describe(
-    'Workflow-level pass threshold for the weighted mean score. When omitted, legacy evaluator thresholds are combined for compatibility, otherwise the platform default is 0.7.'
-  ),
-});
+export const EvalConfigYamlSchema = z
+  .object({
+    evaluators: z
+      .array(EvaluatorConfigSchema)
+      .max(32)
+      .default([])
+      .describe('Evaluator entries run after each experiment execution.'),
+    /**
+     * Single workflow-level pass threshold in [0, 1] and the source of truth for
+     * pass/fail across the worker and the dashboards: a run passes when its
+     * weighted-mean score across evaluators clears this number, and every
+     * evaluator's own pass display is decided against it too. Optional on disk —
+     * when omitted, `resolveWorkflowPassThreshold` derives it (preserving the run
+     * gate of older per-evaluator configs), so always resolve through that helper
+     * rather than reading this field directly.
+     */
+    passThreshold: ScoreInUnitInterval.optional().describe(
+      'Workflow-level pass threshold for the weighted mean score. When omitted, legacy evaluator thresholds are combined for compatibility, otherwise the platform default is 0.7.'
+    ),
+  })
+  .superRefine((suite, ctx) => {
+    const names = new Set<string>();
+    suite.evaluators.forEach((evaluator, index) => {
+      if (names.has(evaluator.name))
+        ctx.addIssue({
+          code: 'custom',
+          path: ['evaluators', index, 'name'],
+          message: 'Evaluator names must be unique.',
+        });
+      names.add(evaluator.name);
+    });
+  });
 export type EvalConfigYaml = z.infer<typeof EvalConfigYamlSchema>;
 
 /**
@@ -582,6 +600,35 @@ export function resolveWorkflowPassThreshold(config: {
   return totalWeight > 0 ? weightedSum / totalWeight : DEFAULT_PASS_THRESHOLD;
 }
 
+/**
+ * Whether one stored evaluator result reads as passed, the same everywhere it is shown (run view,
+ * experiments, CLI): null without a score (not scored), false when it errored, false when an exact
+ * comparison found a field that differs (its score is partial credit; the pass rule still decides the
+ * example), else whether the score reaches the workflow's pass threshold.
+ */
+export function evaluatorResultPassed(
+  result: { score: number | null; error?: string | null; details?: unknown },
+  threshold: number
+): boolean | null {
+  if (result.score === null) return null;
+  if (result.error != null || !Number.isFinite(result.score)) return false;
+  if (hasFieldDifferences(result.details)) return false;
+  return result.score >= threshold;
+}
+
+/** An exact comparison's details that list at least one field that differs. */
+function hasFieldDifferences(details: unknown): boolean {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return false;
+  const { mismatches, mismatchedPaths } = details as {
+    mismatches?: unknown;
+    mismatchedPaths?: unknown;
+  };
+  return (
+    (Array.isArray(mismatches) && mismatches.length > 0) ||
+    (Array.isArray(mismatchedPaths) && mismatchedPaths.length > 0)
+  );
+}
+
 // ------- evaluator result (what evaluators return; what the dispatcher persists) -------
 
 export const EvaluatorResultSchema = z.object({
@@ -610,4 +657,12 @@ export function combineEvalScores(
   }
   if (denominator === 0) return null;
   return numerator / denominator;
+}
+
+/** Undefined means Studio-managed; an explicit empty suite remains code-owned. */
+export function workflowEvaluationFromDefinition(definition: unknown): EvalConfigYaml | undefined {
+  if (!definition || typeof definition !== 'object' || !('evaluation' in definition))
+    return undefined;
+  const evaluation = (definition as { evaluation?: unknown }).evaluation;
+  return evaluation === undefined ? undefined : EvalConfigYamlSchema.parse(evaluation);
 }

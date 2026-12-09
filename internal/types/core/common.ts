@@ -17,6 +17,8 @@ export const ID_PREFIXES = {
   USER: 'user',
   /** User row of a non-human service account (never signs in). */
   SERVICE_ACCOUNT: 'svc',
+  /** `eigenpal dev` session connecting a working tree to Studio. */
+  DEV_SESSION: 'dev',
   TENANT: 'org',
   TENANT_INVITE: 'inv',
   /** Row in the durable per-user organization-creation ledger. */
@@ -62,6 +64,12 @@ export const ID_PREFIXES = {
   // Email triggers
   AGENT_EMAIL_ALIAS: 'aea',
   AGENT_EMAIL_INVOCATION: 'aei',
+  // Projects: Git repositories of workflows and agents (`prj_…`)
+  PROJECT: 'prj',
+  PROJECT_BUILD: 'pbd',
+  PROJECT_RELEASE: 'prl',
+  PROJECT_BRANCH: 'pbr',
+  PROJECT_PULL_REQUEST_CHECK: 'pchk',
   // Automation trigger projection (runtime gate)
   AUTOMATION_TRIGGER: 'atr',
   // External file-source resolver instance config (single-tenant)
@@ -77,6 +85,14 @@ export const ID_PREFIXES = {
   WEBHOOK_EVENT: 'whev',
   WEBHOOK_DELIVERY: 'whdl',
   WEBHOOK_ATTEMPT: 'what',
+  // Git provider connections and the webhooks EigenPal set up on repositories
+  GIT_PROVIDER_CONNECTION: 'gitp',
+  GIT_REPOSITORY_WEBHOOK: 'grw',
+  // Promotion routes and the Git tokens entered for them in the app
+  PROMOTION_ROUTE: 'prte',
+  PROMOTION_CREDENTIAL: 'pcrd',
+  // Inbound workflow webhook deliveries
+  WORKFLOW_WEBHOOK_DELIVERY: 'whd',
   // Billing — prepaid paid-allowance grants (OpenParser top-ups)
   PAID_ALLOWANCE_GRANT: 'pag',
   PAID_ALLOWANCE_ADJUSTMENT: 'paa',

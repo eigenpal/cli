@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { API_PREFIX, apiPath, resolveRequestUrl } from './api-paths';
+import { studioUrl } from './studio-url';
 
 describe('apiPath', () => {
   test('prefixes bare suffixes with /v1', () => {
@@ -52,6 +53,21 @@ describe('resolveRequestUrl', () => {
   test('dashboard /api/* routes stay origin-rooted when base carries /api', () => {
     expect(resolveRequestUrl('http://localhost:3000/api/v1', '/api/workflows/wf_abc')).toBe(
       'http://localhost:3000/api/workflows/wf_abc'
+    );
+  });
+
+  test('the EigenPal API host serves /v1 only, so Studio routes go to the Studio origin', () => {
+    expect(resolveRequestUrl('https://api.eigenpal.com', '/v1/runs')).toBe(
+      'https://api.eigenpal.com/v1/runs'
+    );
+    expect(resolveRequestUrl('https://api.eigenpal.com', '/api/workflow-drafts?reuse=1')).toBe(
+      'https://studio.eigenpal.com/api/workflow-drafts?reuse=1'
+    );
+    expect(resolveRequestUrl('https://sapi.eigenpal.com/v1', '/api/workflows')).toBe(
+      'https://staging.eigenpal.com/api/workflows'
+    );
+    expect(studioUrl('https://api.eigenpal.com', 'acme', '/runs')).toBe(
+      'https://studio.eigenpal.com/acme/runs'
     );
   });
 

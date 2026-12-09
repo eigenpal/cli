@@ -29,38 +29,80 @@ export function definitionImportCandidates(importer: string, specifier: string):
 export const DEFINITION_BINARY_EXTENSION = /\.(docx|xlsx|pdf|png|jpg|jpeg|bin)$/i;
 export const DEFINITION_ASSET_EXTENSION = /\.(md|txt|csv|json|py|docx|xlsx|pdf|png|jpg|jpeg|bin)$/i;
 
-/** Reuse the isolated agent compiler to validate a resource without a second evaluator. */
-export function resourceDefinitionSource(source: {
-  entry: string;
-  files: Record<string, CapturedSourceFile>;
-}): { entry: string; files: Record<string, CapturedSourceFile> } {
-  const entry = posix.join(posix.dirname(source.entry), 'agent.ts');
-  if (Object.hasOwn(source.files, entry))
-    throw new Error('Resource packages cannot contain agent.ts');
-  return {
-    entry,
-    files: {
-      ...source.files,
-      [entry]: `import resource from './resource.ts';import {createAgent} from '@eigenpal/automations';
-const agent=createAgent({name:resource.name,...(resource.description?{description:resource.description}:{}),resources:resource.kind==='skill'?{}:{resource}});
-export default agent.withFilesystem(resource.kind==='skill'?{skills:{resource}}:{});`,
-    },
-  };
-}
-
 export function definitionAssetImports(source: string): Map<string, 'text' | 'bytes'> {
   const ast = parse(source, { sourceType: 'module', plugins: ['typescript'] });
   const imports = new Map<string, 'text' | 'bytes'>();
   for (const node of ast.program.body)
     if (node.type === 'ImportDeclaration') {
-      const mode = node.attributes?.find(
-        (attribute) =>
-          (attribute.key.type === 'Identifier' ? attribute.key.name : attribute.key.value) ===
-          'type'
-      )?.value.value;
-      if (mode === 'text' || mode === 'bytes') imports.set(node.source.value, mode);
+      const mode = assetMode(node);
+      if (mode) imports.set(node.source.value, mode);
     }
   return imports;
+}
+
+/**
+ * Whether a module imports `specifier` without a type attribute (`import style from './style.md'`, or a
+ * re-export): a project file's reference, or code. The same file may also be imported `with { type }` (see
+ * {@link definitionAssetImports}); each import keeps its own meaning.
+ */
+export function definitionPlainImports(source: string): Set<string> {
+  const ast = parse(source, { sourceType: 'module', plugins: ['typescript'] });
+  const plain = new Set<string>();
+  for (const node of ast.program.body)
+    if (
+      (node.type === 'ImportDeclaration' ||
+        node.type === 'ExportAllDeclaration' ||
+        node.type === 'ExportNamedDeclaration') &&
+      node.source &&
+      !(node.type === 'ImportDeclaration' && assetMode(node))
+    )
+      plain.add(node.source.value);
+  return plain;
+}
+
+function assetMode(node: {
+  attributes?:
+    | { key: { type: string; name?: string; value?: string }; value: { value: string } }[]
+    | null;
+}): 'text' | 'bytes' | undefined {
+  const mode = node.attributes?.find(
+    (attribute) =>
+      (attribute.key.type === 'Identifier' ? attribute.key.name : attribute.key.value) === 'type'
+  )?.value.value;
+  return mode === 'text' || mode === 'bytes' ? mode : undefined;
+}
+
+const ASSET_TAG = /\?eigenpal-import=(text|bytes)$/;
+
+/**
+ * The module's source with the specifier of each import `with { type: 'text' | 'bytes' }` tagged
+ * (`./style.md?eigenpal-import=text`): a bundler that resolves by specifier alone then tells it apart from a
+ * plain import of the same file in the same module. {@link untagDefinitionImport} reads the tag back.
+ */
+export function tagDefinitionAssetImports(source: string): string {
+  const ast = parse(source, { sourceType: 'module', plugins: ['typescript'] });
+  let out = source;
+  for (const node of [...ast.program.body].reverse()) {
+    if (node.type !== 'ImportDeclaration') continue;
+    const mode = assetMode(node);
+    if (!mode || node.source.start == null || node.source.end == null) continue;
+    out =
+      out.slice(0, node.source.start) +
+      JSON.stringify(`${node.source.value}?eigenpal-import=${mode}`) +
+      out.slice(node.source.end);
+  }
+  return out;
+}
+
+/** A specifier of {@link tagDefinitionAssetImports}'s output: the specifier as written, and its import type. */
+export function untagDefinitionImport(specifier: string): {
+  specifier: string;
+  mode?: 'text' | 'bytes';
+} {
+  const tag = ASSET_TAG.exec(specifier);
+  return tag
+    ? { specifier: specifier.slice(0, tag.index), mode: tag[1] as 'text' | 'bytes' }
+    : { specifier };
 }
 
 /** Source modules are UTF-8; explicit byte imports preserve arbitrary file formats. */
@@ -75,33 +117,33 @@ export function sourceFileText(file: CapturedSourceFile): string {
       );
 }
 
-/** Directory payload excludes source definitions, caches and secret-bearing files. */
+/**
+ * Whether a file of an imported skill folder is captured: caches, dependency folders, Office lock files
+ * and secret-bearing files never are.
+ */
 export function isResourceAssetPath(path: string): boolean {
   return (
-    !path
-      .split('/')
-      .some(
-        (part) =>
-          part.startsWith('.') ||
-          [
-            'node_modules',
-            'eigenpal_modules',
-            'resource.ts',
-            'package.json',
-            'bun.lock',
-            'package-lock.json',
-            'secrets.enc.yaml',
-            'secrets.yaml',
-            'secrets.yml',
-            'secrets.json',
-            'credentials.json',
-            'id_rsa',
-            'id_ed25519',
-            'id_ecdsa',
-          ].includes(part)
-      ) && !/\.(pem|key|p12|pfx)$/i.test(path)
+    !path.split('/').some(
+      (part) =>
+        part.startsWith('.') ||
+        // Office lock and temporary files (`~$offer.docx`, `~WRL0001.tmp`) while a file is open.
+        part.startsWith('~') ||
+        ['Thumbs.db', 'desktop.ini'].includes(part) ||
+        [
+          'node_modules',
+          'eigenpal_modules',
+          'package.json',
+          'bun.lock',
+          'package-lock.json',
+          'secrets.enc.yaml',
+          'secrets.yaml',
+          'secrets.yml',
+          'secrets.json',
+          'credentials.json',
+          'id_rsa',
+          'id_ed25519',
+          'id_ecdsa',
+        ].includes(part)
+    ) && !/\.(pem|key|p12|pfx)$/i.test(path)
   );
-}
-export function resourceDirectory(path: string): string | undefined {
-  return path.endsWith('/resource.ts') ? path.slice(0, -'/resource.ts'.length) : undefined;
 }

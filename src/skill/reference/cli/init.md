@@ -1,46 +1,56 @@
 # eigenpal init
 
-Scaffold a new workflow project. Without `[name]`, scaffolds into the current directory using the cwd basename as the workflow name. With `[name]`, creates `./<name>/` and uses that as the slug. The flat layout matches what `run workflows.<slug>` already discovers — no manual file moves.
+Write a new project: files only in a GitHub or GitLab clone, else on EigenPal Git (cloud).
 
-## Contents
+In a clone of a GitHub or GitLab repository it only writes the files, into the folder you are in (or --dir), next to what the repository holds, and needs no sign-in, and without --starter it writes the one-step blank starter (the first commit goes live as it is); the project is named after the folder of the clone (after the repository when the folder only repeats its name or is a generic one such as repo) unless you name it. A package.json the clone has is merged: what the project needs is added, and what it holds stays. Commit them, then `eigenpal projects create` pushes them to the production branch and creates the project. Elsewhere it creates the project on EigenPal Git, which only EigenPal cloud has (a self-hosted EigenPal answers conflict: use a GitHub or GitLab clone there): without --no-remote it needs a sign-in, and nothing is written when the name is taken. It installs the EigenPal skill for the coding tools the project uses, and runs `eigenpal setup` without its lint step: a pre-push hook that runs `eigenpal check` and, in a GitHub or GitLab clone, the CI job that runs it on every pull or merge request.
 
-- [Surface](#surface)
-- [Commands](#commands)
-  - [Core](#core)
-- [Details](#details)
-  - [`eigenpal init workflow [options] <name>`](#eigenpal-init-workflow-options-name)
-
-## Surface
-
-```
-init
-└── workflow <name>
+```text
+eigenpal init [name]
 ```
 
-## Commands
+## Examples
 
-### Core
+```bash
+eigenpal init finance-ops
+eigenpal init --dir .
+eigenpal init invoices --starter pdf-extraction
+eigenpal init scratch --no-remote
+```
 
-| Command                                   | Description                                                                                                                                                             |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `eigenpal init workflow [options] <name>` | Alias of `eigenpal init <name>`. Kept so the `init {workflow,agent}` namespace stays visible — once the agent surface lights up, both kinds will live as siblings here. |
+## Arguments
 
-## Details
+| Argument | Meaning                                 |
+| -------- | --------------------------------------- |
+| `name`   | Project name (default: the folder name) |
 
-### `eigenpal init workflow [options] <name>`
+## Flags
 
-Alias of `eigenpal init <name>`. Kept so the `init {workflow,agent}` namespace stays visible — once the agent surface lights up, both kinds will live as siblings here.
+| Flag               | Meaning                                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `--starter <name>` | The starter project (default: payment-review, or blank in a GitHub or GitLab clone); `eigenpal starters list` shows them |
+| `--dir <dir>`      | Target folder (default ./<name>, or . without a name or in a GitHub or GitLab clone)                                     |
+| `--no-remote`      | Only write files; do not create the project on EigenPal Git                                                              |
 
-### Arguments
+## Output
 
-| Name   | Required | Variadic | Description |
-| ------ | -------- | -------- | ----------- |
-| `name` | yes      | no       |             |
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### Options
+```text
+{ project, path, repository, starter, skills[]{tool,path,state}, setup[]{file,action,message} (what `eigenpal setup` wrote: the pre-push hook, and CI in a GitHub or GitLab clone), url, changed, next[] }
+```
 
-| Flag                | Required | Default | Description                                        |
-| ------------------- | -------- | ------- | -------------------------------------------------- |
-| `--template <name>` | no       |         | Skip the picker; use this template                 |
-| `--dir <dir>`       | no       |         | Target directory (default: ./<name>)               |
-| `--yes`             | no       |         | Non-interactive: pick the default template (blank) |
+## Exit codes
+
+| Code | Meaning                                                                                   |
+| ---- | ----------------------------------------------------------------------------------------- |
+| 0    | created (or already set up)                                                               |
+| 1    | the project was scaffolded but creating or pushing it failed: run the command in next     |
+| 2    | bad name or starter: eigenpal starters list                                               |
+| 4    | not signed in or not allowed: eigenpal auth login, or add --no-remote                     |
+| 6    | the folder is not empty, the project exists, or this server has no EigenPal Git: see next |
+
+Changes nothing that cannot be undone; never asks.
+
+See also: `eigenpal starters list`, `eigenpal clone <project>`, `eigenpal status`.
+
+Global flags (`--json`, `--yes`, `--project`, `--env` and others): `eigenpal docs read cli/global-flags`.

@@ -1,175 +1,240 @@
 # eigenpal email-servers
 
-Manage outbound email servers (ems\_…): list, inspect, create, update, delete, and send a real test message.
+Email servers the organization sends mail through.
 
-## Contents
+| Command                                  | What it does                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------- |
+| `eigenpal email-servers list`            | The email servers automations can read from and send through.       |
+| `eigenpal email-servers get <server>`    | An email server and its settings, without secrets.                  |
+| `eigenpal email-servers set <name>`      | Create or replace an email server from one JSON document.           |
+| `eigenpal email-servers test <server>`   | Send a test message through an email server to check that it works. |
+| `eigenpal email-servers delete <server>` | Delete an email server.                                             |
 
-- [Surface](#surface)
-- [Commands](#commands)
-  - [Core](#core)
-- [Details](#details)
-  - [`eigenpal email-servers|email-server list|ls [options]`](#eigenpal-email-serversemail-server-listls-options)
-  - [`eigenpal email-servers|email-server get [options] <id>`](#eigenpal-email-serversemail-server-get-options-id)
-  - [`eigenpal email-servers|email-server create [options]`](#eigenpal-email-serversemail-server-create-options)
-  - [`eigenpal email-servers|email-server update [options] <id>`](#eigenpal-email-serversemail-server-update-options-id)
-  - [`eigenpal email-servers|email-server delete [options] <id>`](#eigenpal-email-serversemail-server-delete-options-id)
-  - [`eigenpal email-servers|email-server test [options] <id>`](#eigenpal-email-serversemail-server-test-options-id)
+## eigenpal email-servers list
 
-## Surface
+The email servers automations can read from and send through.
 
-```
-email-servers
-├── list|ls
-├── get <id>
-├── create
-├── update <id>
-├── delete <id>
-└── test <id>
+```text
+eigenpal email-servers list
 ```
 
-## Commands
+### Examples
 
-### Core
+```bash
+eigenpal email-servers list
+eigenpal email-servers list --json
+eigenpal email-servers list --env prod
+```
 
-| Command                                                      | Description                                                                                                                                                                                                                                        |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `eigenpal email-servers\|email-server list\|ls [options]`    | List outbound email servers for the current workspace.                                                                                                                                                                                             |
-| `eigenpal email-servers\|email-server get [options] <id>`    | Inspect one email server. Human output is redacted even if the API regresses.                                                                                                                                                                      |
-| `eigenpal email-servers\|email-server create [options]`      | Create an outbound email server. Resend requires an API key; SMTP accepts optional username/password except with --security none, plus optional CA PEM, and defaults to starttls on port 587.                                                      |
-| `eigenpal email-servers\|email-server update [options] <id>` | Update metadata or replace transport configuration. Omitted secrets are retained. Passing --transport smtp requires --host, --port, --security, --from-email, and --from-name (no security/port defaults). Metadata-only updates omit --transport. |
-| `eigenpal email-servers\|email-server delete [options] <id>` | Soft-delete an outbound email server.                                                                                                                                                                                                              |
-| `eigenpal email-servers\|email-server test [options] <id>`   | Send a real connectivity test email through the stored server to --to. Disabled servers fail with a conflict.                                                                                                                                      |
+### Flags
 
-## Details
+| Flag               | Meaning                                   |
+| ------------------ | ----------------------------------------- |
+| `--limit <n>`      | How many items (default 30, at most 100)  |
+| `--cursor <token>` | Continue a list where the last page ended |
+| `--all`            | Follow every page (up to 10,000 items)    |
 
-### `eigenpal email-servers|email-server list|ls [options]`
+### Output
 
-List outbound email servers for the current workspace.
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### Options
+```text
+{ items[]{id,name,kind,host,from,status,updatedAt,url}, nextCursor }
+```
 
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--limit <n>`      | no       | `50`    | Page size                            |
-| `--offset <n>`     | no       | `0`     | Page offset                          |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
+### Exit codes
 
-### `eigenpal email-servers|email-server get [options] <id>`
+| Code | Meaning |
+| ---- | ------- |
+| 0    | listed  |
 
-Inspect one email server. Human output is redacted even if the API regresses.
+Reads only; never asks.
 
-### Arguments
+See also: `eigenpal email-servers get <server>`.
 
-| Name | Required | Variadic | Description |
-| ---- | -------- | -------- | ----------- |
-| `id` | yes      | no       |             |
+## eigenpal email-servers get
 
-### Options
+An email server and its settings, without secrets.
 
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
+```text
+eigenpal email-servers get <server>
+```
 
-### `eigenpal email-servers|email-server create [options]`
+### Examples
 
-Create an outbound email server. Resend requires an API key; SMTP accepts optional username/password except with --security none, plus optional CA PEM, and defaults to starttls on port 587.
-
-### Options
-
-| Flag                     | Required | Default | Description                                                                                                                                                             |
-| ------------------------ | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--config-json <json>`   | no       |         | JSON object (non-secret fields only; use secret _-stdin/_-file flags)                                                                                                   |
-| `--config-file <path>`   | no       |         | JSON file path (`-` reads stdin; non-secret fields only)                                                                                                                |
-| `--name <name>`          | no       |         | Display name                                                                                                                                                            |
-| `--transport <kind>`     | no       |         | Transport: resend or smtp                                                                                                                                               |
-| `--from-email <email>`   | no       |         | From address                                                                                                                                                            |
-| `--from-name <name>`     | no       |         | From display name (no control characters or <>)                                                                                                                         |
-| `--enabled`              | no       |         | Enable the server (default on create)                                                                                                                                   |
-| `--disabled`             | no       |         | Disable the server                                                                                                                                                      |
-| `--host <host>`          | no       |         | SMTP host (required on update when --transport smtp)                                                                                                                    |
-| `--port <n>`             | no       |         | SMTP port. Required on update when --transport smtp; create defaults from --security                                                                                    |
-| `--security <mode>`      | no       |         | SMTP security: starttls, tls, or none (unauthenticated trusted relays; credentials are rejected). Required on update when --transport smtp; create defaults to starttls |
-| `--username <user>`      | no       |         | SMTP username (non-secret)                                                                                                                                              |
-| `--api-key-stdin`        | no       |         | Read the Resend API key from stdin                                                                                                                                      |
-| `--api-key-file <path>`  | no       |         | Read the Resend API key from a file (`-` for stdin)                                                                                                                     |
-| `--password-stdin`       | no       |         | Read the SMTP password from stdin                                                                                                                                       |
-| `--password-file <path>` | no       |         | Read the SMTP password from a file (`-` for stdin)                                                                                                                      |
-| `--ca-pem-stdin`         | no       |         | Read a custom SMTP CA PEM from stdin                                                                                                                                    |
-| `--ca-pem-file <path>`   | no       |         | Read a custom SMTP CA PEM from a file (`-` for stdin)                                                                                                                   |
-| `--base-url <url>`       | no       |         | Server base URL                                                                                                                                                         |
-| `--json`                 | no       |         | Emit machine-readable JSON on stdout                                                                                                                                    |
-
-### `eigenpal email-servers|email-server update [options] <id>`
-
-Update metadata or replace transport configuration. Omitted secrets are retained. Passing --transport smtp requires --host, --port, --security, --from-email, and --from-name (no security/port defaults). Metadata-only updates omit --transport.
+```bash
+eigenpal email-servers get inbox
+eigenpal email-servers get inbox --json
+eigenpal email-servers get ems_1a2
+```
 
 ### Arguments
 
-| Name | Required | Variadic | Description |
-| ---- | -------- | -------- | ----------- |
-| `id` | yes      | no       |             |
+| Argument | Meaning                            |
+| -------- | ---------------------------------- |
+| `server` | Email server name or id (required) |
 
-### Options
+### Output
 
-| Flag                     | Required | Default | Description                                                                                                                                                             |
-| ------------------------ | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--config-json <json>`   | no       |         | JSON object (non-secret fields only; use secret _-stdin/_-file flags)                                                                                                   |
-| `--config-file <path>`   | no       |         | JSON file path (`-` reads stdin; non-secret fields only)                                                                                                                |
-| `--name <name>`          | no       |         | Display name                                                                                                                                                            |
-| `--transport <kind>`     | no       |         | Transport: resend or smtp                                                                                                                                               |
-| `--from-email <email>`   | no       |         | From address                                                                                                                                                            |
-| `--from-name <name>`     | no       |         | From display name (no control characters or <>)                                                                                                                         |
-| `--enabled`              | no       |         | Enable the server (default on create)                                                                                                                                   |
-| `--disabled`             | no       |         | Disable the server                                                                                                                                                      |
-| `--host <host>`          | no       |         | SMTP host (required on update when --transport smtp)                                                                                                                    |
-| `--port <n>`             | no       |         | SMTP port. Required on update when --transport smtp; create defaults from --security                                                                                    |
-| `--security <mode>`      | no       |         | SMTP security: starttls, tls, or none (unauthenticated trusted relays; credentials are rejected). Required on update when --transport smtp; create defaults to starttls |
-| `--username <user>`      | no       |         | SMTP username (non-secret)                                                                                                                                              |
-| `--api-key-stdin`        | no       |         | Read the Resend API key from stdin                                                                                                                                      |
-| `--api-key-file <path>`  | no       |         | Read the Resend API key from a file (`-` for stdin)                                                                                                                     |
-| `--password-stdin`       | no       |         | Read the SMTP password from stdin                                                                                                                                       |
-| `--password-file <path>` | no       |         | Read the SMTP password from a file (`-` for stdin)                                                                                                                      |
-| `--ca-pem-stdin`         | no       |         | Read a custom SMTP CA PEM from stdin                                                                                                                                    |
-| `--ca-pem-file <path>`   | no       |         | Read a custom SMTP CA PEM from a file (`-` for stdin)                                                                                                                   |
-| `--clear-ca-pem`         | no       |         | Remove a stored custom SMTP CA certificate                                                                                                                              |
-| `--clear-username`       | no       |         | Clear stored SMTP username/password pair                                                                                                                                |
-| `--base-url <url>`       | no       |         | Server base URL                                                                                                                                                         |
-| `--json`                 | no       |         | Emit machine-readable JSON on stdout                                                                                                                                    |
+JSON with `--json`, automatic when stdout is not a terminal:
 
-### `eigenpal email-servers|email-server delete [options] <id>`
+```text
+{ id, name, kind, status, fromEmail, host, port, security, username, passwordSet, updatedAt, url }
+```
 
-Soft-delete an outbound email server.
+### Exit codes
 
-### Arguments
+| Code | Meaning              |
+| ---- | -------------------- |
+| 0    | shown                |
+| 5    | no such email server |
 
-| Name | Required | Variadic | Description |
-| ---- | -------- | -------- | ----------- |
-| `id` | yes      | no       |             |
+Reads only; never asks.
 
-### Options
+See also: `eigenpal email-servers test <server>`.
 
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--yes`            | no       | `false` | Required for non-TTY shells          |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
+## eigenpal email-servers set
 
-### `eigenpal email-servers|email-server test [options] <id>`
+Create or replace an email server from one JSON document.
 
-Send a real connectivity test email through the stored server to --to. Disabled servers fail with a conflict.
+```text
+eigenpal email-servers set <name>
+```
+
+### Examples
+
+```bash
+eigenpal email-servers set inbox --config @inbox.json
+eigenpal email-servers set inbox --config - < inbox.json
+eigenpal email-servers set outbox --config @smtp.json
+```
 
 ### Arguments
 
-| Name | Required | Variadic | Description |
-| ---- | -------- | -------- | ----------- |
-| `id` | yes      | no       |             |
+| Argument | Meaning                      |
+| -------- | ---------------------------- |
+| `name`   | Email server name (required) |
 
-### Options
+### Flags
 
-| Flag               | Required | Default | Description                          |
-| ------------------ | -------- | ------- | ------------------------------------ |
-| `--to <email>`     | yes      |         | Recipient for the live test message  |
-| `--base-url <url>` | no       |         | Server base URL                      |
-| `--json`           | no       |         | Emit machine-readable JSON on stdout |
+| Flag                  | Meaning                                    |
+| --------------------- | ------------------------------------------ |
+| `--config <@file\|->` | The settings as JSON, from a file or stdin |
+
+### Output
+
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ id, name, kind, status, host, created, url, changed }
+```
+
+### Exit codes
+
+| Code | Meaning                                     |
+| ---- | ------------------------------------------- |
+| 0    | set                                         |
+| 1    | the server refused the settings: see issues |
+| 2    | not valid JSON                              |
+
+Changes nothing that cannot be undone; never asks.
+
+See also: `eigenpal email-servers test <server>`.
+
+## eigenpal email-servers test
+
+Send a test message through an email server to check that it works.
+
+```text
+eigenpal email-servers test <server>
+```
+
+### Examples
+
+```bash
+eigenpal email-servers test outbox --to ops@example.com
+eigenpal email-servers test ems_1a2 --to ops@example.com
+eigenpal email-servers test outbox --to ops@example.com --json
+```
+
+### Arguments
+
+| Argument | Meaning                            |
+| -------- | ---------------------------------- |
+| `server` | Email server name or id (required) |
+
+### Flags
+
+| Flag             | Meaning                               |
+| ---------------- | ------------------------------------- |
+| `--to <address>` | Send the test message to this address |
+
+### Output
+
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ id, name, ok, to, checks[]{name,ok,message} }
+```
+
+### Exit codes
+
+| Code | Meaning                    |
+| ---- | -------------------------- |
+| 0    | it works                   |
+| 1    | a check failed: see checks |
+| 5    | no such email server       |
+
+Reads only; never asks.
+
+See also: `eigenpal email-servers set <name>`.
+
+## eigenpal email-servers delete
+
+Delete an email server.
+
+```text
+eigenpal email-servers delete <server>
+```
+
+### Examples
+
+```bash
+eigenpal email-servers delete inbox --yes
+eigenpal email-servers delete inbox --dry-run
+eigenpal email-servers delete ems_1a2 --yes
+```
+
+### Arguments
+
+| Argument | Meaning                            |
+| -------- | ---------------------------------- |
+| `server` | Email server name or id (required) |
+
+### Flags
+
+| Flag        | Meaning                               |
+| ----------- | ------------------------------------- |
+| `--dry-run` | Show the plan, change nothing, exit 0 |
+
+### Output
+
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ id, name, deleted, changed }
+```
+
+### Exit codes
+
+| Code | Meaning                        |
+| ---- | ------------------------------ |
+| 0    | deleted                        |
+| 2    | needs --yes without a terminal |
+| 5    | no such email server           |
+
+Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
+
+See also: `eigenpal email-servers list`.
+
+Global flags (`--json`, `--yes`, `--project`, `--env` and others): `eigenpal docs read cli/global-flags`.

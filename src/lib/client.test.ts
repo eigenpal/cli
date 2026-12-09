@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
-import { ApiClient, ApiError, HtmlResponseError } from './client';
+import { ApiClient, ApiError, HtmlResponseError, resetEnvKeyProjectCache } from './client';
+import { UnreachableError } from './format-error';
 
 const HTML_BODY =
   '<!DOCTYPE html><html><head><title>404</title></head><body><h1>This page could not be found</h1></body></html>';
@@ -27,7 +28,6 @@ describe('ApiClient HTML detection', () => {
       const client = new ApiClient({
         baseUrl: 'http://localhost:9999',
         apiKey: 'k',
-        dir: '.',
       });
       await expect(client.get('/v1/auth/check')).rejects.toBeInstanceOf(HtmlResponseError);
     } finally {
@@ -42,7 +42,6 @@ describe('ApiClient HTML detection', () => {
       const client = new ApiClient({
         baseUrl: 'http://localhost:9999',
         apiKey: 'k',
-        dir: '.',
       });
       try {
         await client.get('/v1/auth/check');
@@ -66,7 +65,6 @@ describe('ApiClient HTML detection', () => {
       const client = new ApiClient({
         baseUrl: 'http://localhost:9999',
         apiKey: 'k',
-        dir: '.',
       });
       const result = await client.get('/v1/auth/check');
       expect(result).toEqual({ ok: true });
@@ -82,55 +80,8 @@ describe('ApiClient HTML detection', () => {
       const client = new ApiClient({
         baseUrl: 'http://localhost:9999',
         apiKey: 'k',
-        dir: '.',
       });
       await expect(client.getStream('/v1/foo/export')).rejects.toBeInstanceOf(HtmlResponseError);
-    } finally {
-      global.fetch = origFetch;
-    }
-  });
-
-  test('projects legacy /api/v1 call sites onto canonical /v1', async () => {
-    const origFetch = global.fetch;
-    let requested: string | undefined;
-    global.fetch = (async (input: Parameters<typeof fetch>[0]) => {
-      requested = String(input);
-      return jsonResponse({ ok: true });
-    }) as unknown as typeof fetch;
-    try {
-      const client = new ApiClient({
-        baseUrl: 'http://localhost:9999',
-        apiKey: 'k',
-        dir: '.',
-      });
-      await client.get('/api/v1/auth/check');
-      expect(requested).toBe('http://localhost:9999/v1/auth/check');
-    } finally {
-      global.fetch = origFetch;
-    }
-  });
-
-  test('dataset import uses /api/v1 once when baseUrl already includes /api/v1', async () => {
-    const origFetch = global.fetch;
-    let requested: string | undefined;
-    global.fetch = (async (input: Parameters<typeof fetch>[0]) => {
-      requested = String(input);
-      return jsonResponse({ created: 1, mode: 'append' });
-    }) as unknown as typeof fetch;
-    try {
-      const client = new ApiClient({
-        baseUrl: 'https://studio.eigenpal.com/api/v1',
-        apiKey: 'k',
-        dir: '.',
-      });
-      const form = new FormData();
-      form.set('file', new Blob(['zip']), 'dataset.zip');
-      form.set('mode', 'append');
-      await client.postFormData('/v1/automations/wf_abc/dataset/import', form);
-      expect(requested).toBe(
-        'https://studio.eigenpal.com/api/v1/automations/wf_abc/dataset/import'
-      );
-      expect(requested).not.toContain('/v1/v1/');
     } finally {
       global.fetch = origFetch;
     }
@@ -146,7 +97,7 @@ describe('ApiClient client identity', () => {
       return jsonResponse({ ok: true });
     }) as unknown as typeof fetch;
     try {
-      const client = new ApiClient({ baseUrl: 'http://localhost:9999', apiKey: 'k', dir: '.' });
+      const client = new ApiClient({ baseUrl: 'http://localhost:9999', apiKey: 'k' });
       await client.post('/v1/runs', {});
       expect(sent?.get('x-eigenpal-sdk')).toBe('cli');
       expect(sent?.get('user-agent')).toMatch(/^eigenpal-cli\/\S+ \((bun|node)-/);
@@ -157,8 +108,166 @@ describe('ApiClient client identity', () => {
   });
 });
 
+describe('ApiClient linked project', () => {
+  test('source, dev-session and preview calls target the linked project; others do not', async () => {
+    const origFetch = global.fetch;
+    const urls: string[] = [];
+    global.fetch = (async (url: string) => {
+      urls.push(url);
+      return jsonResponse({ ok: true });
+    }) as unknown as typeof fetch;
+    try {
+      const client = new ApiClient({
+        baseUrl: 'http://localhost:9999',
+        apiKey: 'k',
+        project: 'prj_retail',
+      });
+      await client.get('/v1/source/repository', { ref: 'main' });
+      await client.post('/v1/source/agent-definition', {});
+      await client.post('/api/dev-sessions', {});
+      await client.get('/v1/source/repository?project=default');
+      // A run start names its project in the body: nothing goes in the query string.
+      await client.post('/api/v1/runs', {});
+      await client.post('/api/workflow-drafts?reuse=1', {});
+      // Listing runs takes no project.
+      await client.get('/v1/runs', { limit: '5' });
+      await client.get('/v1/automations');
+      // A workflow looked up by name; a plain listing takes no project.
+      await client.get('/api/workflows', { name: 'payment-review' });
+      await client.get('/api/workflows', { search: 'pay' });
+      // An automation named by name resolves in the project; an id does not need it.
+      await client.get('/v1/automations/a3-score/builds', { limit: '50' });
+      await client.post('/v1/automations/triage/experiments', {});
+      await client.get('/v1/automations/wf_abc/builds');
+      expect(urls.map((url) => new URL(url).search)).toEqual([
+        '?ref=main&project=prj_retail',
+        '?project=prj_retail',
+        '?project=prj_retail',
+        // An explicit project wins.
+        '?project=default',
+        '',
+        '?reuse=1&project=prj_retail',
+        '?limit=5',
+        '',
+        '?name=payment-review&project=prj_retail',
+        '?search=pay',
+        '?limit=50&project=prj_retail',
+        '?project=prj_retail',
+        '',
+      ]);
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  test('an EIGENPAL_API_KEY project key names the project once, only when a call needs one', async () => {
+    const origFetch = global.fetch;
+    const urls: string[] = [];
+    global.fetch = (async (url: string) => {
+      urls.push(url);
+      return new URL(url).pathname === '/v1/auth/check'
+        ? jsonResponse({
+            ok: true,
+            keyId: 'key_1',
+            project: { id: 'prj_retail', slug: 'retail' },
+          })
+        : jsonResponse({ ok: true });
+    }) as unknown as typeof fetch;
+    resetEnvKeyProjectCache();
+    try {
+      const config = { baseUrl: 'http://localhost:9999', apiKey: 'k', keyFromEnv: true };
+      const client = new ApiClient(config);
+      await client.get('/v1/runs');
+      expect(urls).toEqual(['http://localhost:9999/v1/runs']);
+      await client.post('/v1/runs', {});
+      await new ApiClient(config).get('/v1/source/repository');
+      await new ApiClient({ ...config, project: 'retail' }).get('/v1/source/repository');
+      expect(urls.slice(1).map((url) => new URL(url).pathname + new URL(url).search)).toEqual([
+        '/v1/runs',
+        '/v1/auth/check',
+        '/v1/source/repository?project=prj_retail',
+        '/v1/source/repository?project=retail',
+      ]);
+    } finally {
+      global.fetch = origFetch;
+      resetEnvKeyProjectCache();
+    }
+  });
+
+  test('a project key names its project on every call, so polls and writes never miss it', async () => {
+    const origFetch = global.fetch;
+    const urls: string[] = [];
+    global.fetch = (async (url: string) => {
+      urls.push(url);
+      return new URL(url).pathname === '/v1/auth/check'
+        ? jsonResponse({ ok: true, project: { id: 'prj_retail', slug: 'retail' } })
+        : jsonResponse({ ok: true });
+    }) as unknown as typeof fetch;
+    resetEnvKeyProjectCache();
+    const seen = () => urls.splice(0).map((url) => new URL(url).pathname + new URL(url).search);
+    try {
+      // Logged in: the profile cached the key's project.
+      const profile = new ApiClient({
+        baseUrl: 'http://localhost:9999',
+        apiKey: 'k',
+        keyProject: { id: 'prj_retail', slug: 'retail' },
+      });
+      await profile.get('/v1/runs/exec_1', { expand: 'execution' });
+      await profile.get('/v1/runs', { limit: '3' });
+      await profile.post('/v1/runs/exec_1/cancel', {});
+      expect(seen()).toEqual([
+        '/v1/runs/exec_1?expand=execution&project=prj_retail',
+        '/v1/runs?limit=3&project=prj_retail',
+        '/v1/runs/exec_1/cancel?project=prj_retail',
+      ]);
+      // EIGENPAL_API_KEY: writes look the project up once; reads go as they are.
+      const env = new ApiClient({
+        baseUrl: 'http://localhost:9999',
+        apiKey: 'k',
+        keyFromEnv: true,
+      });
+      await env.get('/v1/runs/exec_1');
+      await env.post('/v1/runs/exec_1/cancel', {});
+      expect(seen()).toEqual([
+        '/v1/runs/exec_1',
+        '/v1/auth/check',
+        '/v1/runs/exec_1/cancel?project=prj_retail',
+      ]);
+    } finally {
+      global.fetch = origFetch;
+      resetEnvKeyProjectCache();
+    }
+  });
+
+  test('an unreachable auth check leaves the call as it was', async () => {
+    const origFetch = global.fetch;
+    const urls: string[] = [];
+    global.fetch = (async (url: string) => {
+      urls.push(url);
+      return new URL(url).pathname === '/v1/auth/check'
+        ? jsonResponse({ error: 'nope' }, 500)
+        : jsonResponse({ ok: true });
+    }) as unknown as typeof fetch;
+    resetEnvKeyProjectCache();
+    try {
+      await new ApiClient({
+        baseUrl: 'http://localhost:9999',
+        apiKey: 'k',
+        keyFromEnv: true,
+      }).post('/v1/runs/exec_1/cancel', {});
+      expect(urls.map((url) => new URL(url).pathname + new URL(url).search)).toEqual([
+        '/v1/auth/check',
+        '/v1/runs/exec_1/cancel',
+      ]);
+    } finally {
+      global.fetch = origFetch;
+      resetEnvKeyProjectCache();
+    }
+  });
+});
+
 describe('ApiClient 429 retry', () => {
-  const config = { baseUrl: 'http://localhost:9999', apiKey: 'k', dir: '.' };
+  const config = { baseUrl: 'http://localhost:9999', apiKey: 'k' };
 
   function rateLimited(retryAfter?: string): Response {
     return new Response(
@@ -226,6 +335,66 @@ describe('ApiClient 429 retry', () => {
   });
 });
 
+describe('ApiClient dropped keep-alive connection', () => {
+  const config = { baseUrl: 'http://localhost:9999', apiKey: 'k' };
+  const dropped = (code: string) =>
+    new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code }) });
+
+  async function withFetch<T>(
+    outcomes: Array<Response | Error>,
+    fn: () => Promise<T>
+  ): Promise<{ result: T | unknown; calls: number }> {
+    const origFetch = global.fetch;
+    let calls = 0;
+    global.fetch = (async () => {
+      const next = outcomes[calls++];
+      if (next instanceof Error) throw next;
+      return next;
+    }) as unknown as typeof fetch;
+    try {
+      return { result: await fn().catch((e: unknown) => e), calls };
+    } finally {
+      global.fetch = origFetch;
+    }
+  }
+
+  test('a request that never left (EPIPE) is sent once more, whatever the method', async () => {
+    const client = new ApiClient(config);
+    const { result, calls } = await withFetch([dropped('EPIPE'), jsonResponse({ ok: 1 })], () =>
+      client.post('/v1/runs', {})
+    );
+    expect(result).toEqual({ ok: 1 });
+    expect(calls).toBe(2);
+  });
+
+  test('a reset POST is not replayed unless the caller says a replay is harmless', async () => {
+    const client = new ApiClient(config);
+    const plain = await withFetch([dropped('ECONNRESET'), jsonResponse({ ok: 1 })], () =>
+      client.post('/v1/runs', {})
+    );
+    expect(plain.calls).toBe(1);
+    expect(plain.result).toBeInstanceOf(UnreachableError);
+    expect((plain.result as Error).message).toBe(
+      'Could not reach localhost:9999/v1/runs (ECONNRESET).'
+    );
+    const safe = await withFetch([dropped('UND_ERR_SOCKET'), jsonResponse({ id: 'p' })], () =>
+      client.post('/v1/projects', {}, { replaySafe: true })
+    );
+    expect(safe).toEqual({ result: { id: 'p' }, calls: 2 });
+  });
+
+  test('a GET is retried once, then the failure surfaces; a refused connection is not retried', async () => {
+    const client = new ApiClient(config);
+    const twice = await withFetch([dropped('ECONNRESET'), dropped('ECONNRESET')], () =>
+      client.get('/v1/runs')
+    );
+    expect(twice.calls).toBe(2);
+    expect(twice.result).toBeInstanceOf(UnreachableError);
+    const refused = await withFetch([dropped('ECONNREFUSED')], () => client.get('/v1/runs'));
+    expect(refused.calls).toBe(1);
+  });
+});
+
 describe('ApiError message', () => {
   test('uses the first issue of the modern envelope and appends the request id', () => {
     const err = new ApiError(409, {
@@ -235,8 +404,9 @@ describe('ApiError message', () => {
     expect(err.message).toBe('Name already in use (request id: req_123)');
   });
 
-  test('falls back to the legacy error field, then to the status', () => {
-    expect(new ApiError(400, { error: 'Bad input' }).message).toBe('Bad input');
+  test('falls back to `message`, then to the status; a legacy `error` is not read', () => {
+    expect(new ApiError(400, { message: 'Bad input' }).message).toBe('Bad input');
+    expect(new ApiError(400, { error: 'Bad input' }).message).toBe('HTTP 400');
     expect(new ApiError(500, { issues: [] }).message).toBe('HTTP 500');
     expect(new ApiError(502, null).message).toBe('HTTP 502');
   });

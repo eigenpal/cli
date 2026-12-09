@@ -1,0 +1,55 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`projects list the projects you can open, paged locally 1`] = `
+{
+  "items": [
+    {
+      "access": "manager",
+      "archived": false,
+      "id": "prj_1",
+      "provider": "eigenpal",
+      "repository": "finance-ops",
+      "slug": "finance-ops",
+      "trackedBranch": "main",
+      "url": "http://eigenpal.test/finance-ops",
+    },
+    {
+      "access": "manager",
+      "archived": true,
+      "id": "prj_2",
+      "provider": "github",
+      "repository": "https://github.com/acme/hr",
+      "slug": "hr",
+      "trackedBranch": "main",
+      "url": "http://eigenpal.test/hr",
+    },
+  ],
+  "nextCursor": null,
+  "warnings": [],
+}
+`;
+
+exports[`models list passes --capability and marks defaults 1`] = `
+{
+  "items": [
+    {
+      "capabilities": [
+        "text",
+        "vision",
+      ],
+      "configured": true,
+      "default": true,
+      "defaultFor": [
+        "vision",
+      ],
+      "id": "claude-sonnet",
+      "kind": "llm",
+      "label": "Claude Sonnet",
+      "location": "hosted",
+      "provider": "anthropic",
+    },
+  ],
+  "nextCursor": null,
+  "warnings": [],
+}
+`;
