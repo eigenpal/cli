@@ -109,7 +109,7 @@ Pull structured data out of text with a model, at temperature 0 and a fixed seed
 | Setting | Type | Notes |
 | --- | --- | --- |
 | `text` | `string` | **required**; was `input`; The text to read, for example steps.parse.text. |
-| `schema` | `zod object \| JSON Schema` | **required**; The shape of the result: a zod object (or a JSON Schema object) with at least one field. Optional fields come back null when the document does not have them; a required field it does not have fails the step. |
+| `schema` | `zod object \| JSON Schema` | **required**; The shape of the result: a zod object (or a JSON Schema object) with at least one field. Optional fields come back null when the document does not have them; a required field it does not have fails the step (see requiredFields). |
 | `instructions` | `string \| ProjectFile \| readonly (string \| ProjectFile)[]` | was `prompt`; Guidance the model always reads. Text, an imported text file of the project, or a list of both, joined in the order written (import style from './style.md'; instructions: ['Dates are day first.', style]). Markdown .md, text .txt or CSV .csv files; at most 200,000 characters in all. |
 | `model` | `string` | was `provider`; The model, as `provider/model`: an id that `eigenpal models list` shows (the models this installation offers), the same id as the workflow's `model`. Left out, the workflow's model, then the organization's default. |
 | `reasoningEffort` | `"none" \\| "minimal" \\| "low" \\| "medium" \\| "high" \\| "xhigh" \\| "max"` | Reasoning effort for models that support it. Omit to use the selected model's default. |
@@ -119,6 +119,7 @@ Pull structured data out of text with a model, at temperature 0 and a fixed seed
 | `groundingReasoningEffort` | `"none" \\| "minimal" \\| "low" \\| "medium" \\| "high" \\| "xhigh" \\| "max"` | Reasoning effort for models that support it. Omit to use the selected model's default. |
 | `groundingExamples` | `array` | Optional few-shot examples pinning grounding to verbatim source text per field. |
 | `reviewOn` | `"medium_or_low" \\| "low_only"` | Which confidences mark a field for review. "low_only" (default): only fields whose value was not found in the text. "medium_or_low": also approximate and derived matches. |
+| `requiredFields` | `"must_be_found" \\| "always_answered"` | How the step treats a required field the document may not have. `must_be_found` (default): the model may answer that a required field is missing; the step then asks once more, naming the missing fields, and fails when they are still missing, so a wrong document never passes with made-up values. `always_answered`: the model is asked with the schema as written, so it must give a value for every required field; there is no second question and no missing-field failure (blank list items are kept as returned). Use it when a best-effort value is worth more than a failed run; workflows converted from EigenPal 0.25 use it, which behaved this way. |
 
 ### `ai.classify`: Classify
 

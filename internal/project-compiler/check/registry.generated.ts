@@ -40,6 +40,7 @@ export const STEP_SETTINGS: Readonly<
       'groundingReasoningEffort',
       'groundingExamples',
       'reviewOn',
+      'requiredFields',
     ],
   },
   'ai.classify': {
