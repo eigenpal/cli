@@ -6,12 +6,13 @@
 import { getProcessEnv } from '../../../env';
 import { CliError, warning } from '../../../kernel';
 import type { CliConfig } from '../../../lib/config';
-import { git, gitText } from '../../../lib/git';
+import { git, gitText, withoutGitAuth } from '../../../lib/git';
 import {
   credentialHelperCommand,
   resolveGitAuthorIdentity,
   sourceRepositoryFromRemoteUrl,
 } from '../../../lib/source-git';
+import { hideInternalBranches } from './internal-branches';
 
 /** Whether a remote is a project repository on EigenPal Git (`.../projects/prj_<id>.git`). */
 export function isEigenpalGitRemote(remoteUrl: string | null | undefined): remoteUrl is string {
@@ -43,6 +44,8 @@ export async function configureGitSignIn(input: {
   must(['--add', helperKey, credentialHelperCommand()]);
   must(['credential.useHttpPath', 'true']);
   must(['eigenpal.gitRemoteUrl', url]);
+  // Stored builds and CLI drafts are branches of the server's: not fetched, not listed.
+  hideInternalBranches(gitRoot, url);
   if (input.profile) must(['eigenpal.profile', input.profile]);
   else git(gitRoot, ['config', '--local', '--unset', 'eigenpal.profile']);
   try {
@@ -99,12 +102,20 @@ export function enableGitLfs(
   /** In a sparse clone: fetch only this folder's files (older git-lfs ignores the sparse checkout). */
   only?: string
 ): void {
-  const install = git(gitRoot, ['lfs', 'install', '--local'], { env });
-  if (!install.ok)
+  // Installing writes the clone's LFS hooks and needs no sign-in: run it without the credentials,
+  // so git keeps the hooks path (a call carrying credentials runs with hooks disabled).
+  const install = git(gitRoot, ['lfs', 'install', '--local'], { env: withoutGitAuth(env) });
+  if (!install.ok) {
+    if (!gitLfsInstalled()) throw gitLfsMissing('LFS was not turned on for this clone');
     throw new CliError(
-      'git_lfs_missing',
-      `git lfs install failed: ${install.stderr || 'no output'}`
+      'git_failed',
+      `Git LFS is installed, but \`git lfs install --local\` failed in ${gitRoot}: ${install.stderr || 'no output'}`,
+      {
+        hint: `Run \`git lfs install --local\` and then \`git lfs pull\` in ${gitRoot} to see what is wrong (often a hook of your own in .git/hooks), fix it, then run them again. The clone is there; only its dataset files are still LFS pointers.`,
+        next: ['git lfs install --local', 'git lfs pull'],
+      }
     );
+  }
   // Without an origin there is nothing to fetch yet.
   if (!gitText(gitRoot, ['remote', 'get-url', 'origin'])) return;
   const pull = git(gitRoot, ['lfs', 'pull', ...(only ? ['--include', `${only}/**`] : [])], {

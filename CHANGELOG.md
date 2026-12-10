@@ -1,5 +1,15 @@
 # @eigenpal/cli
 
+## 1.0.3
+
+### Patch Changes
+
+- 0cd5cd5: `eigenpal clone` and `eigenpal link` turn on Git LFS again when it is installed (they failed with "git lfs install failed: mkdir /dev/null" and left dataset files as LFS pointers), and say what failed instead of claiming Git LFS is missing. Studio links the CLI prints name the organization of the sign-in (`?org=<id>`), and Studio switches to that organization before it opens the page, so a link no longer opens another organization's project of the same name. `eigenpal routes` on an installation that does not promote says so with a hint; `eigenpal status` no longer matches an environment to a saved profile of another organization on the same server; the `eigenpal release` waiting line says it is waiting for the merged commit to go live; `eigenpal runs download <run> input/<field>/<name>` finds an input file by the name it was uploaded with, and a missing input lists the stored ones.
+- 5e4523b: `eigenpal datasets add` keeps a new dataset's files in Git LFS when the project's other datasets are (projects upgraded to 1.0 track each dataset with its own `.gitattributes`). `eigenpal clone`, `link` and `init` no longer fetch the server's stored-build and draft branches (`eigenpal-builds/...`, `eigenpal-dev/...`), so `git branch -r` lists only real branches.
+- 1ffe49e: `eigenpal run`, `eigenpal runs get` and `eigenpal eval` say when a queued run waits because no worker is running right now, instead of a plain "queued".
+- 9f5b417: `eigenpal variables set` now warns when a secret value was typed on the command line, where it may stay in your shell history: when the variable is a secret, or its name says it is one. Read secrets from a file (`@<path>`), from stdin (`-`) or at the hidden prompt (`--secret`).
+- 8afeccf: New `eigenpal webhooks` commands set up a workflow's webhook without Studio: `get`, `rotate` (create or replace the secret URL or bearer secret, printed once), `revoke`, `signing-secret set|clear` and `verify-token set|clear`. Secrets are read from a file or stdin, never from the command line.
+
 ## 1.0.0
 
 ### Major Changes

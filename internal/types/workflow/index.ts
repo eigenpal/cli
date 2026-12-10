@@ -224,6 +224,7 @@ export {
   webhookFilterEnvNames,
   webhookSigningSecretVariable,
   webhookTriggerIssues,
+  webhookVerifiesTwilio,
   type ResolvedWebhookHmac,
   type ResolvedWebhookTrigger,
   type WebhookAuthMode,

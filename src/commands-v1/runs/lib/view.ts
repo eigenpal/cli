@@ -433,6 +433,8 @@ function versionOf(run: Obj): {
 /** What a run that has not ended waits on, as the server reports it. */
 export interface RunWaitInfo {
   waitingForSandbox?: boolean;
+  /** Queued while no worker is running (EigenPal is being updated, or its worker is down). */
+  waitingForWorker?: boolean;
   /** Known only with the run's steps (`expand=steps`). */
   stepsStarted?: boolean;
   /** The review task a person must answer, when one holds the run. */
@@ -455,6 +457,7 @@ export function runWaitInfo(run: Obj): RunWaitInfo {
   const hasSteps = Array.isArray(run.steps);
   return {
     waitingForSandbox: obj(run.timing)?.waitingForSandbox === true,
+    waitingForWorker: obj(run.timing)?.waitingForWorker === true,
     stepsStarted: hasSteps ? stepRows(run).length > 0 : undefined,
     reviewTaskId: reviewTaskId(run),
     waits: hasSteps
@@ -472,6 +475,10 @@ export function waitedRunIds(info: RunWaitInfo): string[] {
   return [...new Set(ids)];
 }
 
+/** Why a queued run (or example) is not starting while no worker is running. */
+export const NO_WORKER =
+  'no worker is running right now (EigenPal is probably being updated); it starts when one is back';
+
 /**
  * What a run that has not ended is doing, in words: queued for a worker, queued for a code sandbox (every
  * sandbox busy: the run stays `running` on the server but none of its steps runs), starting (a worker has it,
@@ -479,6 +486,7 @@ export function waitedRunIds(info: RunWaitInfo): string[] {
  * workflow), or for a timer. Null once it ended.
  */
 export function waitingFor(state: string, run: RunWaitInfo = {}): string | null {
+  if (state === 'queued' && run.waitingForWorker) return `queued: ${NO_WORKER}`;
   if (state === 'queued') return 'queued: waiting for a worker';
   if (state === 'running' && run.waitingForSandbox)
     return 'queued: waiting for a code sandbox to run its steps in (every one is busy)';

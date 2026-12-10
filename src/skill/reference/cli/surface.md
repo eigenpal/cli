@@ -56,6 +56,13 @@ eigenpal reviews download <task> <file>
 eigenpal variables list
 eigenpal variables set <NAME> [value|@file|-]
 eigenpal variables delete <NAME>
+eigenpal webhooks get <automation>
+eigenpal webhooks rotate <automation>
+eigenpal webhooks revoke <automation>
+eigenpal webhooks signing-secret set <automation> [@file|-]
+eigenpal webhooks signing-secret clear <automation>
+eigenpal webhooks verify-token set <automation> [@file|-]
+eigenpal webhooks verify-token clear <automation>
 ```
 
 ## Organization and reference

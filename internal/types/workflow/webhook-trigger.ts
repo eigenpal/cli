@@ -38,11 +38,13 @@ export const WebhookHmacConfigSchema = z
     algorithm: z.enum(['sha256', 'sha1', 'sha512']).optional().describe('Default sha256.'),
     header: HeaderNameSchema.describe('Header carrying the signature.'),
     format: z
-      .enum(['plain', 'stripe', 'standard-webhooks'])
+      .enum(['plain', 'stripe', 'standard-webhooks', 'twilio'])
       .optional()
       .describe(
         'plain: one value with an optional prefix. stripe: t=<ts>,v1=<sig>[,v1=<sig>]. ' +
-          'standard-webhooks: space-separated v1,<base64> entries. Default plain.'
+          'standard-webhooks: space-separated v1,<base64> entries. ' +
+          'twilio: the signed payload is the public request URL plus the sorted form parameters ' +
+          '(signedPayload is ignored); needs SERVER_BASE_URL. Default plain.'
       ),
     prefix: z.string().max(32).optional().describe('Prefix before a plain value, e.g. sha256=.'),
     scheme: z
@@ -129,6 +131,14 @@ export const WEBHOOK_VERIFY_PRESETS = {
     signedPayload: '{id}.{timestamp}.{body}',
     idHeader: 'svix-id',
     timestamp: { header: 'svix-timestamp' },
+  },
+  /** Signs the public URL plus sorted form parameters, so the instance needs SERVER_BASE_URL. */
+  twilio: {
+    type: 'hmac',
+    algorithm: 'sha1',
+    header: 'x-twilio-signature',
+    format: 'twilio',
+    encoding: 'base64',
   },
 } as const satisfies Record<string, WebhookHmacConfig>;
 export type WebhookVerifyPreset = keyof typeof WEBHOOK_VERIFY_PRESETS;
@@ -448,6 +458,11 @@ export function resolveWebhookHmac(
   };
 }
 
+/** True when the trigger verifies Twilio signatures, which cover the public request URL. */
+export function webhookVerifiesTwilio(method: Pick<WebhookTriggerOptions, 'verify'>): boolean {
+  return !!method.verify && resolveWebhookHmac(method.verify).format === 'twilio';
+}
+
 /** Expand presets and defaults. The input must already satisfy the schema. */
 export function resolveWebhookTrigger(method: WebhookTriggerOptions): ResolvedWebhookTrigger {
   const challenge = method.challenge;
@@ -497,6 +512,7 @@ export const WEBHOOK_PROVIDER_PRESETS = {
     dedupe: { header: 'webhook-id' },
   },
   svix: { label: 'Svix', verify: 'svix', dedupe: { header: 'svix-id' } },
+  twilio: { label: 'Twilio', verify: 'twilio', dedupe: { header: 'i-twilio-idempotency-token' } },
   meta: { label: 'Meta (WhatsApp, Messenger)', verify: 'meta', challenge: 'meta' },
   'microsoft-graph': { label: 'Microsoft Graph', challenge: 'microsoft-graph' },
 } as const satisfies Record<

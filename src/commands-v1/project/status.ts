@@ -130,11 +130,29 @@ export const status = defineCommand({
 
 const normalize = (url: string) => url.replace(/\/+$/, '');
 
-function profileForUrl(url: string | null): string | null {
+/** The sign-in status runs with: an environment on its server is this organization, not just this URL. */
+interface CurrentSignIn {
+  baseUrl: string;
+  profile: string | null;
+  organizationId: string | null;
+}
+
+/**
+ * The saved profile for an environment's URL. On the server of the current sign-in it is that
+ * sign-in's own profile (or one of the same organization), never a profile of another organization
+ * on the same server.
+ */
+function profileForUrl(url: string | null, current: CurrentSignIn | null): string | null {
   if (!url) return null;
+  const here = current !== null && normalize(current.baseUrl) === normalize(url);
+  if (here && current.profile) return current.profile;
   try {
     const match = Object.entries(listProfiles().profiles)
       .filter(([, creds]) => creds.baseUrl && normalize(creds.baseUrl) === normalize(url))
+      .filter(
+        ([, creds]) =>
+          !here || (!!current.organizationId && creds.organizationId === current.organizationId)
+      )
       .map(([name]) => name)
       .sort();
     return match[0] ?? null;
@@ -260,6 +278,7 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
   };
 
   let auth: Record<string, unknown> | null = null;
+  let signedIn: CurrentSignIn | null = null;
   let client: ApiClient | null = resolved?.client ?? null;
   if (resolved) {
     try {
@@ -274,6 +293,11 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
         project?: { id: string; slug: string } | null;
       };
       server.reachable = true;
+      signedIn = {
+        baseUrl: serverUrl,
+        profile: resolved.profile?.name ?? null,
+        organizationId: check.organizationId ?? null,
+      };
       // No null that needs explaining: a profile only for a saved sign-in, a key project only for a
       // project key (keyScope says which).
       auth = {
@@ -439,7 +463,7 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
           branch: env.branch ?? null,
           path: env.folder === undefined ? null : env.folder || '.',
           release: releaseVersion(env.release),
-          profile: profileForUrl(env.url),
+          profile: profileForUrl(env.url, signedIn),
           request: env.request
             ? {
                 release: releaseVersion(env.request.version),

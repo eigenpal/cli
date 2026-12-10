@@ -42,6 +42,31 @@ export function carriesGitAuth(env: NodeJS.ProcessEnv): boolean {
   return false;
 }
 
+/**
+ * `env` without the HTTP headers `withGitConfig` added (other `GIT_CONFIG_*` entries kept), for a
+ * local git command that needs no sign-in and must run the user's hook setup, such as
+ * `git lfs install --local`, which writes hooks into the clone (with hooks disabled it fails on
+ * `mkdir /dev/null`).
+ */
+export function withoutGitAuth(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? '', 10);
+  const kept: Array<[string, string]> = [];
+  const out: NodeJS.ProcessEnv = { ...env };
+  for (let i = 0; i < (Number.isSafeInteger(count) ? count : 0); i++) {
+    const key = env[`GIT_CONFIG_KEY_${i}`] ?? '';
+    if (!/\.extraheader$/i.test(key)) kept.push([key, env[`GIT_CONFIG_VALUE_${i}`] ?? '']);
+    delete out[`GIT_CONFIG_KEY_${i}`];
+    delete out[`GIT_CONFIG_VALUE_${i}`];
+  }
+  if (!('GIT_CONFIG_COUNT' in env)) return out;
+  kept.forEach(([key, value], i) => {
+    out[`GIT_CONFIG_KEY_${i}`] = key;
+    out[`GIT_CONFIG_VALUE_${i}`] = value;
+  });
+  out.GIT_CONFIG_COUNT = String(kept.length);
+  return out;
+}
+
 function argsFor(args: string[], env: NodeJS.ProcessEnv): string[] {
   return carriesGitAuth(env) ? [...NO_HOOKS, ...args] : args;
 }

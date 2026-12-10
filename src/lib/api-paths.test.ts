@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { API_PREFIX, apiPath, resolveRequestUrl } from './api-paths';
-import { studioUrl } from './studio-url';
+import { setStudioOrganization, studioUrl } from './studio-url';
 
 describe('apiPath', () => {
   test('prefixes bare suffixes with /v1', () => {
@@ -69,6 +69,27 @@ describe('resolveRequestUrl', () => {
     expect(studioUrl('https://api.eigenpal.com', 'acme', '/runs')).toBe(
       'https://studio.eigenpal.com/acme/runs'
     );
+  });
+
+  test('a page of the signed-in installation names its organization, before the hash', () => {
+    setStudioOrganization('https://api.eigenpal.com', 'org_1');
+    try {
+      expect(studioUrl('https://api.eigenpal.com', 'acme', '/runs?selected=exec_1')).toBe(
+        'https://studio.eigenpal.com/acme/runs?selected=exec_1&org=org_1'
+      );
+      expect(studioUrl('https://api.eigenpal.com', 'acme', '/settings#releases')).toBe(
+        'https://studio.eigenpal.com/acme/settings?org=org_1#releases'
+      );
+      expect(studioUrl('https://api.eigenpal.com', 'acme', '')).toBe(
+        'https://studio.eigenpal.com/acme?org=org_1'
+      );
+      // Another installation (a promotion environment) is not this organization.
+      expect(studioUrl('https://eigenpal.example.com', 'acme', '/runs')).toBe(
+        'https://eigenpal.example.com/acme/runs'
+      );
+    } finally {
+      setStudioOrganization(null);
+    }
   });
 
   test('absolute URLs pass through unchanged', () => {

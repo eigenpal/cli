@@ -39,7 +39,7 @@ afterEach(() => {
 
 const run = (args: string[]) =>
   cli(['releases', ...args, '--project', 'finance-ops'], { home: home.home });
-const url = () => `${dev.url}/finance-ops/settings#releases`;
+const url = () => `${dev.url}/finance-ops/settings?org=org_1#releases`;
 
 describe('eigenpal releases list', () => {
   test('the table marks where each release is live, next to its number', async () => {

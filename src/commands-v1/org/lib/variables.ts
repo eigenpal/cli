@@ -189,6 +189,31 @@ async function target(
   return { rc, project: organization ? null : (rc.project?.ref ?? null) };
 }
 
+/** A name that says its value is a secret. */
+const SECRET_NAME = /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|ACCESS_KEY)(_|$)/;
+
+/**
+ * A value typed as an argument stays in the shell's history. `--secret` refuses one, but without it the
+ * variable can still be a secret (a replace keeps it one), or a new plain one may be meant as a secret.
+ * Warns, after the value is saved.
+ */
+function warnTypedSecret(ctx: HandlerContext, name: string, secret: boolean): void {
+  const arg = ctx.args.value;
+  if (typeof arg !== 'string' || arg === '-' || arg.startsWith('@')) return;
+  const fromFile = `\`eigenpal variables set ${name} @<path>\``;
+  if (secret)
+    warning(
+      'secret_value_in_history',
+      `${name} is a secret and its value was typed on the command line, so it may be in your shell history. Remove it there, or replace the secret. Next time read it from a file (${fromFile}) or from stdin (\`-\`).`
+    );
+  // `--no-secret` says it is not one.
+  else if (ctx.flags.secret === undefined && SECRET_NAME.test(name))
+    warning(
+      'secret_value_in_history',
+      `${name} looks like a secret, but it is saved as a plain variable whose value every list shows, and what you typed may be in your shell history. To keep it secret, run \`eigenpal variables set ${name} --secret\` and type the value at the prompt.`
+    );
+}
+
 /**
  * The value of `variables set`: the argument (`@file` reads a file, `-` stdin), or a hidden prompt
  * for a secret on a terminal. A secret never travels as a literal argument.
@@ -269,6 +294,7 @@ export async function setVariable(ctx: HandlerContext): Promise<void> {
     overrides: project && other ? ('organization' as const) : null,
     overriddenBy: !project && rc.project && other ? ('project' as const) : null,
   };
+  warnTypedSecret(ctx, name, record.secret);
   const changed = saved.changed !== false;
   const precedence = record.overrides
     ? ` It overrides the organization value of ${name} for the automations of ${record.project ?? 'this project'}; the organization value stays for other projects.`

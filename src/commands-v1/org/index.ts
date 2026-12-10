@@ -10,10 +10,12 @@ import { reviewsCommands } from './reviews';
 import { routesCommands } from './routes';
 import { skillCommands } from './skill';
 import { variablesCommands } from './variables';
+import { webhooksCommands } from './webhooks';
 
 export const orgCommands = [
   ...reviewsCommands,
   ...variablesCommands,
+  ...webhooksCommands,
   projectsList,
   modelsList,
   ...emailServersCommands,

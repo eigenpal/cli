@@ -98,6 +98,30 @@ const SNIPPET =
   ".defineEvaluator('fields', exactDiff({ select: (output) => output })).defineEvalPass(weightedScore({ weights: { fields: 1 }, threshold: 1 }))";
 
 describe('run', () => {
+  test('a Studio link names the organization of the sign-in, so it opens there', async () => {
+    // Dogfood 1.0 #2: every organization has a project `default`, so `/default/runs` opened in the
+    // organization the browser last used.
+    liveAutomation();
+    on('POST', '/v1/runs', { id: 'exec_1', state: 'queued' });
+    on('GET', '/v1/runs/exec_1', run('succeeded'));
+    on('GET', /\/v1\/runs\/exec_1\/events/, { data: [], nextCursor: null });
+    const r = await server.run(
+      [
+        'run',
+        'payment-review@live',
+        '--input',
+        'amount=1',
+        '--input',
+        'currency=EUR',
+        '--project',
+        'finance-ops',
+      ],
+      { env: { NO_COLOR: '1', EIGENPAL_ORGANIZATION_ID: 'org_finance' } }
+    );
+    expect(r.exitCode).toBe(0);
+    expect(r.json().url).toBe(`${server.url}/finance-ops/runs?selected=exec_1&org=org_finance`);
+  });
+
   test('a live run waits, types --input pairs and the short form, prints the run record', async () => {
     liveAutomation();
     on('POST', '/v1/runs', { id: 'exec_1', state: 'queued' });
@@ -634,12 +658,19 @@ describe('run', () => {
     on('GET', '/v1/runs/exec_1', () => ({ body: current }));
     const sandboxWait = run('running', { steps: [] });
     (sandboxWait.timing as Obj).waitingForSandbox = true;
+    // Queued while no worker runs (a release stopped it): says so instead of a plain "queued".
+    const noWorker = run('queued');
+    (noWorker.timing as Obj).waitingForWorker = true;
     for (const [body, waits] of [
       [run('running'), 'running its steps'],
       [sandboxWait, 'queued: waiting for a code sandbox to run its steps in (every one is busy)'],
       [
         run('running', { steps: [] }),
         'starting: a worker is preparing the run, no step has started',
+      ],
+      [
+        noWorker,
+        'queued: no worker is running right now (EigenPal is probably being updated); it starts when one is back',
       ],
       [run('queued'), 'queued: waiting for a worker'],
     ] as const) {
@@ -1546,6 +1577,34 @@ describe('runs', () => {
     const missing = await cli(['runs', 'download', 'exec_1', 'nope.txt']);
     expect(missing.exitCode).toBe(5);
     expect(missing.json()).toMatchObject({ error: { hint: 'Its files are: report/report.txt.' } });
+  });
+
+  test('download takes an input file by the name it was uploaded with, and lists the stored ones', async () => {
+    on('GET', '/v1/runs/exec_1', run('succeeded'));
+    on('GET', '/v1/runs/exec_1/artifacts', {
+      nextCursor: null,
+      data: [
+        { name: 'Invoice 7.pdf', path: 'input/document/file_91z-Invoice 7.pdf', role: 'input' },
+      ],
+    });
+    on(
+      'GET',
+      /\/v1\/runs\/exec_1\/artifacts\/input\/document\/file_91z-Invoice/,
+      () => new Response('pdf')
+    );
+    const r = await cli(['runs', 'download', 'exec_1', 'input/document/Invoice 7.pdf']);
+    expect(r.exitCode).toBe(0);
+    expect(r.json().files).toEqual([
+      expect.objectContaining({ path: 'input/document/file_91z-Invoice 7.pdf', bytes: 3 }),
+    ]);
+    const missing = await cli(['runs', 'download', 'exec_1', 'input/document/other.pdf']);
+    expect(missing.exitCode).toBe(5);
+    expect(missing.json()).toMatchObject({
+      error: {
+        message: 'Run exec_1 has no input file input/document/other.pdf.',
+        hint: 'Its input files are: input/document/file_91z-Invoice 7.pdf.',
+      },
+    });
   });
 
   test('compare lists leaf differences; --exit-code exits 1 when they differ', async () => {

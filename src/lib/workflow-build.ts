@@ -1,7 +1,7 @@
 /**
  * The local build of a project's SDK 1.0.0 workflows, for the commands that read a workflow without running it
  * (`ls`, `describe`, the input flags of `run`, `dev`, `eval`): one bundle for the project, and what `describe()`
- * gives for every workflow (its manifest). It is the local build (`lib/build-artifact.ts`), without the files.
+ * gives for every workflow (its manifest). The server build stores the same manifests (`project/workflows/<name>/manifest.json`).
  *
  * Nothing runs locally (spec B.9): a run of local source uploads the working tree as a draft and the server
  * builds and runs it (`prepareDevRun`).

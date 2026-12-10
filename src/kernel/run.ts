@@ -7,6 +7,7 @@ import { Command, CommanderError, InvalidArgumentError, Option } from 'commander
 import { relative } from 'node:path';
 import { getProcessEnv } from '../env';
 import { setRegistrySignIn } from '../lib/package-registry';
+import { setStudioOrganization } from '../lib/studio-url';
 import { CLI_VERSION } from '../lib/telemetry';
 import { setJsonMode as setLegacyJsonMode, setQuiet as setLegacyQuiet } from '../lib/ui';
 import { signInOf } from './context';
@@ -465,6 +466,7 @@ export async function runCli(tokens: string[], options: RunOptions = {}): Promis
   const commands = options.commands ?? defaultCommands?.() ?? [];
   setTerminal(options.terminal);
   resetOutput({});
+  setStudioOrganization(null);
   let stdoutBytes = 0;
   let stderrBytes = 0;
   const out = process.stdout.write.bind(process.stdout);

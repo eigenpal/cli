@@ -134,73 +134,130 @@ export function testSummary(output: string): string {
   return picked.join('; ') || 'The test script printed nothing.';
 }
 
+/**
+ * What one check adds to the report: its entries in `checks` (none, one, or one per script), its
+ * diagnostics, and the automations it checked. `checkProject` concatenates the parts in order.
+ */
+type CheckPart = {
+  checks: ProjectReport['checks'];
+  diagnostics: Diagnostic[];
+  automations: ProjectReport['automations'];
+};
+
+function emptyPart(): CheckPart {
+  return { checks: [], diagnostics: [], automations: [] };
+}
+
+/** An error diagnostic from a thrown value or a message. */
+function fail(part: CheckPart, code: string, error: unknown, file?: string) {
+  part.diagnostics.push({
+    code,
+    severity: 'error',
+    message: error instanceof Error ? error.message : String(error),
+    file,
+  });
+}
+
 export async function checkProject(repo: RepoContext, config?: CliConfig, opts: CheckOptions = {}) {
-  const diagnostics: Diagnostic[] = repo.diagnostics.map((d) => ({
+  const discovery: Diagnostic[] = repo.diagnostics.map((d) => ({
     code: d.code,
     severity: 'error',
     message: d.message,
     file: d.paths[0],
   }));
-  const checks: ProjectReport['checks'] = [];
-  const details = new Map<string, LocalDetails>();
-  const automations: ProjectReport['automations'] = [];
-  const failure = (code: string, error: unknown, file?: string) =>
-    diagnostics.push({
-      code,
-      severity: 'error',
-      message: error instanceof Error ? error.message : String(error),
-      file,
-    });
+  const configPart = await checkConfig(repo);
+  const typescript = await checkTypescript(repo);
+  const scripts = await checkScripts(repo, opts);
+  const workflows = await checkWorkflows(repo);
+  const agents = await checkAgents(repo, config);
+  const files = checkImportedFiles(repo, workflows, agents.sources);
+  const dependencies = checkWorkflowDependencies(repo, workflows.manifests, config, opts);
+  const parts = [configPart, typescript, scripts, workflows, agents, files, dependencies];
+  if (opts.connected) parts.push(await checkInstance(config, dependencies.remote));
+
+  const checks = parts.flatMap((part) => part.checks);
+  const automations = parts.flatMap((part) => part.automations);
+  const diagnostics = [...discovery, ...parts.flatMap((part) => part.diagnostics)];
+  const failed =
+    diagnostics.some((d) => d.severity === 'error') || checks.some((c) => c.status === 'failed');
+  const incomplete =
+    checks.some((c) => c.status === 'skipped') || automations.some((a) => a.status === 'skipped');
+  const report: ProjectReport = {
+    ok: !failed && !incomplete,
+    status: failed ? 'failed' : incomplete ? 'incomplete' : 'passed',
+    scope: opts.connected ? 'connected' : 'local',
+    checks,
+    automations,
+    diagnostics,
+  };
+  return { report, details: agents.details };
+}
+
+/** `eigenpal.config.ts` loads, and the server can read it as text (one static object). */
+async function checkConfig(repo: RepoContext): Promise<CheckPart> {
+  const part = emptyPart();
   try {
     await loadRootConfig(repo.root);
     // The server reads the config as text, never running it: it must be one static object.
     const problem = staticConfigProblem(readFileSync(join(repo.root, ROOT_CONFIG_FILE), 'utf8'));
-    if (problem) failure('EP_CONFIG', new Error(problem), ROOT_CONFIG_FILE);
+    if (problem) fail(part, 'EP_CONFIG', new Error(problem), ROOT_CONFIG_FILE);
   } catch (error) {
-    failure('EP_CONFIG', error, ROOT_CONFIG_FILE);
+    fail(part, 'EP_CONFIG', error, ROOT_CONFIG_FILE);
   }
+  return part;
+}
 
-  // Run once for the complete project, including helper and test files. Never filter
-  // compiler output to entry files: imported modules are part of the contract.
+/**
+ * The whole project type checks with its own TypeScript, helper and test files included. Compiler output
+ * is never filtered to entry files: imported modules are part of the contract.
+ */
+async function checkTypescript(repo: RepoContext): Promise<CheckPart> {
+  const part = emptyPart();
   const hasManifest = existsSync(join(repo.root, 'package.json'));
   // The server build type checks with the project's own TypeScript only, so
   // check does too. A folder without package.json gets the SDK and TypeScript
   // from the monorepo when the CLI runs there (tests); a real project always
   // has a package.json, and anywhere else it fails to build.
   if (!(await locksTypescript(repo.root)) && (hasManifest || !monorepoSdk())) {
-    diagnostics.push({
+    part.diagnostics.push({
       code: 'EP_TYPESCRIPT',
       severity: 'error',
       message: NEEDS_TYPESCRIPT,
       ...(hasManifest ? { file: 'package.json' } : {}),
     });
-    checks.push({ name: 'typescript', status: 'failed' });
-  } else {
-    try {
-      const result = await typecheckProject(repo.root);
-      if (!result) throw new Error(NEEDS_TYPESCRIPT);
-      for (const { code, message, ...where } of result.diagnostics)
-        diagnostics.push({ code, severity: 'error', message, ...where });
-      checks.push({ name: 'typescript', status: result.ok ? 'passed' : 'failed' });
-    } catch (error) {
-      failure('EP_TYPESCRIPT', error);
-      checks.push({ name: 'typescript', status: 'failed' });
-    }
+    part.checks.push({ name: 'typescript', status: 'failed' });
+    return part;
   }
+  try {
+    const result = await typecheckProject(repo.root);
+    if (!result) throw new Error(NEEDS_TYPESCRIPT);
+    for (const { code, message, ...where } of result.diagnostics)
+      part.diagnostics.push({ code, severity: 'error', message, ...where });
+    part.checks.push({ name: 'typescript', status: result.ok ? 'passed' : 'failed' });
+  } catch (error) {
+    fail(part, 'EP_TYPESCRIPT', error);
+    part.checks.push({ name: 'typescript', status: 'failed' });
+  }
+  return part;
+}
 
-  // Execute only the project's explicitly configured lint command. Tests are
-  // opt-in because integration suites may call real providers or external systems.
+/**
+ * The project's own `lint` script, and its `test` script with `--tests`. Tests are opt-in because
+ * integration suites may call real providers or external systems.
+ */
+async function checkScripts(repo: RepoContext, opts: CheckOptions): Promise<CheckPart> {
+  const part = emptyPart();
   let scripts: Record<string, string> = {};
   try {
     scripts = JSON.parse(await readFile(join(repo.root, 'package.json'), 'utf8')).scripts ?? {};
   } catch (error) {
     if (existsSync(join(repo.root, 'package.json')))
-      failure('EP_PACKAGE_JSON', error, 'package.json');
+      fail(part, 'EP_PACKAGE_JSON', error, 'package.json');
   }
   for (const name of ['lint', ...(opts.tests ? ['test'] : [])]) {
     if (!scripts[name]) {
       if (name === 'test')
-        checks.push({
+        part.checks.push({
           name,
           status: 'skipped',
           code: 'tests_missing',
@@ -209,7 +266,8 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
       continue;
     }
     if (/\beigenpal\s+(?:check|build)\b/.test(scripts[name]!)) {
-      failure(
+      fail(
+        part,
         'EP_RECURSIVE_CHECK',
         `${name} invokes eigenpal check/build recursively`,
         'package.json'
@@ -223,7 +281,7 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
       result.status === 0 &&
       foundNoTests(`${result.stdout}\n${result.stderr}`)
     ) {
-      checks.push({
+      part.checks.push({
         name,
         status: 'skipped',
         code: 'tests_none',
@@ -231,21 +289,34 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
       });
       continue;
     }
-    checks.push({
+    part.checks.push({
       name,
       status: result.status === 0 ? 'passed' : 'failed',
       ...(name === 'test' ? { message: testSummary(`${result.stdout}\n${result.stderr}`) } : {}),
     });
     if (result.status !== 0)
-      failure(
+      fail(
+        part,
         `EP_${name.toUpperCase()}`,
         [result.stdout, result.stderr, result.error?.message].filter(Boolean).join('\n') ||
           `${name} failed`
       );
   }
+  return part;
+}
 
-  // SDK 1.0.0 workflows: the text rules of eigenpal check, then the project bundle must load and describe
-  // every workflow. Nothing is compiled to a definition any more.
+type WorkflowsPart = CheckPart & {
+  manifests: Record<string, WorkflowManifest>;
+  /** The project files each workflow imports as references, project-relative (`ProjectBundle.projectFiles`). */
+  filesBy: Record<string, string[]>;
+};
+
+/**
+ * SDK 1.0.0 workflows: the text rules of eigenpal check, then the project bundle must load and describe
+ * every workflow. Nothing is compiled to a definition any more.
+ */
+async function checkWorkflows(repo: RepoContext): Promise<WorkflowsPart> {
+  const part: WorkflowsPart = { ...emptyPart(), manifests: {}, filesBy: {} };
   const workflowFiles: Record<string, string> = {};
   for (const automation of repo.automations) {
     if (automation.kind !== 'workflow') continue;
@@ -254,10 +325,10 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
     try {
       findings = checkWorkflowSource(await readFile(file, 'utf8'), file);
     } catch (e) {
-      failure('EP_CHECK', e, automation.entry);
+      fail(part, 'EP_CHECK', e, automation.entry);
     }
     for (const f of findings)
-      diagnostics.push({
+      part.diagnostics.push({
         code:
           f.severity === 'locked'
             ? 'EP_STUDIO_READ_ONLY'
@@ -269,7 +340,7 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
       });
     const bad = findings.some((f) => f.severity === 'error');
     if (!bad) workflowFiles[automation.name] = file;
-    automations.push({
+    part.automations.push({
       name: automation.name,
       kind: automation.kind,
       ok: !bad,
@@ -277,69 +348,73 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
       ...(bad ? { error: 'eigenpal check found errors' } : {}),
     });
   }
-  let manifests: Record<string, WorkflowManifest> = {};
-  // The project files each workflow imports as references, project-relative (`ProjectBundle.projectFiles`).
-  let workflowProjectFiles: string[] = [];
-  let workflowFilesBy: Record<string, string[]> = {};
-  if (Object.keys(workflowFiles).length) {
-    const out = await mkdtemp(join(tmpdir(), 'eigenpal-check-bundle-'));
-    try {
-      const installed = existsSync(
-        join(repo.root, 'node_modules/@eigenpal/automations/package.json')
-      );
-      const sdk = installed ? undefined : monorepoSdk();
-      const built = await bundleProject(repo.root, {
-        outDir: out,
-        workflows: workflowFiles,
-        agents: {},
-        check: false,
-        // A check reads the project; it never reinstalls the author's node_modules.
-        compile: { install: installIfOutdated },
-        ...(sdk ? { sdkSource: dirname(sdk) } : {}),
-      });
-      manifests = built.manifests as Record<string, WorkflowManifest>;
-      workflowFilesBy = Object.fromEntries(
-        Object.entries(built.projectFiles).map(([id, files]) => [
-          id,
-          files.map((file) => relative(repo.root, file).split(sep).join('/')),
-        ])
-      );
-      workflowProjectFiles = Object.values(workflowFilesBy).flat();
-      checks.push({ name: 'bundle', status: 'passed' });
-    } catch (e) {
-      failure('EP_BUNDLE', e);
-      checks.push({ name: 'bundle', status: 'failed' });
-    } finally {
-      await rm(out, { recursive: true, force: true });
-    }
+  if (!Object.keys(workflowFiles).length) return part;
+  const out = await mkdtemp(join(tmpdir(), 'eigenpal-check-bundle-'));
+  try {
+    const installed = existsSync(
+      join(repo.root, 'node_modules/@eigenpal/automations/package.json')
+    );
+    const sdk = installed ? undefined : monorepoSdk();
+    const built = await bundleProject(repo.root, {
+      outDir: out,
+      workflows: workflowFiles,
+      agents: {},
+      check: false,
+      // A check reads the project; it never reinstalls the author's node_modules.
+      compile: { install: installIfOutdated },
+      ...(sdk ? { sdkSource: dirname(sdk) } : {}),
+    });
+    part.manifests = built.manifests as Record<string, WorkflowManifest>;
+    part.filesBy = Object.fromEntries(
+      Object.entries(built.projectFiles).map(([id, files]) => [
+        id,
+        files.map((file) => relative(repo.root, file).split(sep).join('/')),
+      ])
+    );
+    part.checks.push({ name: 'bundle', status: 'passed' });
+  } catch (e) {
+    fail(part, 'EP_BUNDLE', e);
+    part.checks.push({ name: 'bundle', status: 'failed' });
+  } finally {
+    await rm(out, { recursive: true, force: true });
   }
+  return part;
+}
 
-  // What each agent imports, as the build captures it (its imported files and skill folders included).
-  const agentSources: string[][] = [];
+type AgentsPart = CheckPart & {
+  /** What each agent imports, as the build captures it (its imported files and skill folders included). */
+  sources: string[][];
+  /** The server's compile of each agent, by entry. */
+  details: Map<string, LocalDetails>;
+};
+
+/** Agents (and other non-workflow automations): what the build packages with them, and the server's compile. */
+async function checkAgents(repo: RepoContext, config?: CliConfig): Promise<AgentsPart> {
+  const part: AgentsPart = { ...emptyPart(), sources: [], details: new Map() };
   for (const automation of repo.automations) {
     if (automation.kind === 'workflow') continue;
     // Compiling an agent needs the server, but what the build packages with it does not: an import
     // the build would refuse (a file outside the project) fails here, signed in or not.
     try {
-      agentSources.push(
+      part.sources.push(
         captureAgentSourceFiles(join(repo.root, automation.dir), 'agent.ts', {
           projectRoot: repo.root,
         }).projectFiles
       );
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
-      automations.push({
+      part.automations.push({
         name: automation.name,
         kind: automation.kind,
         ok: false,
         status: 'failed',
         error,
       });
-      failure('EP_COMPILE', error, automation.entry);
+      fail(part, 'EP_COMPILE', error, automation.entry);
       continue;
     }
     if (automation.kind === 'agent' && !config) {
-      automations.push({
+      part.automations.push({
         name: automation.name,
         kind: automation.kind,
         ok: false,
@@ -353,7 +428,7 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
     // that answers "Name a project": then the agent is not checked, and the warning says so.
     const detail = await localDetails(repo, automation, config);
     if (!config?.project && detail.error && /name a project/i.test(detail.error)) {
-      automations.push({
+      part.automations.push({
         name: automation.name,
         kind: automation.kind,
         ok: false,
@@ -362,10 +437,10 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
       });
       continue;
     }
-    details.set(automation.entry, detail);
+    part.details.set(automation.entry, detail);
     if (detail.unavailable) {
       // Not a fault of the source: the server could not compile it, so it is not checked.
-      automations.push({
+      part.automations.push({
         name: automation.name,
         kind: automation.kind,
         ok: false,
@@ -376,47 +451,72 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
       continue;
     }
     const error = detail.error;
-    automations.push({
+    part.automations.push({
       name: automation.name,
       kind: automation.kind,
       ok: !error,
       status: error ? 'failed' : 'passed',
       ...(error ? { error } : {}),
     });
-    if (error) failure('EP_COMPILE', error, automation.entry);
+    if (error) fail(part, 'EP_COMPILE', error, automation.entry);
   }
+  return part;
+}
 
-  // The project files workflows and agents import, as the server build checks them: each within the size
-  // a build stores, a skill in a folder of its own; a File template a .docx or .xlsx; instructions
-  // text files within the characters an AI step or agent takes.
+/**
+ * The project files workflows and agents import, as the server build checks them: each within the size
+ * a build stores, a skill in a folder of its own; a File template a .docx or .xlsx; instructions
+ * text files within the characters an AI step or agent takes.
+ */
+function checkImportedFiles(
+  repo: RepoContext,
+  workflows: Pick<WorkflowsPart, 'manifests' | 'filesBy'>,
+  agentSources: string[][]
+): CheckPart {
+  const part = emptyPart();
   for (const error of projectFileEntries(
     repo.root,
     importedProjectFiles(
-      [...workflowProjectFiles, ...agentSources.flat()].filter((file) => !file.startsWith('../'))
+      [...Object.values(workflows.filesBy).flat(), ...agentSources.flat()].filter(
+        (file) => !file.startsWith('../')
+      )
     )
   ).errors)
-    failure('EP_COMPILE', new Error(error.message), error.file);
+    fail(part, 'EP_COMPILE', new Error(error.message), error.file);
   for (const automation of repo.automations) {
-    const manifest = manifests[automation.name];
+    const manifest = workflows.manifests[automation.name];
     if (automation.kind !== 'workflow') continue;
-    for (const message of workflowSkillProblems(workflowFilesBy[automation.name] ?? []))
-      failure('EP_COMPILE', new Error(message), automation.entry);
+    for (const message of workflowSkillProblems(workflows.filesBy[automation.name] ?? []))
+      fail(part, 'EP_COMPILE', new Error(message), automation.entry);
     if (!manifest) continue;
     for (const message of projectFileProblems(manifest, (path) => readProjectText(repo.root, path)))
-      failure('EP_COMPILE', new Error(message), automation.entry);
+      fail(part, 'EP_COMPILE', new Error(message), automation.entry);
   }
+  return part;
+}
 
-  // What a workflow invokes outside this repository: another project's workflow, a workflow or an agent
-  // that exists only on the instance. `eigenpal check`'s rules refuse a local target that is not there.
-  const graphBefore = diagnostics.length;
+type RemoteInvoke = { entry: string; step: string; target: string };
+
+/**
+ * What a workflow invokes outside this repository: another project's workflow, a workflow or an agent
+ * that exists only on the instance. `eigenpal check`'s rules refuse a local target that is not there.
+ * With `--connected` and a sign-in, the targets to look up on the instance are returned in `remote`.
+ */
+function checkWorkflowDependencies(
+  repo: RepoContext,
+  manifests: Record<string, WorkflowManifest>,
+  config: CliConfig | undefined,
+  opts: CheckOptions
+): CheckPart & { remote: RemoteInvoke[] } {
+  const part = emptyPart();
   let graphIncomplete = false;
-  const remote: Array<{ entry: string; step: string; target: string }> = [];
+  const remote: RemoteInvoke[] = [];
   for (const automation of repo.automations) {
     const manifest = manifests[automation.name];
     if (automation.kind !== 'workflow' || !manifest) continue;
     // A target without a name cannot start, here or on the instance; the server build refuses it too.
     for (const { field, message } of unloadableSchemas(manifest))
-      diagnostics.push({
+      part.diagnostics.push({
         code: 'EP_SCHEMA_UNLOADABLE',
         severity: 'error',
         file: automation.entry,
@@ -425,7 +525,7 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
       });
     const nameless = unresolvedInvokes(manifest);
     for (const { step, message } of nameless)
-      diagnostics.push({
+      part.diagnostics.push({
         code: 'EP_INVOKE_TARGET_UNNAMED',
         severity: 'error',
         file: automation.entry,
@@ -450,7 +550,7 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
         continue;
       }
       graphIncomplete = true;
-      diagnostics.push({
+      part.diagnostics.push({
         code: target.startsWith('agents.')
           ? 'EP_AGENT_CONTRACT_UNRESOLVED'
           : 'EP_INSTANCE_REQUIRED',
@@ -461,58 +561,52 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
       });
     }
   }
-  checks.push({
+  part.checks.push({
     name: 'workflow-dependencies',
-    status: diagnostics.slice(graphBefore).some((d) => d.severity === 'error')
+    status: part.diagnostics.some((d) => d.severity === 'error')
       ? 'failed'
       : graphIncomplete
         ? 'skipped'
         : 'passed',
   });
+  return { ...part, remote };
+}
 
-  if (opts.connected) {
-    if (!config)
-      checks.push({
-        name: 'instance',
-        status: 'skipped',
-        message: 'Sign in to validate against the instance',
-      });
-    else {
-      const client = new ApiClient(config);
-      let passed = true;
-      for (const { entry, step, target } of remote) {
-        const path = target.replace(/^agents\./, '');
-        try {
-          await client.get(`/v1/automations/${encodeURIComponent(path.split('@')[0]!)}`);
-        } catch (error) {
-          passed = false;
-          if (error instanceof ApiError && error.status === 404)
-            diagnostics.push({
-              code: 'EP_INVOKE_TARGET_NOT_FOUND',
-              severity: 'error',
-              file: entry,
-              field: step,
-              message: `${step} invokes ${target}, which is neither in this repository nor on the instance.`,
-            });
-          else failure('EP_INSTANCE', error, entry);
-        }
-      }
-      checks.push({ name: 'instance', status: passed ? 'passed' : 'failed' });
+/** With `--connected`: every invoked target that is not in this repository exists on the instance. */
+async function checkInstance(
+  config: CliConfig | undefined,
+  remote: readonly RemoteInvoke[]
+): Promise<CheckPart> {
+  const part = emptyPart();
+  if (!config) {
+    part.checks.push({
+      name: 'instance',
+      status: 'skipped',
+      message: 'Sign in to validate against the instance',
+    });
+    return part;
+  }
+  const client = new ApiClient(config);
+  let passed = true;
+  for (const { entry, step, target } of remote) {
+    const path = target.replace(/^agents\./, '');
+    try {
+      await client.get(`/v1/automations/${encodeURIComponent(path.split('@')[0]!)}`);
+    } catch (error) {
+      passed = false;
+      if (error instanceof ApiError && error.status === 404)
+        part.diagnostics.push({
+          code: 'EP_INVOKE_TARGET_NOT_FOUND',
+          severity: 'error',
+          file: entry,
+          field: step,
+          message: `${step} invokes ${target}, which is neither in this repository nor on the instance.`,
+        });
+      else fail(part, 'EP_INSTANCE', error, entry);
     }
   }
-  const failed =
-    diagnostics.some((d) => d.severity === 'error') || checks.some((c) => c.status === 'failed');
-  const incomplete =
-    checks.some((c) => c.status === 'skipped') || automations.some((a) => a.status === 'skipped');
-  const report: ProjectReport = {
-    ok: !failed && !incomplete,
-    status: failed ? 'failed' : incomplete ? 'incomplete' : 'passed',
-    scope: opts.connected ? 'connected' : 'local',
-    checks,
-    automations,
-    diagnostics,
-  };
-  return { report, details };
+  part.checks.push({ name: 'instance', status: passed ? 'passed' : 'failed' });
+  return part;
 }
 
 /**

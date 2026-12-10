@@ -8,6 +8,7 @@ import {
   experimentState,
   experimentView,
   FINAL_STATES,
+  NO_WORKER,
   obj,
   runState,
   runWaitInfo,
@@ -145,14 +146,24 @@ export async function pendingRunsLine(client: ApiClient, detail: Obj): Promise<s
     .filter((run) => run.outcome === 'pending' && typeof run.id === 'string')
     .slice(0, 10);
   if (runs.length === 0) return null;
-  const counts = { worker: 0, sandbox: 0, starting: 0, running: 0, person: 0, child: 0, other: 0 };
+  const counts = {
+    noWorker: 0,
+    worker: 0,
+    sandbox: 0,
+    starting: 0,
+    running: 0,
+    person: 0,
+    child: 0,
+    other: 0,
+  };
   for (const run of runs) {
     const record = (await client
       .get(`/v1/runs/${encodeURIComponent(String(run.id))}`, { expand: 'steps' })
       .catch(() => null)) as Obj | null;
     if (!record) continue;
     const state = runState(record);
-    if (state === 'queued') counts.worker++;
+    if (state === 'queued' && obj(record.timing)?.waitingForWorker === true) counts.noWorker++;
+    else if (state === 'queued') counts.worker++;
     else if (state === 'waiting') {
       // An evaluation simulates reviews: a waiting example usually waits for a run it started (an agent).
       const info = runWaitInfo(record);
@@ -165,6 +176,7 @@ export async function pendingRunsLine(client: ApiClient, detail: Obj): Promise<s
     else counts.running++;
   }
   const parts = [
+    counts.noWorker ? `${counts.noWorker} queued: ${NO_WORKER}` : null,
     counts.worker ? `${counts.worker} queued for a worker` : null,
     counts.sandbox
       ? `${counts.sandbox} queued for a code sandbox to run their steps in (every one is busy)`

@@ -109,6 +109,26 @@ async function lookupRoute(client: ApiClient, name: string): Promise<RouteView |
   }
 }
 
+/** The installation has no promotion (EigenPal Cloud, or no promotion block): there are no routes to show or change. */
+function withPromotion(handler: (ctx: HandlerContext) => Promise<void>) {
+  return async (ctx: HandlerContext): Promise<void> => {
+    try {
+      await handler(ctx);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'promotion_disabled')
+        throw new CliError(
+          'conflict',
+          'This installation does not promote, so it has no promotion routes.',
+          {
+            hint: 'Promotion routes are for self-hosted installations that promote projects between environments (a promotion block in the installation settings). Here a project goes live with `eigenpal release`.',
+            next: ['eigenpal status'],
+          }
+        );
+      throw err;
+    }
+  };
+}
+
 function notFound(name: string): CliError {
   return new CliError('not_found', `There is no route "${name}".`, {
     hint: 'See the routes with `eigenpal routes list`.',
@@ -116,7 +136,7 @@ function notFound(name: string): CliError {
   });
 }
 
-export async function listRoutes(ctx: HandlerContext): Promise<void> {
+export const listRoutes = withPromotion(async (ctx: HandlerContext): Promise<void> => {
   const rc = await resolveContext(ctx);
   const body = await readRouteList(rc.client);
   const envs = body.path?.map((p) => p.name) ?? [
@@ -155,15 +175,15 @@ export async function listRoutes(ctx: HandlerContext): Promise<void> {
         }
       : {}),
   });
-}
+});
 
-export async function getRoute(ctx: HandlerContext): Promise<void> {
+export const getRoute = withPromotion(async (ctx: HandlerContext): Promise<void> => {
   const rc = await resolveContext(ctx);
   const name = String(ctx.args.route);
   const route = await lookupRoute(rc.client, name);
   if (!route) throw notFound(name);
   emitRecord(routeRecord(rc.baseUrl, route), { title: route.name });
-}
+});
 
 /** The environments of a `--config` document: `{environments: [...]}` (what `get --json` prints) or the array. */
 function environmentsOf(doc: unknown): unknown[] {
@@ -199,7 +219,7 @@ function refusal(name: string, issues: RoutePlan['plan']['issues']): CliError {
   });
 }
 
-export async function setRoute(ctx: HandlerContext): Promise<void> {
+export const setRoute = withPromotion(async (ctx: HandlerContext): Promise<void> => {
   const name = String(ctx.args.name);
   const environments = environmentsOf(readJsonValue(String(ctx.flags.config), '--config'));
   const rc = await resolveContext(ctx);
@@ -238,9 +258,9 @@ export async function setRoute(ctx: HandlerContext): Promise<void> {
       next: [`eigenpal routes get ${name}`],
     }
   );
-}
+});
 
-export async function deleteRoute(ctx: HandlerContext): Promise<void> {
+export const deleteRoute = withPromotion(async (ctx: HandlerContext): Promise<void> => {
   const name = String(ctx.args.route);
   const rc = await resolveContext(ctx);
   const route = await lookupRoute(rc.client, name);
@@ -259,4 +279,4 @@ export async function deleteRoute(ctx: HandlerContext): Promise<void> {
     { name, deleted: true },
     { changed: true, message: `Deleted route ${name}.`, next: LIST_NEXT }
   );
-}
+});

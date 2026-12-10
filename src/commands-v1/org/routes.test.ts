@@ -110,6 +110,21 @@ describe('routes list and get', () => {
     expect(r.doc()).toMatchSnapshot();
   });
 
+  test('an installation that does not promote says so, with a hint that names what to do', async () => {
+    const off = () => ({
+      status: 409,
+      body: { code: 'promotion_disabled', message: 'This installation does not promote.' },
+    });
+    server = fakeServer({ 'GET /v1/promotion': off, 'GET /v1/promotion/routes': off });
+    const r = await server.run(['routes', 'list']);
+    expect(r.exitCode).toBe(6);
+    const error = (r.doc() as { error: { message: string; hint: string } }).error;
+    expect(error.message).toBe(
+      'This installation does not promote, so it has no promotion routes.'
+    );
+    expect(error.hint).toContain('eigenpal release');
+  });
+
   test('an unknown route exits 5', async () => {
     server = fakeServer({});
     const r = await server.run(['routes', 'get', 'nope']);

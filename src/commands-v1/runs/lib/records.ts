@@ -464,6 +464,26 @@ function safeRelative(path: string): string {
   return rel;
 }
 
+/**
+ * The input file `want` names: its stored path, or the name it was uploaded with (a stored input is
+ * `input/<field>/file_<id>-<name>`), when exactly one file of that folder has that name.
+ */
+function inputFile(inputs: Obj[], want: string): Obj | undefined {
+  const exact = inputs.find((a) => a.path === want);
+  if (exact) return exact;
+  const slash = want.lastIndexOf('/');
+  const folder = want.slice(0, slash + 1);
+  const name = want.slice(slash + 1);
+  const named = inputs.filter((a) => {
+    const path = String(a.path);
+    return (
+      path.startsWith(folder) &&
+      /^file_[A-Za-z0-9]+-(.+)$/.exec(path.slice(folder.length))?.[1] === name
+    );
+  });
+  return named.length === 1 ? named[0] : undefined;
+}
+
 async function download(ctx: HandlerContext): Promise<void> {
   const resolved = await resolveContext(ctx, { preferProject: true });
   const id = runArg(ctx);
@@ -486,15 +506,21 @@ async function download(ctx: HandlerContext): Promise<void> {
     ? wanted.map((want) => {
         const match =
           outputs.find((a) => a.path === want || a.path === `output/${want}` || a.name === want) ??
-          (want.startsWith('input/') ? inputs.find((a) => a.path === want) : undefined);
-        if (!match)
-          throw new CliError('not_found', `Run ${id} has no output file ${want}.`, {
-            hint: outputs.length
-              ? `Its files are: ${outputs.map((a) => String(a.path).replace(/^output\//, '')).join(', ')}.`
-              : 'The run has no output files.',
+          (want.startsWith('input/') ? inputFile(inputs, want) : undefined);
+        if (match) return match;
+        if (want.startsWith('input/'))
+          throw new CliError('not_found', `Run ${id} has no input file ${want}.`, {
+            hint: inputs.length
+              ? `Its input files are: ${inputs.map((a) => String(a.path)).join(', ')}.`
+              : 'The run has no input files.',
             next: [`eigenpal runs get ${id}`],
           });
-        return match;
+        throw new CliError('not_found', `Run ${id} has no output file ${want}.`, {
+          hint: outputs.length
+            ? `Its files are: ${outputs.map((a) => String(a.path).replace(/^output\//, '')).join(', ')}.`
+            : `The run has no output files.${inputs.length ? ` Its input files are: ${inputs.map((a) => String(a.path)).join(', ')}.` : ''}`,
+          next: [`eigenpal runs get ${id}`],
+        });
       })
     : outputs;
   const out = typeof ctx.flags.out === 'string' ? ctx.flags.out : join('runs', id);

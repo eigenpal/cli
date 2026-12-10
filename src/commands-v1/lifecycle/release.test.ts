@@ -209,7 +209,7 @@ describe('eigenpal release (branch form)', () => {
       notes: null,
       automations: [{ name: 'payment-review', kind: 'workflow' }],
       note: null,
-      url: `${dev.url}/finance-ops/settings#releases`,
+      url: `${dev.url}/finance-ops/settings?org=org_1#releases`,
       // Piped, nothing was printed while it waited: the document says what happened.
       waited: {
         durationMs: 10000,

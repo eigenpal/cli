@@ -270,6 +270,20 @@ function valuesAtRulePath(tree: unknown, rulePath: string): unknown[] {
   return current;
 }
 
+/**
+ * The strictness 0.x gave every path an exact comparison selected: `allowExtraFields` with the matching
+ * `items` (`true` with `at_least`, `false` with `exactly`). The 1.0 migration writes it on each old
+ * `paths` entry, whatever sits there. It says how strictly that subtree compares, so on a scalar it has
+ * nothing to loosen or tighten: there it is not a misapplied rule, nor is the `order` of an old
+ * `unorderedPaths` entry written beside it (0.x ignored both and scored the value).
+ */
+function isPathStrictness(rule: ExactDiffPathRule): boolean {
+  return (
+    (rule.allowExtraFields === true && rule.items === 'at_least') ||
+    (rule.allowExtraFields === false && rule.items === 'exactly')
+  );
+}
+
 function diagnoseMisappliedRules(
   expected: unknown,
   rules: ExactDiffRules
@@ -308,7 +322,7 @@ function diagnoseMisappliedRules(
           actual: itemActual,
         });
       }
-    } else if (allScalar) {
+    } else if (allScalar && !isPathStrictness(rule)) {
       if (rule.order !== undefined) {
         mismatches.push({
           path,

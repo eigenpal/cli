@@ -164,3 +164,49 @@ describe('installed packages', () => {
     expect(readFileSync(join(root, 'npm-ran.txt'), 'utf8')).toStartWith('ci ');
   });
 });
+
+// The checks a report lists, and their order, are what `eigenpal check --json` prints: a guard for the
+// one-function-per-check layout of `checkProject`.
+describe('report', () => {
+  test('lists its checks in a fixed order', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-report-'));
+    dirs.push(root);
+    const write = (path: string, text: string) => {
+      const file = join(root, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text);
+    };
+    write('eigenpal.config.ts', 'export default {};\n');
+    write(
+      'workflows/echo/workflow.ts',
+      [
+        "import { createWorkflow } from '@eigenpal/automations';",
+        "import { z } from 'zod';",
+        '',
+        'export default createWorkflow({',
+        "  description: 'Echo the id.',",
+        '  inputSchema: z.object({ id: z.string() }),',
+        '  outputSchema: z.object({ id: z.string() }),',
+        '}).output(({ input }) => ({ id: input.id }));',
+        '',
+      ].join('\n')
+    );
+    write('agents/analyst/agent.ts', 'export default {};\n');
+    const { report } = await checkProject((await loadRepo(root))!, undefined, {
+      tests: true,
+      connected: true,
+    });
+    expect(report.checks.map(({ name, status, code }) => ({ name, status, code }))).toEqual([
+      { name: 'typescript', status: 'passed', code: undefined },
+      { name: 'test', status: 'skipped', code: 'tests_missing' },
+      { name: 'bundle', status: 'passed', code: undefined },
+      { name: 'workflow-dependencies', status: 'passed', code: undefined },
+      { name: 'instance', status: 'skipped', code: undefined },
+    ]);
+    expect(report.automations.map(({ name, status }) => ({ name, status }))).toEqual([
+      { name: 'echo', status: 'passed' },
+      { name: 'analyst', status: 'skipped' },
+    ]);
+    expect(report).toMatchObject({ ok: false, status: 'incomplete', scope: 'connected' });
+  }, 60_000);
+});

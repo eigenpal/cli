@@ -87,12 +87,12 @@ experiments. Set temperature only when the model supports it.
 ### Missing variables
 
 `eigenpal check --connected` lists the variables a step needs that the server
-does not have. Set them with `eigenpal variables set NAME --secret < value.txt`.
+does not have. Set a secret with `eigenpal variables set NAME @value.txt --secret`.
 
-A draft or preview run (`eigenpal run`, `eigenpal dev`, `name@branch`) that
-fails with `env_var_live_only` read a secret only released runs may read. Ask
-whoever may release the project to allow it for drafts, for a test credential
-only: "Available to drafts" on the Variables page, or
+A draft or preview run (`eigenpal run`, `eigenpal dev`, `name@branch`) that is
+refused or fails with `env_var_live_only` reads a secret only released runs may
+read. Ask whoever may release the project to allow it for drafts, for a test
+credential only: "Available to drafts" on the Variables page, or
 `eigenpal variables set NAME --drafts --scope <organization|project>` with the
 scope the error names (no value: the stored one stays). Otherwise release and
 run the released version.

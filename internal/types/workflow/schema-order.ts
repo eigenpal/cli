@@ -171,3 +171,57 @@ export function orderBySchema<T>(value: T, schema: unknown): T {
     ...rest.map((key) => [key, value[key]]),
   ]) as T;
 }
+
+/**
+ * The key order of a value itself, for data stored without a schema to carry it (a review step given
+ * `data` and no `schema`): `o` the keys of an object, `p` the order inside each of them, `i` inside array
+ * items (the keys of every item, first seen first). Undefined when the value holds no object.
+ */
+export function valueOrderOf(value: unknown): PropertyOrder | undefined {
+  if (Array.isArray(value)) {
+    const merged = value.map(valueOrderOf).reduce(mergeOrders, undefined);
+    return merged ? { i: merged } : undefined;
+  }
+  if (!isNode(value)) return undefined;
+  const out: PropertyOrder = { o: Object.keys(value) };
+  const children = Object.entries(value).flatMap(([key, child]) => {
+    const order = valueOrderOf(child);
+    return order ? [[key, order] as const] : [];
+  });
+  if (children.length) out.p = Object.fromEntries(children);
+  return out;
+}
+
+function mergeOrders(
+  a: PropertyOrder | undefined,
+  b: PropertyOrder | undefined
+): PropertyOrder | undefined {
+  if (!a || !b) return a ?? b;
+  const out: PropertyOrder = {};
+  if (a.o || b.o) out.o = [...new Set([...(a.o ?? []), ...(b.o ?? [])])];
+  const keys = new Set([...Object.keys(a.p ?? {}), ...Object.keys(b.p ?? {})]);
+  if (keys.size) {
+    out.p = Object.fromEntries(
+      [...keys].map((key) => [key, mergeOrders(a.p?.[key], b.p?.[key]) ?? {}])
+    );
+  }
+  const items = mergeOrders(a.i, b.i);
+  if (items) out.i = items;
+  return out;
+}
+
+/**
+ * The value with its object keys in a recorded order ({@link valueOrderOf}), at every depth the order
+ * describes; keys it does not name follow in their own order. For display only: nothing changes but order.
+ */
+export function orderByValueOrder<T>(value: T, order: unknown): T {
+  if (!isNode(order)) return value;
+  const tree = order as PropertyOrder;
+  if (Array.isArray(value)) return value.map((item) => orderByValueOrder(item, tree.i)) as T;
+  if (!isNode(value)) return value;
+  const names = (Array.isArray(tree.o) ? tree.o : []).filter((name) => Object.hasOwn(value, name));
+  const rest = Object.keys(value).filter((key) => !names.includes(key));
+  return Object.fromEntries(
+    [...names, ...rest].map((key) => [key, orderByValueOrder(value[key], tree.p?.[key])])
+  ) as T;
+}

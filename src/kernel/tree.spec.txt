@@ -68,3 +68,10 @@ status
 variables delete <NAME>  --dry-run --scope
 variables list  --all --cursor --limit
 variables set <NAME> [value|@file|-]  --description --drafts --scope --secret --type
+webhooks get <automation>
+webhooks revoke <automation>  --dry-run --kind
+webhooks rotate <automation>  --dry-run --kind
+webhooks signing-secret clear <automation>  --dry-run
+webhooks signing-secret set <automation> [@file|-]  --grace
+webhooks verify-token clear <automation>  --dry-run
+webhooks verify-token set <automation> [@file|-]

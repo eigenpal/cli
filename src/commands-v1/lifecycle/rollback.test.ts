@@ -65,7 +65,7 @@ describe('eigenpal rollback', () => {
       to: { release: '1.7.0', commit: r170.commit, buildId: r170.buildId },
       status: 'live',
       withdrawn: ['1.8.0'],
-      url: `${staging.url}/finance-ops/settings#releases`,
+      url: `${staging.url}/finance-ops/settings?org=org_1#releases`,
       changed: true,
       next: [
         'eigenpal status --env staging --project finance-ops',

@@ -349,7 +349,7 @@ async function cli(
     options.lfs === false
       ? '#!/bin/sh\nexit 1\n'
       : // `install --local` sets up the clone's filter as git-lfs does (here a pass-through).
-        `#!/bin/sh\necho "$@" >> "${home}/lfs.log"\n[ "$1" = version ] && echo git-lfs/3.6.0\n[ "$1 $2" = "install --local" ] && git config --local filter.lfs.clean cat${options.lfs === 'hook-conflict' ? ' && echo "Hook already exists: pre-push" >&2 && exit 2' : ''}\nexit 0\n`
+        `#!/bin/sh\necho "$@" >> "${home}/lfs.log"\n[ "$1" = version ] && echo git-lfs/3.6.0\n[ "$1 $2" = "install --local" ] && [ "$(git config core.hooksPath)" = /dev/null ] && echo "mkdir /dev/null: not a directory" >&2 && exit 2\n[ "$1 $2" = "install --local" ] && git config --local filter.lfs.clean cat${options.lfs === 'hook-conflict' ? ' && echo "Hook already exists: pre-push" >&2 && exit 2' : ''}\nexit 0\n`
   );
   chmodSync(join(bin, 'npm'), 0o755);
   chmodSync(join(bin, 'git-lfs'), 0o755);

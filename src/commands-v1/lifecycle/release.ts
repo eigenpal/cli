@@ -494,6 +494,7 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
     intervalMs: DEFAULT_RETRY_S * 1000,
     describe: (o, ms) => {
       const step = operationStep(o);
+      const commit = stepCommit(o);
       return step.name === 'verifying'
         ? `building ${short(stepCommit(o) ?? head)} before it merges ${step.detail ?? 'queued'} ${Math.round(ms / 1000)}s`
         : step.name === 'merging'
@@ -501,7 +502,8 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
             ? `updating the branch with ${tracked ?? 'the tracked branch'} ${Math.round(ms / 1000)}s`
             : `waiting for the Git host to let the request merge ${Math.round(ms / 1000)}s`
           : step.name === 'building'
-            ? `building ${step.detail ?? 'queued'} ${Math.round(ms / 1000)}s`
+            ? // Merged already: what it waits for is going live (the build of the merged commit, then applying it).
+              `merged, waiting until ${commit ? short(commit) : 'it'} is live (its build ${step.detail ?? 'queued'}) ${Math.round(ms / 1000)}s`
             : `${o.state} ${Math.round(ms / 1000)}s`;
     },
     sleep: clock.sleep,

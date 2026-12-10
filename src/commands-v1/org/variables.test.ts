@@ -205,6 +205,28 @@ describe('variables set', () => {
     });
   });
 
+  test('a secret typed as an argument is saved, with a warning that it may be in the shell history', async () => {
+    server = fakeServer({
+      // A replace without --secret keeps the variable secret.
+      'PUT /v1/variables/SANCTIONS_API_KEY': () => ({ ...KEY_VAR, changed: true }),
+      'PUT /v1/variables/ERP_PASSWORD': () => ({ ...URL_VAR, name: 'ERP_PASSWORD', changed: true }),
+    });
+    const warned = async (...args: string[]) => {
+      const r = await server.run(['variables', 'set', ...args], { env: PROJECT });
+      expect(r.exitCode).toBe(0);
+      const { warnings } = r.json<{ warnings: Array<{ code: string; message: string }> }>();
+      expect(JSON.stringify(warnings) + r.stderr).not.toContain(SECRET);
+      return warnings.map((w) => w.code);
+    };
+    expect(await warned('SANCTIONS_API_KEY', SECRET)).toEqual(['secret_value_in_history']);
+    // Named like a secret, saved as a plain variable.
+    expect(await warned('ERP_PASSWORD', SECRET)).toEqual(['secret_value_in_history']);
+    expect(await warned('ERP_PASSWORD', SECRET, '--no-secret')).toEqual([]);
+    const file = join(server.cwd, 'key.txt');
+    writeFileSync(file, `${SECRET}\n`);
+    expect(await warned('SANCTIONS_API_KEY', `@${file}`)).toEqual([]);
+  });
+
   test('--drafts lets drafts read a secret; without it a replace keeps the setting', async () => {
     server = fakeServer({
       'PUT /v1/variables/SANCTIONS_API_KEY': (req) => ({

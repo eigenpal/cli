@@ -39,6 +39,7 @@ import {
   readProjectConnection,
   type ProjectConnection,
 } from '../lib/project';
+import { setStudioOrganization } from '../lib/studio-url';
 import { CliError, toCliError } from './errors';
 import { setHintProject, warning } from './output';
 import type { HandlerContext } from './types';
@@ -605,5 +606,6 @@ function configOf(signIn: SignIn, project: ResolvedProject | null): CliConfig {
 }
 
 function makeClient(signIn: SignIn, project: ResolvedProject | null): ApiClient {
+  setStudioOrganization(signIn.baseUrl, signIn.tenantId);
   return new ApiClient(configOf(signIn, project));
 }

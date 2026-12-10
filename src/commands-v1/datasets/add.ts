@@ -22,6 +22,7 @@ import {
   DATASET_INPUT_JSON,
   DATASET_META_JSON,
 } from './lib/folder';
+import { matchDatasetLfs } from './lib/lfs-rule';
 
 type Obj = Record<string, unknown>;
 
@@ -226,7 +227,15 @@ export const datasetsAdd = defineCommand({
       throw err;
     }
 
+    // Migrated datasets keep their files in LFS by a rule of their own: a new dataset follows them.
+    const lfsRule = await matchDatasetLfs({
+      root: repo.root,
+      datasetAbs,
+      datasetRel,
+      files: written.map((file) => file.path),
+    });
     const files = [
+      ...(lfsRule ? [{ path: lfsRule, role: 'gitattributes', bytes: null }] : []),
       { path: `${rel}/${DATASET_INPUT_JSON}`, role: 'json', bytes: null },
       ...(example.expected !== null
         ? [{ path: `${rel}/${DATASET_EXPECTED_JSON}`, role: 'json', bytes: null }]
@@ -252,9 +261,9 @@ export const datasetsAdd = defineCommand({
     };
     emitChange(record, {
       changed: true,
-      message: `Wrote ${rel} from run ${example.run.id} (${files.length} files)${example.meta?.review ? ", with the reviewer's changes in meta.json so the eval completes the review the same way" : ''}. Review it, then commit it.`,
+      message: `Wrote ${rel} from run ${example.run.id} (${files.length} files)${example.meta?.review ? ", with the reviewer's changes in meta.json so the eval completes the review the same way" : ''}${lfsRule ? `, and ${lfsRule} so its files go to Git LFS like the other datasets` : ''}. Review it, then commit it.`,
       next: [
-        `git add ${rel}`,
+        lfsRule ? `git add ${lfsRule} ${rel}` : `git add ${rel}`,
         `eigenpal check ${automation.name}`,
         `eigenpal eval ${automation.name} --example ${example.name}`,
       ],
