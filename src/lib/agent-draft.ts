@@ -1,12 +1,13 @@
 /**
  * Dev drafts of local source: the working tree (uncommitted and untracked
  * files, `.gitignore` respected) committed without touching the developer's
- * index or branch, and pushed to a process-specific dev branch on EigenPal
- * Git. A run of `agents.<name>@<sha>` then uses exactly that source; the live
+ * index or branch, and pushed to a process-specific draft ref (`refs/eigenpal/drafts/...`) on
+ * EigenPal Git. A run of `agents.<name>@<sha>` then uses exactly that source; the live
  * agent is unchanged. A workflow draft is the server's build of such a commit
  * (`uploadWorkflowDraft`), and the agents it invokes run at the same commit,
  * so a workflow dev run uses the local agents too.
  */
+import { DRAFT_REF_PREFIX } from '@eigenpal/types';
 import { createHash, randomUUID } from 'node:crypto';
 import { ApiClient } from './client';
 import type { CliConfig } from './config';
@@ -33,15 +34,18 @@ const DRAFT_SNAPSHOT: SnapshotOptions = { includeUntracked: true };
 
 class AgentDraftError extends Error {}
 
-/** Branch the drafts of one developer go to: `eigenpal-dev/<email local part>`. */
-export function draftBranch(email: string): string {
+/**
+ * Name of the drafts of one developer: `<email local part>`, under `refs/eigenpal/drafts/` on EigenPal Git
+ * (never a branch, so clones of the repository do not list it).
+ */
+export function draftName(email: string): string {
   const local = email.split('@')[0] ?? 'dev';
   const slug =
     local
       .toLowerCase()
       .replace(/[^a-z0-9._-]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'dev';
-  return `eigenpal-dev/${slug}`;
+  return slug;
 }
 
 /**
@@ -159,12 +163,12 @@ export async function uploadAgentDraft(
   }
   const identity = await resolveGitAuthorIdentity(config);
   const snapshot = snapshotWorkingTreeWithTree(root, identity, previous, workflowDirs);
-  const branch = `${draftBranch(identity.email)}-${createHash('sha256').update(`${root}:${uploadSession}`).digest('hex').slice(0, 12)}${channel ? `-${channel}` : ''}`;
+  const branch = `${DRAFT_REF_PREFIX}${draftName(identity.email)}-${createHash('sha256').update(`${root}:${uploadSession}`).digest('hex').slice(0, 12)}${channel ? `-${channel}` : ''}`;
   if (previous && snapshot.commit === previous.commit) return { ...previous, reused: true };
   const { commit, tree } = snapshot;
   // Only this process writes its branch, so the push overwrites it without a lease.
   const push = pushRefs(root, remoteUrl, gitBootstrapAuthEnv(config, {}, remoteUrl), [
-    { source: commit, ref: `refs/heads/${branch}` },
+    { source: commit, ref: branch },
   ]);
   if (!push.ok) throw new AgentDraftError(`Could not upload the draft: ${push.message}`);
   return { commit, branch, tree, reused: false };

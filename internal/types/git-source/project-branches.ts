@@ -42,12 +42,43 @@ export const PROJECT_COMPILER_VERSION = '1.6.0';
 export const PROJECT_CONFIG_FILE = 'eigenpal.config.ts';
 
 /**
- * Branches EigenPal itself pushes to a repository on EigenPal Git, never
- * built or previewed: stored builds (`eigenpal-builds/...`, from
- * a CLI deploy and server builds) and agent dev drafts
- * (`eigenpal-dev/<user>`, from `eigenpal run` and `dev`).
+ * EigenPal's own refs in a repository on EigenPal Git, outside `refs/heads/` so no clone lists them as
+ * branches (`git branch -r` and Git hosting tools read only `refs/heads/`). They are still advertised, so
+ * a fetch of one of their commits works.
+ */
+export const INTERNAL_REF_PREFIX = 'refs/eigenpal/';
+
+/** Stored builds (a CLI deploy and server builds): `refs/eigenpal/builds/<sha256 of the manifest>`. */
+export const BUILD_REF_PREFIX = `${INTERNAL_REF_PREFIX}builds/`;
+
+/** CLI dev drafts (`eigenpal run`, `dev`, `eval` on local source): `refs/eigenpal/drafts/<user>-<hash>`. */
+export const DRAFT_REF_PREFIX = `${INTERNAL_REF_PREFIX}drafts/`;
+
+/** Where the 0.x agent builder's session branches go once EigenPal Git moves them off `refs/heads/`. */
+export const LEGACY_BUILDER_REF_PREFIX = `${INTERNAL_REF_PREFIX}legacy-builder/`;
+
+/**
+ * Branches EigenPal itself pushed to a repository on EigenPal Git before its refs moved to
+ * {@link INTERNAL_REF_PREFIX}: stored builds (`eigenpal-builds/...`) and dev drafts
+ * (`eigenpal-dev/<user>`). EigenPal Git moves them to `refs/eigenpal/` when a repository is next
+ * fetched (`git-server/src/internal-refs.ts`); until then they are still read and never built.
  */
 export const INTERNAL_BRANCH_PREFIXES = ['eigenpal-builds/', 'eigenpal-dev/'] as const;
+
+/**
+ * Where each old internal branch moves: `eigenpal-builds/<x>` to `refs/eigenpal/builds/<x>`,
+ * `eigenpal-dev/<x>` to `refs/eigenpal/drafts/<x>`, `builder/<agent>/<session>` to
+ * `refs/eigenpal/legacy-builder/<agent>/<session>`. Null for any other branch.
+ */
+export function internalRefForLegacyBranch(branch: string): string | null {
+  if (branch.startsWith('eigenpal-builds/') && branch.length > 'eigenpal-builds/'.length)
+    return `${BUILD_REF_PREFIX}${branch.slice('eigenpal-builds/'.length)}`;
+  if (branch.startsWith('eigenpal-dev/') && branch.length > 'eigenpal-dev/'.length)
+    return `${DRAFT_REF_PREFIX}${branch.slice('eigenpal-dev/'.length)}`;
+  if (LEGACY_BUILDER_BRANCH_PATTERN.test(branch))
+    return `${LEGACY_BUILDER_REF_PREFIX}${branch.slice('builder/'.length)}`;
+  return null;
+}
 
 /**
  * The 0.x agent builder's session branches, `builder/<agent>/<session>`, which the 1.0 migration

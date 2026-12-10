@@ -1,5 +1,11 @@
 # @eigenpal/cli
 
+## 1.0.5
+
+### Patch Changes
+
+- 49cfbcc: `eigenpal run`, `dev` and `eval` push drafts of local source to `refs/eigenpal/drafts/` on EigenPal Git instead of an `eigenpal-dev/...` branch, so they no longer show up as branches in clones.
+
 ## 1.0.4
 
 ### Patch Changes

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { draftBranch, snapshotWorkingTree, snapshotWorkingTreeWithTree } from './agent-draft';
+import { draftName, snapshotWorkingTree, snapshotWorkingTreeWithTree } from './agent-draft';
 
 const identity = { name: 'Dev', email: 'dev.person@example.com' };
 const env = {
@@ -114,7 +114,7 @@ describe('agent drafts', () => {
     expect(snapshotWorkingTree(root, identity)).toMatch(/^[0-9a-f]{40}$/);
   });
 
-  test('each developer gets one dev branch', () => {
-    expect(draftBranch('Jan.Kowalski+x@bank.example')).toBe('eigenpal-dev/jan.kowalski-x');
+  test('each developer gets one draft name', () => {
+    expect(draftName('Jan.Kowalski+x@bank.example')).toBe('jan.kowalski-x');
   });
 });

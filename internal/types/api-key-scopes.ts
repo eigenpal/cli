@@ -18,7 +18,7 @@ export const API_KEY_SCOPE = {
   /**
    * A server build's key (issued by the worker, never by a customer): read
    * its build's project repository on EigenPal Git and create build refs
-   * (`refs/heads/eigenpal-builds/*`) there. Nothing else accepts it.
+   * (`refs/eigenpal/builds/*`) there. Nothing else accepts it.
    */
   PROJECT_BUILD: 'project:build',
   /**

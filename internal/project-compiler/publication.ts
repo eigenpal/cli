@@ -1,5 +1,6 @@
 import {
   artifactSha256,
+  BUILD_REF_PREFIX,
   buildDigest,
   canonicalArtifactJson,
   verifyBuildArtifact,
@@ -10,8 +11,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-/** Where a published build lives in the organization repository. */
-export const BUILD_REF_PREFIX = 'refs/heads/eigenpal-builds/';
+/** Where a published build lives in the organization repository (`refs/eigenpal/builds/`, never a branch). */
+export { BUILD_REF_PREFIX };
 
 const GIT_TIMEOUT_MS = 60_000;
 
@@ -55,7 +56,7 @@ function runGit(
  *
  * `digest` is the build's digest (`buildDigest`): the same for every commit
  * with the same project folder, so promotion can compare builds of different
- * commits. `ref` (`eigenpal-builds/<sha256 of the manifest>`) is named after
+ * commits. `ref` (`refs/eigenpal/builds/<sha256 of the manifest>`) is named after
  * the manifest, which records the source commit, so every publication commit
  * has its own ref: build refs are only ever created, never moved.
  *
