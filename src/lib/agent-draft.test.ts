@@ -67,6 +67,24 @@ describe('agent drafts', () => {
     );
   });
 
+  test('an unchanged working tree is the same draft commit later, so the server reuses its build', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'eigenpal-draft-'));
+    dirs.push(root);
+    git(root, 'init', '-q', '-b', 'main');
+    writeFileSync(join(root, 'workflow.ts'), 'v1');
+    git(root, 'add', '.');
+    git(root, 'commit', '-q', '-m', 'init');
+    writeFileSync(join(root, 'workflow.ts'), 'v2');
+
+    const first = snapshotWorkingTree(root, identity);
+    // Commit dates have one-second resolution: a draft dated "now" would differ here.
+    await Bun.sleep(1100);
+    expect(snapshotWorkingTree(root, identity)).toBe(first);
+
+    writeFileSync(join(root, 'workflow.ts'), 'v3');
+    expect(snapshotWorkingTree(root, identity)).not.toBe(first);
+  });
+
   test('editing a workflow keeps the agents draft; editing an agent makes a new one', () => {
     const root = mkdtempSync(join(tmpdir(), 'eigenpal-draft-'));
     dirs.push(root);

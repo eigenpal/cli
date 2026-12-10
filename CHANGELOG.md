@@ -1,5 +1,12 @@
 # @eigenpal/cli
 
+## 1.0.6
+
+### Patch Changes
+
+- 9cda6d3: The offline documentation bundled with the CLI includes the new Verify release images guide for self-hosted installations.
+- 6dab8f1: Draft runs and evals build faster: running or evaluating a draft again with no change to the source reuses the build of the first run instead of building the whole project again.
+
 ## 1.0.5
 
 ### Patch Changes

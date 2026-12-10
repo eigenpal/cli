@@ -102,7 +102,11 @@ export function secretsInSnapshot(root: string, opts: SnapshotOptions): string[]
     .map((file) => file.path);
 }
 
-/** A commit of `tree` whose parent is HEAD (none before the first commit). */
+/**
+ * A commit of `tree` whose parent is HEAD (none before the first commit). It is dated at HEAD's commit
+ * time (the epoch before the first commit), not now: the same tree on the same HEAD by the same author
+ * is the same commit, so the server reuses the build of an unchanged draft instead of building it again.
+ */
 export function commitOnHead(
   root: string,
   tree: string,
@@ -110,6 +114,8 @@ export function commitOnHead(
   message: string[]
 ): string {
   const head = gitHead(root);
+  const seconds = head ? must(root, ['show', '-s', '--format=%ct', head]).trim() : '0';
+  const date = `@${seconds} +0000`;
   return must(
     root,
     ['commit-tree', tree, ...(head ? ['-p', head] : []), ...message.flatMap((m) => ['-m', m])],
@@ -117,8 +123,10 @@ export function commitOnHead(
       ...getProcessEnv(),
       GIT_AUTHOR_NAME: author.name,
       GIT_AUTHOR_EMAIL: author.email,
+      GIT_AUTHOR_DATE: date,
       GIT_COMMITTER_NAME: author.name,
       GIT_COMMITTER_EMAIL: author.email,
+      GIT_COMMITTER_DATE: date,
     }
   );
 }
