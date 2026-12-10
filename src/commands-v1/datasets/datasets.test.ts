@@ -110,7 +110,7 @@ async function check(root: string, automation: DiscoveredAutomation, lfsReady = 
   return checkDataset({
     root,
     automation,
-    examples: ['good', 'Bad-Name', 'broken', 'refs', 'wrong', 'staged', 'pdf'].filter((n) =>
+    examples: ['good', 'bad.name', 'broken', 'refs', 'wrong', 'staged', 'pdf'].filter((n) =>
       existsSync(join(root, automation.dir, 'dataset', n))
     ),
     inputSchema: INPUT_SCHEMA,
@@ -135,7 +135,7 @@ describe('dataset checks (eigenpal check)', () => {
   test('names, JSON, references and schemas: errors, and expected only warns', async () => {
     const { root, automation } = project({ git: false });
     writeFileSync(join(root, automation.dir, 'dataset/.gitattributes'), ATTRIBUTES);
-    example(root, 'Bad-Name', { 'input.json': '{}\n' });
+    example(root, 'bad.name', { 'input.json': '{}\n' });
     example(root, 'broken', { 'input.json': '{"amount": 1,,}\n' });
     example(root, 'refs', {
       'input.json': '{"amount":1,"document":{"$file":"input/document/missing.pdf"}}\n',
@@ -149,7 +149,7 @@ describe('dataset checks (eigenpal check)', () => {
     const codes = found.map((d) => `${d.severity}:${d.code}:${d.file}`);
     expect(codes).toEqual(
       expect.arrayContaining([
-        'error:dataset_example_name_invalid:payments/payment-review/dataset/Bad-Name',
+        'error:dataset_example_name_invalid:payments/payment-review/dataset/bad.name',
         'error:dataset_json_invalid:payments/payment-review/dataset/broken/input.json',
         'error:dataset_file_ref_missing:payments/payment-review/dataset/refs/input/document/missing.pdf',
         'warning:dataset_file_unreferenced:payments/payment-review/dataset/refs/input/extra/b.pdf',

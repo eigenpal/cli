@@ -244,6 +244,7 @@ export {
   buildDigest,
   canonicalArtifactJson,
   verifyBuildArtifact,
+  workflowSourceFingerprint,
   type BuildArtifactManifest,
 } from './build-artifact';
 export * from './deploy-rules';

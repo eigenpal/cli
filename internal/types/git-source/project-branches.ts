@@ -49,9 +49,22 @@ export const PROJECT_CONFIG_FILE = 'eigenpal.config.ts';
  */
 export const INTERNAL_BRANCH_PREFIXES = ['eigenpal-builds/', 'eigenpal-dev/'] as const;
 
-/** Whether EigenPal itself pushes `branch` (see {@link INTERNAL_BRANCH_PREFIXES}). */
+/**
+ * The 0.x agent builder's session branches, `builder/<agent>/<session>`, which the 1.0 migration
+ * carried into each project's repository. They hold no project (no `eigenpal.config.ts`), so a preview
+ * of one could only ever fail.
+ */
+export const LEGACY_BUILDER_BRANCH_PATTERN = /^builder\/[^/]+\/[^/]+$/;
+
+/**
+ * Whether EigenPal itself pushes `branch` (see {@link INTERNAL_BRANCH_PREFIXES}), or pushed it before
+ * 1.0 ({@link LEGACY_BUILDER_BRANCH_PATTERN}).
+ */
 export function isInternalBranch(branch: string): boolean {
-  return INTERNAL_BRANCH_PREFIXES.some((prefix) => branch.startsWith(prefix));
+  return (
+    INTERNAL_BRANCH_PREFIXES.some((prefix) => branch.startsWith(prefix)) ||
+    LEGACY_BUILDER_BRANCH_PATTERN.test(branch)
+  );
 }
 
 /**

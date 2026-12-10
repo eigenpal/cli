@@ -1,5 +1,11 @@
 # @eigenpal/cli
 
+## 1.0.4
+
+### Patch Changes
+
+- 11eec2a: `eigenpal check` accepts dataset example folders with capital letters (as projects upgraded to 1.0 have them) and names the folder when its name is invalid.
+
 ## 1.0.3
 
 ### Patch Changes

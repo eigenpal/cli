@@ -118,6 +118,24 @@ export type BuildArtifactManifest = z.infer<typeof BuildArtifactManifestSchema>;
 
 /** The bytes a build stores for a JSON artifact (see {@link stableJson}). */
 export const canonicalArtifactJson = stableJson;
+/**
+ * A workflow's source fingerprint (`sourceSha256` of a build's automation): sha256 over the
+ * project-relative path and bytes of every project file it reaches, in the order given. The compiler
+ * computes it at build time; the app recomputes it from an older build's stored source when that build
+ * has none (the 1.0 migration's), so the two must never differ.
+ */
+export function workflowSourceFingerprint(
+  files: Iterable<{ path: string; bytes: Uint8Array }>
+): string {
+  const hash = createHash('sha256');
+  for (const file of files) {
+    hash.update(`${file.path}\0`);
+    hash.update(file.bytes);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
 export const artifactSha256 = (content: string) =>
   createHash('sha256').update(content).digest('hex');
 

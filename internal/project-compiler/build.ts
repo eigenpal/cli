@@ -8,8 +8,13 @@
  * the manifests come from loading the bundle the way a workflow module is loaded: a separate process with no
  * environment under Node's permission model, or the code sandbox of a server build (`compile.evaluate`).
  */
-import { getEigenpalAjv, isProjectFileImport, isSkillEntry, SKILL_ENTRY } from '@eigenpal/types';
-import { createHash } from 'node:crypto';
+import {
+  getEigenpalAjv,
+  isProjectFileImport,
+  isSkillEntry,
+  SKILL_ENTRY,
+  workflowSourceFingerprint,
+} from '@eigenpal/types';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -416,11 +421,10 @@ export function importedProjectFiles(files: readonly string[]): string[] {
 
 /** sha256 over the project-relative path and contents of every file in `files`. */
 function sourceFingerprint(root: string, files: readonly string[]): string {
-  const hash = createHash('sha256');
-  for (const file of files) {
-    hash.update(`${relative(root, file).split(sep).join('/')}\0`);
-    hash.update(readFileSync(file));
-    hash.update('\0');
-  }
-  return hash.digest('hex');
+  return workflowSourceFingerprint(
+    files.map((file) => ({
+      path: relative(root, file).split(sep).join('/'),
+      bytes: readFileSync(file),
+    }))
+  );
 }

@@ -13,7 +13,7 @@
 import { lfsPointer, parseLfsPointer } from '@eigenpal/lfs/pointer';
 import { sha256 as sha256Bytes } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { DATASET_NAME_PATTERN, DatasetMetaSchema } from '../eval/dataset-archive';
+import { DATASET_EXAMPLE_FOLDER_PATTERN, DatasetMetaSchema } from '../eval/dataset-archive';
 
 /** The folder under an automation's folder that holds its dataset. */
 export const DATASET_DIR = 'dataset';
@@ -321,10 +321,11 @@ async function readExample(
   const before = problems.length;
   const fail = (code: DatasetProblemCode, message: string, path?: string) =>
     problems.push({ code, example: name, ...(path ? { path } : {}), message, severity: 'error' });
-  if (!DATASET_NAME_PATTERN.test(name) || name.length > 128) {
+  if (!DATASET_EXAMPLE_FOLDER_PATTERN.test(name) || name.length > 128) {
     fail(
       'dataset_example_name_invalid',
-      'An example folder name is 1 to 128 lowercase letters, digits, hyphens or underscores.'
+      `The example folder "${name}" has an invalid name: use 1 to 128 lowercase letters, digits, hyphens or underscores.`,
+      name
     );
     return null;
   }

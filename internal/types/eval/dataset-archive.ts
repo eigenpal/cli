@@ -35,6 +35,12 @@ import { HumanReviewEvaluationFixtureSchema } from '../human-review-evaluation';
  * name and for argument folder names under `input/`.
  */
 export const DATASET_NAME_PATTERN = /^[a-z0-9][a-z0-9-_]*$/;
+/**
+ * An example folder a dataset reads: {@link DATASET_NAME_PATTERN} with capital letters too. Names made
+ * here are lowercase, but the 1.0 migration kept each 0.x example's own name, capitals included, and
+ * those folders are in customers' repositories: they stay readable rather than being renamed there.
+ */
+export const DATASET_EXAMPLE_FOLDER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-_]*$/;
 export const DatasetNameSchema = z
   .string()
   .min(1)
