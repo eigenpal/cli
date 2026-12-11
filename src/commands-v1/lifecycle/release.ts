@@ -1,3 +1,4 @@
+import { NEW_PROJECT_FIRST_RELEASE_VERSION as FIRST_RELEASE_VERSION } from '@eigenpal/types';
 import {
   CliError,
   confirm,
@@ -281,11 +282,13 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
       }
     );
   const version = planned.version ?? requested ?? null;
-  // A size names the step from the release before; the first release has none, so it is 1.0.0 whatever
-  // the size. Said in the plan, so `version 1.0.0` next to `size minor` does not read as a conflict.
-  const firstRelease = version === '1.0.0' && (BUMPS as readonly string[]).includes(size);
+  // A size names the step from the release before; the first release has none, so it is 0.1.0 whatever
+  // the size (a size never reaches 0.1.0 after it). Said in the plan, so `version 0.1.0` next to
+  // `size minor` does not read as a conflict.
+  const firstRelease =
+    version === FIRST_RELEASE_VERSION && (BUMPS as readonly string[]).includes(size);
   const shown = firstRelease
-    ? '1.0.0 (the first release is 1.0.0 whatever the size)'
+    ? `${FIRST_RELEASE_VERSION} (the first release is ${FIRST_RELEASE_VERSION} whatever the size)`
     : (exactVersion(version) ?? `next ${size}`);
   // The commit was numbered already (a person merged the request, or the server numbered it):
   // that release is the answer, no second number is made.
@@ -346,7 +349,7 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
       version,
       size: (BUMPS as readonly string[]).includes(size) ? size : null,
       sizeReason: firstRelease
-        ? `named on the command line; the first release is 1.0.0 whatever the size, and the size counts from the next release on (${size} after 1.0.0 is ${size === 'major' ? '2.0.0' : size === 'minor' ? '1.1.0' : '1.0.1'})`
+        ? `named on the command line; the first release is ${FIRST_RELEASE_VERSION} whatever the size, and the size counts from the next release on (${size} after ${FIRST_RELEASE_VERSION} is ${size === 'major' ? '1.0.0, the usual number for the first version in production' : size === 'minor' ? '0.2.0' : '0.1.1'})`
         : 'named on the command line',
       tag: planned.tag,
       commit: planned.commit,

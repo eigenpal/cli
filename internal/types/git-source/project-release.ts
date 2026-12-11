@@ -16,10 +16,19 @@ import parse from 'semver/functions/parse';
  */
 
 /**
- * Every project's first release, at the cutover and for a new project alike. The one exception is
- * {@link firstReleaseVersionAbove}.
+ * A new project's first release, and the lowest number any release can have: 0.x releases are
+ * the project's way to production, and 1.0.0 conventionally names its first version in
+ * production. Only a naming convention: nothing requires 1.0.0 to deploy anywhere. 0.0.x stays
+ * out of reach, so a release never reads as a dev draft label (`0.0.<ms>`).
  */
-export const FIRST_PROJECT_RELEASE_VERSION = '1.0.0';
+export const NEW_PROJECT_FIRST_RELEASE_VERSION = '0.1.0';
+
+/**
+ * The first release of a project converted from EigenPal 0.25 (migration 0018): its workflows
+ * were already in production, so it starts at 1.0.0, or above its old pins
+ * ({@link firstReleaseVersionAbove}). Changing it changes the converter's output.
+ */
+export const CONVERTED_PROJECT_FIRST_RELEASE_VERSION = '1.0.0';
 
 /** A project release number: `X.Y.Z`, no leading zeros, no prerelease. */
 export const PROJECT_RELEASE_VERSION_PATTERN =
@@ -32,11 +41,12 @@ export type ProjectReleaseBump = (typeof PROJECT_RELEASE_BUMPS)[number];
  * The first release number of a project whose callers may still name its old per-workflow numbers (an
  * installation that promoted with pins): one major above the highest of them, so no old number, and no
  * range over one, ever matches a release. `labels` are those of every workflow of the project, in the
- * environment where releases are made: a pin of any environment names one of them. 1.0.0 without any.
+ * environment where releases are made: a pin of any environment names one of them.
+ * {@link CONVERTED_PROJECT_FIRST_RELEASE_VERSION} (1.0.0) without any.
  */
 export function firstReleaseVersionAbove(labels: ReadonlyArray<string | null>): string {
   const highest = Math.max(0, ...labels.map((label) => parse(label ?? '')?.major ?? 0));
-  return highest ? `${highest + 1}.0.0` : FIRST_PROJECT_RELEASE_VERSION;
+  return highest ? `${highest + 1}.0.0` : CONVERTED_PROJECT_FIRST_RELEASE_VERSION;
 }
 
 export function isProjectReleaseVersion(value: string): boolean {
@@ -91,8 +101,9 @@ export type NextReleaseVersion =
  * The number of the next release. `requested` is a bump word, counted from the
  * newest release (`existing`, withdrawn ones included: numbers are never
  * reused), or an exact `X.Y.Z`. Without any release yet, a bump word gives
- * 1.0.0. Every number is higher than every release made before and at least
- * 1.0.0.
+ * 0.1.0 ({@link NEW_PROJECT_FIRST_RELEASE_VERSION}); bumps follow semver from
+ * there (0.1.0: patch 0.1.1, minor 0.2.0, major 1.0.0). Every number is higher
+ * than every release made before and at least 0.1.0.
  */
 export function nextReleaseVersion(
   existing: readonly string[],
@@ -101,7 +112,7 @@ export function nextReleaseVersion(
   const released = existing.filter(isProjectReleaseVersion).sort(compare);
   const newest = released.at(-1) ?? null;
   if ((PROJECT_RELEASE_BUMPS as readonly string[]).includes(requested)) {
-    if (!newest) return { ok: true, version: FIRST_PROJECT_RELEASE_VERSION };
+    if (!newest) return { ok: true, version: NEW_PROJECT_FIRST_RELEASE_VERSION };
     return { ok: true, version: inc(newest, requested as ProjectReleaseBump)! };
   }
   if (!isProjectReleaseVersion(requested))
@@ -122,11 +133,11 @@ export function nextReleaseVersion(
       reason: 'not_higher',
       message: `Release ${requested} is not higher than the newest release, ${newest}.`,
     };
-  if (compare(requested, FIRST_PROJECT_RELEASE_VERSION) < 0)
+  if (compare(requested, NEW_PROJECT_FIRST_RELEASE_VERSION) < 0)
     return {
       ok: false,
       reason: 'invalid',
-      message: `Invalid release version "${requested}": release numbers start at ${FIRST_PROJECT_RELEASE_VERSION}.`,
+      message: `Invalid release version "${requested}": release numbers start at ${NEW_PROJECT_FIRST_RELEASE_VERSION}.`,
     };
   return { ok: true, version: requested };
 }

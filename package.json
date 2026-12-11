@@ -1,6 +1,6 @@
 {
   "name": "@eigenpal/cli",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "description": "EigenPal CLI: check, run, evaluate and release document workflows and agents from your terminal. Agent-ready.",
   "keywords": [
     "eigenpal",

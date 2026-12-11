@@ -47,7 +47,7 @@ Use the installed declarations and existing examples, not guessed APIs.
 - `main` (the production branch) is live: whatever reaches it goes live, with or without a release. The
   only push to `main` is a new project's first commit (`eigenpal projects create` pushes it, through a pull
   request when `main` is protected, or you push it before importing the repository in Studio), and that
-  commit goes live at once, without a release (your first `eigenpal release` is 1.0.0): commit only what should
+  commit goes live at once, without a release (your first `eigenpal release` is 0.1.0): commit only what should
   run (replace the starter's folder with your own automation if you do not want it: a project needs at
   least one). After that, ship every change from a branch:
   commit, `git push -u origin <branch>`, then `eigenpal release patch --dry-run` (the size is required:

@@ -241,7 +241,7 @@ export async function resolveWorkflowVersionSelector<Row extends WorkflowVersion
         : { ok: false, reason: 'no_current', message: 'No current version found for workflow' };
     }
     case 'exact': {
-      // A dev draft is a label on a draft workflow, never a release (releases start at 1.0.0).
+      // A dev draft is a label on a draft workflow, never a release (releases start at 0.1.0).
       if (isDevDraftVersion(selector.version)) {
         const draft = sameWorkflow(await repo.findVersionByNumber(workflowId, selector.version));
         return draft

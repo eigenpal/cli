@@ -291,17 +291,27 @@ describe('eigenpal release (branch form)', () => {
     ]);
   });
 
-  // c-haiku, 4 Dec 2026: the first release's plan said version 1.0.0 next to size minor, which read as a conflict.
-  test('--dry-run of the first release says it is 1.0.0 whatever the size', async () => {
-    releaseRoute([released], () => ({ ...planned(), version: '1.0.0', tag: 'v1.0.0' }));
+  // c-haiku, 4 Dec 2026: the first release's plan said its version next to size minor, which read as a conflict.
+  test('--dry-run of the first release says it is 0.1.0 whatever the size', async () => {
+    releaseRoute([released], () => ({ ...planned(), version: '0.1.0', tag: 'v0.1.0' }));
     const r = await run(['minor', '--dry-run']);
     expect(r.exitCode).toBe(0);
     const { plan } = r.json<{ plan: Record<string, string> }>();
     expect(plan.summary).toStartWith(
-      `Release finance-ops 1.0.0 (the first release is 1.0.0 whatever the size) from ${BRANCH}`
+      `Release finance-ops 0.1.0 (the first release is 0.1.0 whatever the size) from ${BRANCH}`
     );
-    expect(plan.version).toBe('1.0.0');
-    expect(plan.sizeReason).toContain('minor after 1.0.0 is 1.1.0');
+    expect(plan.version).toBe('0.1.0');
+    expect(plan.sizeReason).toContain('minor after 0.1.0 is 0.2.0');
+  });
+
+  // 1.0.0 is a later release (major from 0.x), not a first release: no first-release note.
+  test('--dry-run of 1.0.0 after 0.x releases names no first-release rule', async () => {
+    releaseRoute([released], () => ({ ...planned(), version: '1.0.0', tag: 'v1.0.0' }));
+    const r = await run(['major', '--dry-run']);
+    expect(r.exitCode).toBe(0);
+    const { plan } = r.json<{ plan: Record<string, string> }>();
+    expect(plan.summary).not.toContain('first release');
+    expect(plan.sizeReason).toBe('named on the command line');
   });
 
   test('--dry-run warns when the branch rules leave the merge to a person, naming the rule', async () => {

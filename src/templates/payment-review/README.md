@@ -38,7 +38,7 @@ The first commit of a new project (this scaffold, with `package-lock.json`) goes
 (or push it and import the repository in Studio, **Projects**), unless `eigenpal init` created the
 project on EigenPal Git. EigenPal installs the packages from `package-lock.json` (`npm ci --ignore-scripts`),
 builds `main` and makes it live without a release (it has no release number; your first
-`eigenpal release` is 1.0.0), with every workflow that commit holds: delete the starter's folder
+`eigenpal release` is 0.1.0), with every workflow that commit holds: delete the starter's folder
 first if you do not want it live. Its status is on the project's page in Studio. The lockfile records
 where each package came from: if your `.npmrc` points at a private mirror, the server build installs
 from that mirror too, so it must be able to reach it.

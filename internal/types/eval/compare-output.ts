@@ -12,7 +12,7 @@ import { isRecord } from '../core/is-record';
 
 const NUM_EPSILON = 1e-6;
 const WILDCARD_ANY = '__any__';
-export const MAX_UNORDERED_ARRAY_ITEMS = 1_000;
+export const MAX_UNORDERED_ARRAY_ITEMS = 5_000;
 export const MAX_UNORDERED_PAIR_COMPARISONS = 1_000_000;
 export const MAX_UNORDERED_COMPARISON_OPERATIONS = 2_000_000;
 export const MAX_COMPARISON_MISMATCHES = 200;
@@ -113,9 +113,16 @@ interface InternalComparisonOptions {
     remainingPairs: number;
     remainingOperations: number;
     exceeded: boolean;
-    reason?: 'candidate-pairs' | 'recursive-operations';
+    reason?: UnorderedLimit;
+    /** Outermost unordered array whose matching ran out of budget. */
+    path?: string;
     details?: Record<string, unknown>;
   };
+  /**
+   * Narrow unordered candidates by exact text fields before probing ({@link unorderedCandidates}).
+   * Off only in tests that check the index changes no result.
+   */
+  indexUnorderedCandidates: boolean;
   /**
    * True while a comparison only asks whether two values match (an unordered or alignment probe, whose
    * differences are thrown away): no report is aligned then, so probing stays linear in the values.
@@ -356,15 +363,27 @@ function diagnoseMisappliedRules(
   return mismatches;
 }
 
+/** A safety limit of unordered matching; hitting one makes the comparison an error, not a difference. */
+export type UnorderedLimit = 'array-items' | 'candidate-pairs' | 'recursive-operations';
+
 function exceedUnorderedBudget(
   options: InternalComparisonOptions,
-  reason: 'candidate-pairs' | 'recursive-operations',
+  reason: UnorderedLimit,
   details: Record<string, unknown>
 ): void {
   if (options.unorderedBudget.exceeded) return;
   options.unorderedBudget.exceeded = true;
   options.unorderedBudget.reason = reason;
   options.unorderedBudget.details = details;
+}
+
+function unorderedLimitMessage(reason: UnorderedLimit, path: string): string {
+  const at = path ? ` at \`${path}\`` : '';
+  if (reason === 'array-items')
+    return `Unordered comparison${at} supports at most ${MAX_UNORDERED_ARRAY_ITEMS} items per array.`;
+  if (reason === 'candidate-pairs')
+    return `Unordered comparison${at} needed more than ${MAX_UNORDERED_PAIR_COMPARISONS} candidate item pairs.`;
+  return `Unordered comparison${at} needed more than ${MAX_UNORDERED_COMPARISON_OPERATIONS} recursive comparisons.`;
 }
 
 function isWildcard(value: unknown): boolean {
@@ -471,6 +490,20 @@ export interface OutputComparisonResult {
    * but said, so an extra item that passed is never silent. Set only when there is one.
    */
   allowedExtraItems?: AllowedExtraItems[];
+  /**
+   * Set when the comparison could not finish: unordered matching hit one of its safety limits. The
+   * result is then no verdict on the output (`passed` is false and the scores are partial); callers
+   * report it as an evaluator error, not as a difference in a field.
+   */
+  error?: OutputComparisonError;
+}
+
+export interface OutputComparisonError {
+  message: string;
+  /** Array path whose matching hit the limit. */
+  path: string;
+  limit: UnorderedLimit;
+  details: Record<string, unknown>;
 }
 
 /** An array whose output had more items than expected, accepted by `items: 'at_least'`. */
@@ -553,6 +586,9 @@ function partialMatch(
       rule.order === 'unordered'
         ? unorderedArrayMatch(expected, actual, path, mismatches, options, rule)
         : orderedPrefixMatch(expected, actual, path, mismatches, options, rule.items);
+    // Unwinding outward, the outermost unordered array names the limit the user hit.
+    if (rule.order === 'unordered' && options.unorderedBudget.exceeded)
+      options.unorderedBudget.path = path;
     if (
       matched &&
       rule.items === 'at_least' &&
@@ -594,22 +630,25 @@ function childPath(path: string, index: number): string {
   return path ? `${path}[${index}]` : `[${index}]`;
 }
 
-function chargeArrayMatchBudget(
+function withinUnorderedItemLimit(
   expected: unknown[],
   actual: unknown[],
-  path: string,
-  mismatches: OutputComparisonMismatch[],
   options: InternalComparisonOptions
 ): boolean {
-  if (expected.length > MAX_UNORDERED_ARRAY_ITEMS || actual.length > MAX_UNORDERED_ARRAY_ITEMS) {
-    mismatches.push({
-      path,
-      expected: `(unordered comparison supports at most ${MAX_UNORDERED_ARRAY_ITEMS} items)`,
-      actual: { expectedItems: expected.length, actualItems: actual.length },
-    });
-    return false;
-  }
-  const requiredPairs = expected.length * actual.length;
+  if (expected.length <= MAX_UNORDERED_ARRAY_ITEMS && actual.length <= MAX_UNORDERED_ARRAY_ITEMS)
+    return true;
+  exceedUnorderedBudget(options, 'array-items', {
+    maxItems: MAX_UNORDERED_ARRAY_ITEMS,
+    expectedItems: expected.length,
+    actualItems: actual.length,
+  });
+  return false;
+}
+
+function chargeArrayMatchBudget(
+  requiredPairs: number,
+  options: InternalComparisonOptions
+): boolean {
   if (requiredPairs > options.unorderedBudget.remainingPairs) {
     exceedUnorderedBudget(options, 'candidate-pairs', {
       maxPairComparisons: MAX_UNORDERED_PAIR_COMPARISONS,
@@ -620,6 +659,96 @@ function chargeArrayMatchBudget(
   }
   options.unorderedBudget.remainingPairs -= requiredPairs;
   return true;
+}
+
+/** Signatures (sets of exact text fields) indexed per array before falling back to probing every pair. */
+const MAX_CANDIDATE_SIGNATURES = 64;
+
+/**
+ * A string `valuesMatch` equates only with the identical string: not the `__any__` wildcard, not
+ * numeric, not a yes/no word.
+ */
+function isExactText(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value !== WILDCARD_ANY &&
+    typeof coerceStringToPrimitive(value) === 'string'
+  );
+}
+
+/** Index key of one value against an expected exact text or `null`; null when it can match neither. */
+function exactAtomKey(value: unknown): string | null {
+  if (value === null || value === undefined) return 'z';
+  return typeof value === 'string' ? `s${value}` : null;
+}
+
+/**
+ * For each expected item, the actual items it could match, in ascending index order. An expected
+ * object's top-level fields holding exact text or `null` (and an expected item that is exact text or
+ * `null`) compare by identity under every rule: a field match needs the identical string, and `null`
+ * needs `null` or an absent key. So an actual item whose value differs at any of those fields can never
+ * match, and the index skips probing it. Items without such fields are probed against every actual
+ * item, as before. The match graph, and so the matching and the report, is the same as probing every pair.
+ */
+function unorderedCandidates(expected: unknown[], actual: unknown[]): number[][] {
+  const everyActual = actual.map((_, index) => index);
+  const nonRecordActual = everyActual.filter((index) => !isRecord(actual[index]));
+  const indexes = new Map<string, Map<string, number[]>>();
+
+  const signatureOf = (item: unknown): string[] | null => {
+    if (item === undefined || isWildcard(item)) return null;
+    if (item === null || isExactText(item)) return [];
+    if (!isRecord(item)) return null;
+    const fields = Object.keys(item)
+      .filter((field) => item[field] === null || isExactText(item[field]))
+      .sort();
+    return fields.length > 0 ? fields : null;
+  };
+  const keyOf = (item: unknown, fields: string[]): string | null => {
+    if (fields.length === 0) return exactAtomKey(item);
+    if (!isRecord(item)) return null;
+    const atoms: string[] = [];
+    for (const field of fields) {
+      const atom = exactAtomKey(item[field]);
+      if (atom === null) return null;
+      atoms.push(atom);
+    }
+    return JSON.stringify(atoms);
+  };
+
+  return expected.map((item) => {
+    const fields = signatureOf(item);
+    if (fields === null) return everyActual;
+    const signature = JSON.stringify(fields);
+    let index = indexes.get(signature);
+    if (!index) {
+      if (indexes.size >= MAX_CANDIDATE_SIGNATURES) return everyActual;
+      index = new Map();
+      for (let actualIndex = 0; actualIndex < actual.length; actualIndex++) {
+        const key = keyOf(actual[actualIndex], fields);
+        if (key === null) continue;
+        const bucket = index.get(key);
+        if (bucket) bucket.push(actualIndex);
+        else index.set(key, [actualIndex]);
+      }
+      indexes.set(signature, index);
+    }
+    const bucket = index.get(keyOf(item, fields)!) ?? [];
+    // Exact text proves an object can't match a non-object, but probing those few costs nothing.
+    if (fields.length === 0 || nonRecordActual.length === 0) return bucket;
+    return mergeAscending(bucket, nonRecordActual);
+  });
+}
+
+function mergeAscending(left: number[], right: number[]): number[] {
+  const out: number[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < left.length || j < right.length) {
+    if (j >= right.length || (i < left.length && left[i]! < right[j]!)) out.push(left[i++]!);
+    else out.push(right[j++]!);
+  }
+  return out;
 }
 
 function appendCappedMismatches(
@@ -888,18 +1017,9 @@ function extractItemIdentity(
 function chargeIdentityMatchBudget(
   expected: unknown[],
   actual: unknown[],
-  path: string,
-  mismatches: OutputComparisonMismatch[],
   options: InternalComparisonOptions
 ): boolean {
-  if (expected.length > MAX_UNORDERED_ARRAY_ITEMS || actual.length > MAX_UNORDERED_ARRAY_ITEMS) {
-    mismatches.push({
-      path,
-      expected: `(unordered comparison supports at most ${MAX_UNORDERED_ARRAY_ITEMS} items)`,
-      actual: { expectedItems: expected.length, actualItems: actual.length },
-    });
-    return false;
-  }
+  if (!withinUnorderedItemLimit(expected, actual, options)) return false;
   const requiredPairs = expected.length + actual.length;
   if (requiredPairs > options.unorderedBudget.remainingPairs) {
     exceedUnorderedBudget(options, 'candidate-pairs', {
@@ -1082,7 +1202,7 @@ function identityArrayMatch(
   rule: EffectivePathRule
 ): boolean {
   const matchBy = rule.matchBy ?? [];
-  if (!chargeIdentityMatchBudget(expected, actual, path, mismatches, options)) {
+  if (!chargeIdentityMatchBudget(expected, actual, options)) {
     return false;
   }
 
@@ -1166,15 +1286,19 @@ function unorderedArrayMatch(
   if (rule.matchBy && rule.matchBy.length > 0) {
     return identityArrayMatch(expected, actual, path, mismatches, options, rule);
   }
-  if (!chargeArrayMatchBudget(expected, actual, path, mismatches, options)) {
-    return false;
-  }
+  if (!withinUnorderedItemLimit(expected, actual, options)) return false;
+  const everyActual = actual.map((_, index) => index);
+  const candidateLists = options.indexUnorderedCandidates
+    ? unorderedCandidates(expected, actual)
+    : expected.map(() => everyActual);
+  const requiredPairs = candidateLists.reduce((sum, list) => sum + list.length, 0);
+  if (!chargeArrayMatchBudget(requiredPairs, options)) return false;
 
   const edges: number[][] = [];
   for (let expectedIndex = 0; expectedIndex < expected.length; expectedIndex++) {
     const expectedItem = expected[expectedIndex];
     const candidates: number[] = [];
-    for (let actualIndex = 0; actualIndex < actual.length; actualIndex++) {
+    for (const actualIndex of candidateLists[expectedIndex]!) {
       const probeMismatches: OutputComparisonMismatch[] = [];
       if (
         probe(options, () =>
@@ -1374,7 +1498,9 @@ export function compareOutput(
   fileFields?: string[],
   resultFileNames?: string[],
   expectedGoldenFileNames?: string[],
-  options: OutputComparisonOptions = {}
+  options: OutputComparisonOptions = {},
+  /** @internal Test seam: `indexUnorderedCandidates: false` probes every unordered pair. */
+  internal: { indexUnorderedCandidates?: boolean } = {}
 ): OutputComparisonResult {
   const golden = (expectedGoldenFileNames ?? []).filter(
     (n) => typeof n === 'string' && n.length > 0 && !n.includes('/')
@@ -1399,6 +1525,7 @@ export function compareOutput(
       remainingOperations: MAX_UNORDERED_COMPARISON_OPERATIONS,
       exceeded: false,
     },
+    indexUnorderedCandidates: internal.indexUnorderedCandidates ?? true,
     probing: false,
     alignmentBudget: { remainingOperations: MAX_ALIGNMENT_OPERATIONS, active: false },
     allowedExtraItems: [],
@@ -1479,17 +1606,27 @@ export function compareOutput(
       matchedFields++;
     }
     if (comparisonOptions.unorderedBudget.exceeded) {
-      mismatches.push({
-        path: field,
-        expected: `(unordered comparison exceeded its ${comparisonOptions.unorderedBudget.reason} budget)`,
-        actual: comparisonOptions.unorderedBudget.details,
-      });
-      break;
+      const budget = comparisonOptions.unorderedBudget;
+      const limit = budget.reason ?? 'recursive-operations';
+      const path = budget.path || field;
+      return {
+        noExpectedData: false,
+        passed: false,
+        matchedFields,
+        totalFields,
+        mismatches,
+        error: {
+          message: unorderedLimitMessage(limit, path),
+          path,
+          limit,
+          details: budget.details ?? {},
+        },
+      };
     }
   }
 
   const rootRule = effectiveRule('', comparisonOptions);
-  if (!rootRule.allowExtraFields && !comparisonOptions.unorderedBudget.exceeded) {
+  if (!rootRule.allowExtraFields) {
     const extraEntries = Object.entries(actual).filter(
       ([field]) => !Object.hasOwn(data, field) && !fileFieldSet.has(field)
     );

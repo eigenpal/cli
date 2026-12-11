@@ -1,5 +1,11 @@
 # @eigenpal/cli
 
+## 1.0.12
+
+### Patch Changes
+
+- 94efef8: `eigenpal release` on a new project now plans 0.1.0 as the first release, whatever the size, and says what each size gives next (`minor` after 0.1.0 is 0.2.0; `major` is 1.0.0, the usual number for the first version in production). `eigenpal projects create` and the starter notes name 0.1.0 as the first release.
+
 ## 1.0.11
 
 ### Patch Changes
