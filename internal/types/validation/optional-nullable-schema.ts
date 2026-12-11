@@ -56,7 +56,9 @@ export function makeOptionalNullable(value: unknown, options: Options = {}): unk
 function walk(value: unknown, options: Options, inheritedRequired: ReadonlySet<string>): unknown {
   if (Array.isArray(value)) return value.map((item) => walk(item, options, new Set()));
   if (value === null || typeof value !== 'object') return value;
-  const out: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+  const out: Record<string, unknown> = options.requireAll
+    ? { ...(value as Record<string, unknown>) }
+    : collapseNullable(value as Record<string, unknown>);
 
   // `required` on a node also applies to properties declared in its allOf branches.
   const required = new Set([
@@ -88,6 +90,44 @@ function walk(value: unknown, options: Options, inheritedRequired: ReadonlySet<s
         props[name] = addNull(props[name], options);
     }
     if (options.requireAll) out.required = Object.keys(props);
+  }
+  return out;
+}
+
+/** Keywords that may sit beside `anyOf` on a zod `.nullable()` node without changing what it accepts. */
+const ANNOTATION_KEYS = new Set(['anyOf', 'description', 'title', 'default']);
+/** Composition keywords: a branch with one of them is not a single schema to widen in place. */
+const COMPOSITION_KEYS = ['anyOf', 'oneOf', 'allOf', '$ref', 'not', 'if'];
+
+/**
+ * zod writes `.nullable()` as `{ anyOf: [field, { type: 'null' }] }` for an enum, an integer, a literal or a
+ * field with `.describe()` before `.nullable()`. Grounded extraction does not take `anyOf`, so that one
+ * nullable field would move the whole step off it. Rewrite it as the one schema it means: `type` gains
+ * `'null'`, and an `enum` (or `const`) lists `null`, the same form `addNull` gives an optional field. Any
+ * other `anyOf` stays as written.
+ */
+function collapseNullable(node: Record<string, unknown>): Record<string, unknown> {
+  const branches = node.anyOf;
+  if (!Array.isArray(branches) || branches.length !== 2) return { ...node };
+  if (Object.keys(node).some((k) => !ANNOTATION_KEYS.has(k))) return { ...node };
+  const isNull = (b: unknown) =>
+    b !== null &&
+    typeof b === 'object' &&
+    Object.keys(b).length === 1 &&
+    (b as Record<string, unknown>).type === 'null';
+  const field = branches.find((b) => !isNull(b));
+  if (!branches.some(isNull) || field === undefined || field === null || typeof field !== 'object')
+    return { ...node };
+  const inner = field as Record<string, unknown>;
+  if (typeof inner.type !== 'string' || inner.type === 'null') return { ...node };
+  if (COMPOSITION_KEYS.some((k) => k in inner)) return { ...node };
+  const { anyOf: _anyOf, ...annotations } = node;
+  const out: Record<string, unknown> = { ...inner, ...annotations, type: [inner.type, 'null'] };
+  if (out.const !== undefined) {
+    out.enum = [out.const, null];
+    delete out.const;
+  } else if (Array.isArray(out.enum) && !out.enum.includes(null)) {
+    out.enum = [...out.enum, null];
   }
   return out;
 }

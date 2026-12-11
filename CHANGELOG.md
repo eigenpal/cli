@@ -1,5 +1,13 @@
 # @eigenpal/cli
 
+## 1.0.16
+
+### Patch Changes
+
+- 7187f04: Self-hosted installations set their npm registry once for the whole deployment with `EIGENPAL_NPM_REGISTRY` (Helm `npmRegistry`): server builds, the 1.0 migration and the CLI install from it, and Settings > Package registry is hidden. Without it, each organization's Settings > Package registry applies as before. An organization's package registry CA bundle now adds to `NODE_EXTRA_CA_CERTS` instead of replacing it, and a build that cannot reach its registry says where that registry is set.
+
+  Breaking for Helm users: `migrate.npmRegistry` and `EIGENPAL_MIGRATION_NPM_REGISTRY` are removed. The chart refuses `migrate.npmRegistry`; move the value to the top-level `npmRegistry`. On single-node, rename `-e EIGENPAL_MIGRATION_NPM_REGISTRY=` to `-e EIGENPAL_NPM_REGISTRY=`.
+
 ## 1.0.13
 
 ### Patch Changes

@@ -152,3 +152,27 @@ export function changedPackageRegistryFields(
 ): PackageRegistrySettingKey[] {
   return SETTING_KEYS.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
 }
+
+/**
+ * The deployment's npm registry (`EIGENPAL_NPM_REGISTRY`, Helm `npmRegistry`). When set, the deployment
+ * owns package registry configuration: Settings > Package registry is hidden and its saved settings are
+ * not used. Unset (EigenPal cloud): each organization's settings apply.
+ */
+export function deploymentNpmRegistry(
+  environment: Record<string, string | undefined>
+): string | undefined {
+  return environment.EIGENPAL_NPM_REGISTRY?.trim() || undefined;
+}
+
+/**
+ * The package registry settings an install uses: server builds, the 1.0 migration and the CLI (through
+ * the API) all ask here. With a deployment registry, that registry alone; trust comes from the
+ * deployment's own `NODE_EXTRA_CA_CERTS` and proxy, not from an organization's CA or proxy fields.
+ * Otherwise the organization's saved settings.
+ */
+export function effectivePackageRegistrySettings(
+  organization: PackageRegistrySettings,
+  deploymentRegistry: string | undefined
+): PackageRegistrySettings {
+  return deploymentRegistry ? { registry: deploymentRegistry } : organization;
+}
