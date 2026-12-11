@@ -3,6 +3,7 @@
  * organization (`/v1/variables`). A secret value comes from stdin or a file,
  * never from an argument, and is never printed.
  */
+import { looksLikeCredentialName } from '@eigenpal/types';
 import type { ResolvedContext } from '../../../kernel';
 import {
   CliError,
@@ -189,9 +190,6 @@ async function target(
   return { rc, project: organization ? null : (rc.project?.ref ?? null) };
 }
 
-/** A name that says its value is a secret. */
-const SECRET_NAME = /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|ACCESS_KEY)(_|$)/;
-
 /**
  * A value typed as an argument stays in the shell's history. `--secret` refuses one, but without it the
  * variable can still be a secret (a replace keeps it one), or a new plain one may be meant as a secret.
@@ -207,7 +205,7 @@ function warnTypedSecret(ctx: HandlerContext, name: string, secret: boolean): vo
       `${name} is a secret and its value was typed on the command line, so it may be in your shell history. Remove it there, or replace the secret. Next time read it from a file (${fromFile}) or from stdin (\`-\`).`
     );
   // `--no-secret` says it is not one.
-  else if (ctx.flags.secret === undefined && SECRET_NAME.test(name))
+  else if (ctx.flags.secret === undefined && looksLikeCredentialName(name))
     warning(
       'secret_value_in_history',
       `${name} looks like a secret, but it is saved as a plain variable whose value every list shows, and what you typed may be in your shell history. To keep it secret, run \`eigenpal variables set ${name} --secret\` and type the value at the prompt.`
@@ -265,7 +263,7 @@ export async function setVariable(ctx: HandlerContext): Promise<void> {
     });
   // Without --type the server keeps the type of a variable it replaces (a new one is a string), and
   // without --secret or --no-secret it keeps its secrecy: setting a secret again never turns it into a
-  // plain variable that shows its value. A new one is plain.
+  // plain variable that shows its value. A new one is plain, with a warning to pass one next time.
   const body: Record<string, unknown> = {
     project,
     ...(value !== undefined ? { value } : {}),
@@ -295,6 +293,8 @@ export async function setVariable(ctx: HandlerContext): Promise<void> {
     overriddenBy: !project && rc.project && other ? ('project' as const) : null,
   };
   warnTypedSecret(ctx, name, record.secret);
+  if (record.created && ctx.flags.secret === undefined && !record.secret)
+    warnSecretChoiceMissing(name, project);
   const changed = saved.changed !== false;
   const precedence = record.overrides
     ? ` It overrides the organization value of ${name} for the automations of ${record.project ?? 'this project'}; the organization value stays for other projects.`
@@ -309,6 +309,25 @@ export async function setVariable(ctx: HandlerContext): Promise<void> {
     url: record.url,
     next: ['eigenpal variables list'],
   });
+}
+
+/**
+ * A new variable created without --secret or --no-secret is plain, as it always was. Say so, and which
+ * flag to pass next time; a credential-like name gets the stronger text. Exit stays 0.
+ */
+function warnSecretChoiceMissing(name: string, project: string | null): void {
+  const scope = project ? '' : ' --scope organization';
+  if (looksLikeCredentialName(name)) {
+    warning(
+      'secret_choice_missing',
+      `${name} looks like a credential but was saved as a plain variable whose value every list shows. Encrypt it in place with \`eigenpal variables set ${name} --secret${scope}\` (same name, workflows keep reading it), and rotate it if it is a real credential. Pass --secret or --no-secret when you create a variable.`
+    );
+    return;
+  }
+  warning(
+    'secret_choice_missing',
+    `${name} was saved as a plain variable because neither --secret nor --no-secret was given. Pass --no-secret to keep a plain value, or --secret for a token, key, password or other credential.`
+  );
 }
 
 export async function deleteVariable(ctx: HandlerContext): Promise<void> {

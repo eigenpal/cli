@@ -1,5 +1,13 @@
 # @eigenpal/cli
 
+## 1.0.9
+
+### Patch Changes
+
+- 0db9302: The bundled documentation (`eigenpal docs`) describes the organization egress policy for code steps and agent sandboxes: `public` or `allowlist`, read and changed through `/api/egress-policy`.
+- 6d49c45: The bundled self-hosting docs describe the code-sandbox network isolation check and `codeSandbox.isolationCheck.mode`: `enforce` (recommended) keeps code off sandbox pods until they prove NetworkPolicy is enforced; `warn`, the default for existing installations, runs the same check and reports it without blocking anything. They also say how to rerun it with `helm test`.
+- 8aad55d: `eigenpal variables set` warns (`secret_choice_missing`, exit 0) when it creates a variable without `--secret` or `--no-secret`: the variable is still plain, as before, and the warning says which flag to pass, with stronger text for a name that reads like a credential. Hints for setting a missing variable now name `--secret` or `--no-secret`. The warning for a plain variable named like a credential now also covers names such as `SFTP_CREDENTIALS` and `GITHUBTOKEN`.
+
 ## 1.0.6
 
 ### Patch Changes

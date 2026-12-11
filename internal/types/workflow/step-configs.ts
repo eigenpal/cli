@@ -259,7 +259,7 @@ export const AiExtractConfigSchema = z.object({
       message: 'Extraction schema must define at least one field',
     })
     .describe(
-      'JSON Schema defining the structure to extract. Fields not listed in `required` come back null when the document does not contain them; a missing required field fails the step (unless `requiredFields` is `always_answered`).'
+      'JSON Schema defining the structure to extract. Fields not listed in `required` come back null when the document does not contain them; a missing required field fails the step.'
     ),
   prompt: z.string().optional().describe('Custom prompt template for extraction'),
   provider: z.string().optional().describe('Provider ID (e.g., "openai/gpt-6-luna")'),
@@ -303,12 +303,6 @@ export const AiExtractConfigSchema = z.object({
     .optional()
     .describe(
       'Which grounding confidences set needsReview on a field. Default: low_only (only fields whose value could not be located in the source). Use medium_or_low to also flag approximate and derived matches.'
-    ),
-  requiredFields: z
-    .enum(['must_be_found', 'always_answered'])
-    .optional()
-    .describe(
-      'How the step treats a required field the document may not have. `must_be_found` (default): the model may answer that a required field is missing; the step then asks once more, naming the missing fields, and fails when they are still missing, so a wrong document never passes with made-up values. `always_answered`: the model is asked with the schema as written, so it must give a value for every required field; there is no second question and no missing-field failure (blank list items are kept as returned). Use it when a best-effort value is worth more than a failed run; workflows converted from EigenPal 0.25 use it, which behaved this way.'
     ),
 });
 
@@ -370,7 +364,7 @@ export const AiVisionConfigSchema = z.object({
       message: 'Vision schema must define at least one field',
     })
     .describe(
-      'JSON Schema defining the structure the vision model should return. Fields not listed in `required` come back null when not found; a missing required field fails the step (unless `requiredFields` is `always_answered`).'
+      'JSON Schema defining the structure the vision model should return. Fields not listed in `required` come back null when not found; a missing required field fails the step.'
     ),
   prompt: z
     .string()

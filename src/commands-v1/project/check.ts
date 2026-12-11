@@ -10,6 +10,7 @@ import {
   projectModelSources,
   readProjectConfig,
   ROOT_CONFIG_FILE,
+  setVariableCommand,
   type ProjectConfig,
 } from '@eigenpal/types';
 import { readFileSync } from 'node:fs';
@@ -136,7 +137,7 @@ function nextFor(code: string, input: { fixable?: boolean; variable?: string } =
     case 'server_unavailable':
       return ['eigenpal check'];
     case 'variable_missing':
-      return [`eigenpal variables set ${input.variable ?? '<NAME>'}`];
+      return [setVariableCommand(input.variable ?? '<NAME>')];
     case 'variables_unchecked':
       return ['eigenpal variables list'];
     case 'no_automations':

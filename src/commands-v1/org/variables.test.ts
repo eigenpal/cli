@@ -164,7 +164,7 @@ describe('variables set', () => {
       'PUT /v1/variables/SANCTIONS_API_URL': () => ({ ...URL_VAR, created: true, changed: true }),
     });
     const r = await server.run(
-      ['variables', 'set', 'SANCTIONS_API_URL', 'https://api.example.test'],
+      ['variables', 'set', 'SANCTIONS_API_URL', 'https://api.example.test', '--no-secret'],
       { env: PROJECT }
     );
     expect(r.exitCode).toBe(0);
@@ -172,7 +172,50 @@ describe('variables set', () => {
     expect(server.calls[0]!.body).toEqual({
       project: 'finance-ops',
       value: 'https://api.example.test',
+      secret: false,
     });
+  });
+
+  test('a new variable without --secret or --no-secret is still created plain, with a warning (exit 0)', async () => {
+    // Compatibility: a create without a choice stays plain, as before; the warning says which flag to pass.
+    server = fakeServer({
+      'PUT /v1/variables/ERP_TOKEN': (req) => ({
+        ...URL_VAR,
+        name: 'ERP_TOKEN',
+        value: (req.body as { value: string }).value,
+        created: true,
+        changed: true,
+      }),
+      'PUT /v1/variables/API_URL': () => ({ ...URL_VAR, name: 'API_URL', created: true }),
+    });
+    const file = join(server.cwd, 'token.txt');
+    writeFileSync(file, `${SECRET}\n`);
+    const r = await server.run(['variables', 'set', 'ERP_TOKEN', `@${file}`], { env: PROJECT });
+    expect(r.exitCode).toBe(0);
+    expect(server.calls[0]!.body).not.toHaveProperty('secret');
+    const doc = r.json<{ warnings: Array<{ code: string; message: string }> }>();
+    expect(doc.warnings.map((w) => w.code)).toEqual(['secret_choice_missing']);
+    // Named like a credential: the stronger text, pointing at --secret.
+    expect(doc.warnings[0]!.message).toContain('looks like a credential');
+    expect(doc.warnings[0]!.message).toContain('eigenpal variables set ERP_TOKEN --secret');
+    const plain = await server.run(['variables', 'set', 'API_URL', 'https://x.test'], {
+      env: PROJECT,
+    });
+    expect(plain.exitCode).toBe(0);
+    const plainWarnings = plain.json<{ warnings: Array<{ code: string; message: string }> }>()
+      .warnings;
+    expect(plainWarnings.map((w) => w.code)).toEqual(['secret_choice_missing']);
+    expect(plainWarnings[0]!.message).toContain('--no-secret');
+  });
+
+  test('an explicit --no-secret, or a replace, carries no secret_choice_missing warning', async () => {
+    server = fakeServer({
+      'PUT /v1/variables/API_URL': () => ({ ...URL_VAR, name: 'API_URL', created: false }),
+    });
+    const r = await server.run(['variables', 'set', 'API_URL', 'https://x.test'], { env: PROJECT });
+    expect(r.exitCode).toBe(0);
+    const warnings = r.json<{ warnings?: Array<{ code: string }> }>().warnings ?? [];
+    expect(warnings.map((w) => w.code)).not.toContain('secret_choice_missing');
   });
 
   test('setting a secret again without --secret keeps it secret; --no-secret makes it plain', async () => {

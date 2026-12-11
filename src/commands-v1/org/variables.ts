@@ -44,7 +44,7 @@ export const variablesSet = defineCommand({
   summary:
     'Create or replace a variable. A secret value comes from @file or - (stdin), never from the command line, and is never printed.',
   description:
-    "With --scope project (the default) it writes this project's variable; a project variable wins over an organization variable of the same name for that project's automations.",
+    "Pass --secret or --no-secret when creating a variable: without either it is created plain, as before, with a secret_choice_missing warning; a replace keeps what it is. With --scope project (the default) it writes this project's variable; a project variable wins over an organization variable of the same name for that project's automations. Run records mask a secret's exact value and its JSON-escaped form, not a value a step transforms or deliberately sends elsewhere.",
   usage: '<NAME> [value|@file|-]',
   args: [
     NAME_ARG,
@@ -59,7 +59,7 @@ export const variablesSet = defineCommand({
       name: 'secret',
       type: 'boolean',
       summary:
-        'A secret: the value comes from @file or - (stdin), never the command line. A replace keeps a secret secret; --no-secret makes it a plain variable',
+        'A secret: encrypted, never shown, the value from @file or - (stdin), never the command line. Pass it, or --no-secret (a plain value anyone who can see workflows reads), when creating a variable; without either it is plain, with a warning. A replace keeps what it is; --secret on a plain variable encrypts it in place, --no-secret makes a secret plain',
     },
     {
       name: 'drafts',
@@ -83,11 +83,11 @@ export const variablesSet = defineCommand({
     SCOPE,
   ],
   examples: [
-    'eigenpal variables set SANCTIONS_API_URL https://api.example.test',
+    'eigenpal variables set SANCTIONS_API_URL https://api.example.test --no-secret',
     'eigenpal variables set SANCTIONS_API_KEY @key.txt --secret',
     'eigenpal variables set SANDBOX_API_KEY @sandbox-key.txt --secret --drafts',
     'eigenpal variables set SANDBOX_API_KEY --drafts --scope organization',
-    'eigenpal variables set LIMIT_EUR 7500 --type number --scope organization --description "Approval limit"',
+    'eigenpal variables set LIMIT_EUR 7500 --type number --no-secret --scope organization --description "Approval limit"',
   ],
   result: [
     'name',

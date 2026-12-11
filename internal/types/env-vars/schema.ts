@@ -25,6 +25,57 @@ export const ENV_VAR_MASK_MIN_LENGTH = 8;
 
 const NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 
+/**
+ * A name segment that says the value is a credential: `ERP_API_KEY`, `GITHUB_TOKEN`, `DB_PASSWORD_PROD`.
+ * `TOKEN` only in the singular: `MAX_TOKENS` is a model limit, not a credential.
+ */
+const CREDENTIAL_SEGMENT =
+  /(^|_)(SECRETS?|TOKEN|PASSWORDS?|PASSWD|PWD|KEYS?|APIKEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?|CREDS|AUTH|BEARER)(_|$)/;
+/** The same words run together at the end: `GITHUBTOKEN`, `CLIENTSECRET`. */
+const CREDENTIAL_SUFFIX = /(SECRET|TOKEN|PASSWORD|PASSWD|APIKEY|CREDENTIALS?)$/;
+
+/**
+ * Whether a variable name reads like a credential (a token, key, password,
+ * secret or credential). Studio and the CLI warn when such a variable is saved
+ * as plain text, whose value everyone who can see workflows can read.
+ */
+export function looksLikeCredentialName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return CREDENTIAL_SEGMENT.test(upper) || CREDENTIAL_SUFFIX.test(upper);
+}
+
+/**
+ * The `eigenpal variables set` command that creates a missing variable. It
+ * names the choice explicitly, so following it never draws the
+ * `secret_choice_missing` warning: a name that reads like a credential gets the
+ * secret form (value from a file), any other the plain one. `extra` is
+ * appended, such as `--scope organization`.
+ */
+export function setVariableCommand(name: string, extra = ''): string {
+  const tail = extra ? ` ${extra}` : '';
+  return looksLikeCredentialName(name)
+    ? `eigenpal variables set ${name} @<path> --secret${tail}`
+    : `eigenpal variables set ${name} <value> --no-secret${tail}`;
+}
+
+/** Advice returned beside a successful variable write; `code` is stable, `message` is for people. */
+export interface VariableWarning {
+  code: 'secret_choice_missing';
+  message: string;
+}
+
+/**
+ * The warning for a variable created without saying whether it is a secret. It
+ * is still created plain, as before; a credential-like name gets the stronger
+ * text, because its value is now readable by everyone who can see workflows.
+ */
+export function secretChoiceMissingWarning(name: string): VariableWarning {
+  const message = looksLikeCredentialName(name)
+    ? `${name} looks like a credential but was saved as plain text, readable by everyone who can see workflows. Set "secret": true to encrypt it in place (same name and scope), and rotate it if it is a real credential. Send "secret" on every create: a create without it may be refused in a future version.`
+    : `${name} was saved as a plain variable because "secret" was not sent. Send "secret": false to keep it plain, or "secret": true for a token, key, password or other credential. A create without it may be refused in a future version.`;
+  return { code: 'secret_choice_missing', message };
+}
+
 export const EnvVarNameSchema = z
   .string()
   .max(ENV_VAR_NAME_MAX, `Names are at most ${ENV_VAR_NAME_MAX} characters`)

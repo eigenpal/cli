@@ -44,6 +44,18 @@ import { dangling } from './scope';
 // Generated from the SDK's step registry by packages/automations/scripts/gen-registry.ts.
 import { FORMER_NAMES, STEP_SETTINGS as REGISTRY } from './registry.generated';
 
+/**
+ * Settings a step had and lost, with what the step does now. A project written while they existed fails
+ * its check with this sentence instead of the generic "not a setting" list.
+ */
+const REMOVED_SETTINGS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  // Briefly in 1.0.8, and written by its 0.25 upgrade on every converted extraction step.
+  'ai.extract': {
+    requiredFields:
+      'a required field the document does not contain comes back empty, the step asks the model once more, and then the step fails rather than letting the model invent a value.',
+  },
+};
+
 export interface Finding {
   line: number;
   severity: 'error' | 'warning' | 'locked';
@@ -832,7 +844,13 @@ export function check(source: string, file = 'workflow.ts'): Finding[] {
         const names = given.properties.map((p) => p.name!.getText(sf));
         const all = [...known[0], ...known[1]];
         for (const p of given.properties)
-          if (!all.includes(p.name!.getText(sf)))
+          if (REMOVED_SETTINGS[u.type!]?.[p.name!.getText(sf)])
+            add(
+              p,
+              'setting',
+              `"${p.name!.getText(sf)}" is no longer a setting of ${u.type} (step "${u.id}"): ${REMOVED_SETTINGS[u.type!]![p.name!.getText(sf)]} Delete the line.`
+            );
+          else if (!all.includes(p.name!.getText(sf)))
             add(
               p,
               'setting',

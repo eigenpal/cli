@@ -134,7 +134,7 @@ environment variables. Set it on the server:
 
 \`\`\`bash
 eigenpal variables set ERP_TOKEN --secret < token.txt
-eigenpal variables set APPROVAL_LIMIT 1500
+eigenpal variables set APPROVAL_LIMIT 1500 --no-secret
 eigenpal variables list
 \`\`\`
 

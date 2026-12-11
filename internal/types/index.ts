@@ -671,6 +671,7 @@ export * from './email-servers';
 export * from './client-certificate';
 
 // Organization-managed outbound webhook contracts
+export * from './egress-policy';
 export * from './package-registry-settings';
 export * from './webhook-delivery-settings';
 export * from './webhooks';

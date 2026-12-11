@@ -57,7 +57,7 @@ See also: `eigenpal variables set <NAME>`.
 
 Create or replace a variable. A secret value comes from @file or - (stdin), never from the command line, and is never printed.
 
-With --scope project (the default) it writes this project's variable; a project variable wins over an organization variable of the same name for that project's automations.
+Pass --secret or --no-secret when creating a variable: without either it is created plain, as before, with a secret_choice_missing warning; a replace keeps what it is. With --scope project (the default) it writes this project's variable; a project variable wins over an organization variable of the same name for that project's automations. Run records mask a secret's exact value and its JSON-escaped form, not a value a step transforms or deliberately sends elsewhere.
 
 ```text
 eigenpal variables set <NAME> [value|@file|-]
@@ -66,11 +66,11 @@ eigenpal variables set <NAME> [value|@file|-]
 ### Examples
 
 ```bash
-eigenpal variables set SANCTIONS_API_URL https://api.example.test
+eigenpal variables set SANCTIONS_API_URL https://api.example.test --no-secret
 eigenpal variables set SANCTIONS_API_KEY @key.txt --secret
 eigenpal variables set SANDBOX_API_KEY @sandbox-key.txt --secret --drafts
 eigenpal variables set SANDBOX_API_KEY --drafts --scope organization
-eigenpal variables set LIMIT_EUR 7500 --type number --scope organization --description "Approval limit"
+eigenpal variables set LIMIT_EUR 7500 --type number --no-secret --scope organization --description "Approval limit"
 ```
 
 ### Arguments
@@ -82,13 +82,13 @@ eigenpal variables set LIMIT_EUR 7500 --type number --scope organization --descr
 
 ### Flags
 
-| Flag                              | Meaning                                                                                                                                                                                                                                                                  |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--secret`                        | A secret: the value comes from @file or - (stdin), never the command line. A replace keeps a secret secret; --no-secret makes it a plain variable                                                                                                                        |
-| `--drafts`                        | Let drafts (eigenpal run, eigenpal dev) and branch or pull request previews read this secret. Without it a secret reaches only released runs. A replace keeps the setting; --no-drafts takes it back. Without a value it changes only this setting of an existing secret |
-| `--description <text\|@file\|->`  | What it is for                                                                                                                                                                                                                                                           |
-| `--type <type>`                   | What its value is, checked when it is saved: string (text), number or boolean (true or false). Default string for a new variable; a replace keeps its type                                                                                                               |
-| `--scope <organization\|project>` | The whole organization, or only this project (default project)                                                                                                                                                                                                           |
+| Flag                              | Meaning                                                                                                                                                                                                                                                                                                                                                        |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--secret`                        | A secret: encrypted, never shown, the value from @file or - (stdin), never the command line. Pass it, or --no-secret (a plain value anyone who can see workflows reads), when creating a variable; without either it is plain, with a warning. A replace keeps what it is; --secret on a plain variable encrypts it in place, --no-secret makes a secret plain |
+| `--drafts`                        | Let drafts (eigenpal run, eigenpal dev) and branch or pull request previews read this secret. Without it a secret reaches only released runs. A replace keeps the setting; --no-drafts takes it back. Without a value it changes only this setting of an existing secret                                                                                       |
+| `--description <text\|@file\|->`  | What it is for                                                                                                                                                                                                                                                                                                                                                 |
+| `--type <type>`                   | What its value is, checked when it is saved: string (text), number or boolean (true or false). Default string for a new variable; a replace keeps its type                                                                                                                                                                                                     |
+| `--scope <organization\|project>` | The whole organization, or only this project (default project)                                                                                                                                                                                                                                                                                                 |
 
 ### Output
 
