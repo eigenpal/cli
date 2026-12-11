@@ -11,6 +11,8 @@
  * command can never print two documents).
  */
 import pc from 'picocolors';
+import { seenServerVersion, versionWarning } from '../lib/server-version';
+import { CLI_VERSION } from '../lib/telemetry';
 import { CliError } from './errors';
 
 export interface OutputState {
@@ -158,7 +160,22 @@ function json(value: unknown): string {
 export function withWarnings(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   for (const w of state.warnings) delivered.add(w);
-  return { ...(value as Record<string, unknown>), warnings: [...state.warnings] };
+  const versionNote = cliVersionWarning();
+  return {
+    ...(value as Record<string, unknown>),
+    warnings: [...state.warnings],
+    ...(versionNote ? { cliVersionWarning: versionNote } : {}),
+  };
+}
+
+/**
+ * The CLI-to-server version warning (see `lib/server-version.ts`) when a response of this
+ * invocation named a server version this CLI does not match; null otherwise. JSON documents
+ * carry it as `cliVersionWarning` (only when set), so an agent sees it without reading stderr.
+ */
+export function cliVersionWarning(): string | null {
+  const seen = seenServerVersion();
+  return seen ? versionWarning(CLI_VERSION, seen.version, seen.baseUrl) : null;
 }
 
 /** Warnings already on stderr or in a JSON document. */

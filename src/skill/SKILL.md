@@ -51,6 +51,10 @@ reviews) and makes releases. It never wraps a git command.
 
 ## Where you are
 
+- **Check versions first:** run `eigenpal --version`. It prints the CLI and
+  the server version. When they differ (or any JSON result carries
+  `cliVersionWarning`), tell the user and suggest the install command it
+  names (`npm i -g @eigenpal/cli@<server version>`) before going on.
 - **Inside a clone:** the project and the sign-in come from the folder.
 - **Outside a clone, pass `--project <slug>`** on every command. Records
   (`automations`, `runs`, `releases`, `variables`, `status`) work that way;

@@ -2,6 +2,7 @@ import { isNodeReadableStream, type StreamableRequestInit } from '@eigenpal/sdk/
 import { canonicalApiPath, resolveRequestUrl } from './api-paths';
 import { assertKeyProject, type CliConfig, type KeyProject } from './config';
 import { fetchNamingUrl, isConnectionFailure, UnreachableError } from './format-error';
+import { noteServerVersion } from './server-version';
 import { buildCliTelemetryHeaders } from './telemetry';
 import { dim } from './ui';
 
@@ -266,6 +267,7 @@ export class ApiClient {
       const res = replayable
         ? await fetchReconnecting(url, init, replaySafe)
         : await fetchNamingUrl(url, init);
+      noteServerVersion(this.baseUrl, res.headers);
       if (res.status !== 429 || !replayable || attempt >= this.retry.maxRetries) return res;
       const retryAfter = parseRetryAfterSeconds(res.headers.get('retry-after'));
       const delayMs =

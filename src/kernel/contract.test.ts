@@ -175,7 +175,12 @@ describe('eigenpal --help', () => {
   });
 
   test('--version prints the version', async () => {
-    const r = await runInProcess(['--version']);
+    // No sign-in: the CLI version alone (a sign-in would also ask its server).
+    const home = mkdtempSync(join(tmpdir(), 'eigenpal-version-home-'));
+    const r = await runInProcess(['--version'], {
+      env: { HOME: home, EIGENPAL_CONFIG_DIR: undefined, EIGENPAL_API_KEY: undefined },
+    });
+    rmSync(home, { recursive: true, force: true });
     expect(r.exitCode).toBe(0);
     expect(r.stdout.trim()).toMatch(/^(\d+\.\d+\.\d+|dev)/);
   });

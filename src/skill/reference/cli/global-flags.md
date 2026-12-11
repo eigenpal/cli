@@ -18,6 +18,10 @@ JSON mode is on with `--json` or when stdout is not a terminal. Then stdout hold
 | `--profile <name>`  | The saved sign-in to use                                                                           |
 | `--base-url <url>`  | The server, for one command                                                                        |
 
+## Versions
+
+`eigenpal --version` prints the CLI version and, when signed in, the version and address of the server (`server unreachable` when it does not answer within about 2 seconds). JSON: `{ version, server: { version, url, reachable }, cliVersionWarning }`. The CLI should match the server: when it is on another major or minor version, or behind it, every JSON document carries `cliVersionWarning` with the command that installs the matching CLI (`npm i -g @eigenpal/cli@<server version>`), and a person sees the same line on stderr at most once a day per server.
+
 ## Environment variables
 
 A flag wins over its variable.

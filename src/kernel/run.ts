@@ -7,6 +7,13 @@ import { Command, CommanderError, InvalidArgumentError, Option } from 'commander
 import { relative } from 'node:path';
 import { getProcessEnv } from '../env';
 import { setRegistrySignIn } from '../lib/package-registry';
+import {
+  fetchServerVersion,
+  resetSeenServerVersion,
+  seenServerVersion,
+  versionWarning,
+  warningDue,
+} from '../lib/server-version';
 import { setStudioOrganization } from '../lib/studio-url';
 import { CLI_VERSION } from '../lib/telemetry';
 import { setJsonMode as setLegacyJsonMode, setQuiet as setLegacyQuiet } from '../lib/ui';
@@ -24,6 +31,7 @@ import {
   unknownFlagError,
 } from './hints';
 import {
+  cliVersionWarning,
   emit,
   flushWarnings,
   outputState,
@@ -31,6 +39,7 @@ import {
   resetOutput,
   setDirectStderr,
   strayStderr,
+  writeStderr,
   writeStdout,
 } from './output';
 import { setTerminal, terminal, type Terminal } from './terminal';
@@ -295,7 +304,12 @@ async function dispatch(tokens: string[], commands: readonly CommandDef[]): Prom
   const versionAsked =
     (front.includes('--version') || front.includes('-v')) &&
     !(def && (def.path === 'release' || (def.flags ?? []).some((f) => f.name === 'version')));
-  if (versionAsked && !help) return content(`${CLI_VERSION}\n`, { version: CLI_VERSION });
+  if (versionAsked && !help) {
+    const report = await versionReport(tokens);
+    const outcome = content(report.text, report.doc);
+    if (report.warning && explicitJson !== true) writeStderr(`! ${report.warning}\n`);
+    return outcome;
+  }
 
   if (!def) {
     if (used < words.length)
@@ -350,18 +364,81 @@ async function dispatch(tokens: string[], commands: readonly CommandDef[]): Prom
     const result = await def.handler(ctx);
     if (result !== undefined && !outputState().emitted) emit(result);
     flushWarnings();
+    warnVersionMismatch();
     return { exitCode: outputState().exitCode, command: path, errorCode: null };
   } catch (err) {
     if (isExitSignal(err)) throw err;
-    return fail(
+    const outcome = fail(
       withProjectNext(toCliError(err), tokens),
       explicitJson,
       isTTY,
       path,
       Boolean(def.content)
     );
+    warnVersionMismatch();
+    return outcome;
   } finally {
     resetInvocationCwd();
+  }
+}
+
+/** The value of a global flag (`--profile x` or `--profile=x`) before any `--`. */
+function flagValue(tokens: string[], name: string): string | undefined {
+  const front = beforeSeparator(tokens);
+  for (let i = 0; i < front.length; i++) {
+    if (front[i] === name) return front[i + 1];
+    if (front[i]!.startsWith(`${name}=`)) return front[i]!.slice(name.length + 1);
+  }
+  return undefined;
+}
+
+/**
+ * `eigenpal --version`: the CLI version, and with a sign-in also the version of its server
+ * (asked with a short timeout) and the upgrade command when they do not match. Without a
+ * sign-in it is the CLI version alone, as before.
+ */
+async function versionReport(
+  tokens: string[]
+): Promise<{ text: string; doc: unknown; warning: string | null }> {
+  const signIn = signInOf({
+    yes: false,
+    quiet: false,
+    profile: flagValue(tokens, '--profile'),
+    baseUrl: flagValue(tokens, '--base-url'),
+  });
+  if (!signIn) return { text: `${CLI_VERSION}\n`, doc: { version: CLI_VERSION }, warning: null };
+  const url = signIn.baseUrl;
+  const { reachable, version } = await fetchServerVersion(url);
+  const warning = version ? versionWarning(CLI_VERSION, version, url) : null;
+  const server = !reachable
+    ? `server unreachable (${url})`
+    : version
+      ? `server ${version} (${url})`
+      : `server version unknown (${url})`;
+  return {
+    warning,
+    text: `cli    ${CLI_VERSION}\n${server}\n`,
+    doc: {
+      version: CLI_VERSION,
+      server: { version, url, reachable },
+      cliVersionWarning: warning,
+    },
+  };
+}
+
+/**
+ * After a command: a person whose CLI does not match the server it just talked to gets one
+ * stderr line with the upgrade command, at most once a day per server. JSON documents carry
+ * the same sentence as `cliVersionWarning` instead. Never fails the command.
+ */
+function warnVersionMismatch(): void {
+  try {
+    const seen = seenServerVersion();
+    const warning = cliVersionWarning();
+    if (!seen || !warning || outputState().json) return;
+    if (warningDue(seen.baseUrl)) writeStderr(`! ${warning}\n`);
+  } catch {
+    // A version note is never worth a failed command.
   }
 }
 
@@ -466,6 +543,7 @@ export async function runCli(tokens: string[], options: RunOptions = {}): Promis
   const commands = options.commands ?? defaultCommands?.() ?? [];
   setTerminal(options.terminal);
   resetOutput({});
+  resetSeenServerVersion();
   setStudioOrganization(null);
   let stdoutBytes = 0;
   let stderrBytes = 0;

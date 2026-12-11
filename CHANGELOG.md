@@ -1,5 +1,11 @@
 # @eigenpal/cli
 
+## 1.0.11
+
+### Patch Changes
+
+- dc5d12c: `eigenpal --version` now also shows the version and address of the server you are signed in to (or `server unreachable`). When your CLI is behind the server or on another minor version, commands tell you once a day and name the command that installs the matching CLI, for example `npm i -g @eigenpal/cli@1.0.10`. JSON results carry the same note as `cliVersionWarning`, so agents notice it without reading stderr.
+
 ## 1.0.9
 
 ### Patch Changes

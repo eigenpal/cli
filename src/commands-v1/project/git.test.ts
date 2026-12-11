@@ -685,7 +685,7 @@ describe('eigenpal init', () => {
   test('a server without EigenPal Git: says so and the supported path before writing a file', async () => {
     const cwd = tempDir('eigenpal-init-cwd-');
     const reason =
-      'EigenPal Git hosting is available on EigenPal cloud only. Connect a GitHub or GitLab repository instead.';
+      'EigenPal Git is not available on this instance. Connect a GitHub or GitLab repository instead.';
     const { server, state } = instance({ noEigenpalGit: reason });
     const r = await cli(cwd, server.url.origin, ['init', 'loans']);
     expect(r.code).toBe(6);

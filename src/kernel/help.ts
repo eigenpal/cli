@@ -145,7 +145,7 @@ export function renderRootHelp(commands: readonly CommandDef[]): string {
         f.summary,
       ]),
       ['-h, --help', 'Help for any command: eigenpal <command> --help'],
-      ['-v, --version', 'The CLI version'],
+      ['-v, --version', 'The CLI version, and the server version when signed in'],
     ])
   );
   out.push('', 'The whole tree as JSON: eigenpal --help --json');
