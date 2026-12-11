@@ -335,6 +335,8 @@ async function cli(
     /** false: no git-lfs; 'hook-conflict': `install --local` sets the filter, then fails on a hook. */
     lfs?: boolean | 'hook-conflict';
     env?: Record<string, string>;
+    /** The stand-in npm's script, in place of one that records its arguments and works. */
+    npm?: string;
   } = {}
 ): Promise<Run & { home: string }> {
   const home = tempDir('eigenpal-p-home-');
@@ -342,7 +344,8 @@ async function cli(
   mkdirSync(bin);
   writeFileSync(
     join(bin, 'npm'),
-    `#!/bin/sh\necho "$@" > npm-args.log\necho '{"lockfileVersion":3}' > package-lock.json\n`
+    options.npm ??
+      `#!/bin/sh\necho "$@" > npm-args.log\necho '{"lockfileVersion":3}' > package-lock.json\n`
   );
   writeFileSync(
     join(bin, 'git-lfs'),
@@ -880,23 +883,93 @@ describe('eigenpal clone', () => {
     expect(existsSync(join(cwd, 'loans', 'loans'))).toBe(false);
   });
 
-  test('installs the dependencies of package.json with its lockfile (npm ci)', async () => {
-    const cwd = tempDir('eigenpal-clone-cwd-');
-    const { server } = instance({
+  /** A project whose lockfile records esbuild's install script. */
+  const npmProject = () =>
+    instance({
       existing: {
         slug: 'loans',
         commits: true,
         files: {
           'package.json': '{"dependencies":{"@eigenpal/automations":"^1.0.0","zod":"^4.0.0"}}\n',
-          'package-lock.json': '{"lockfileVersion":3}\n',
+          'package-lock.json':
+            '{"lockfileVersion":3,"packages":{"":{},"node_modules/esbuild":{"hasInstallScript":true},"node_modules/zod":{}}}\n',
         },
       },
     });
-    const r = await cli(cwd, server.url.origin, ['clone', 'loans']);
+  /** npm on a locked-down machine: an install that runs scripts fails (esbuild.exe is blocked). */
+  const blockedScriptsNpm = `#!/bin/sh\necho "$@" >> npm-args.log\ncase " $* " in *" --ignore-scripts "*) exit 0;; esac\necho "npm error path node_modules/esbuild: spawn EPERM" >&2\nexit 1\n`;
+
+  test('installs the dependencies with its lockfile and without install scripts (npm ci --ignore-scripts)', async () => {
+    const cwd = tempDir('eigenpal-clone-cwd-');
+    const { server } = npmProject();
+    const r = await cli(cwd, server.url.origin, ['clone', 'loans'], { npm: blockedScriptsNpm });
     expect(r.code, r.err).toBe(0);
     const root = join(cwd, 'loans');
-    expect(r.json().dependencies).toEqual({ installed: true, command: 'npm install' });
-    expect(readFileSync(join(root, 'npm-args.log'), 'utf8').trim()).toBe('ci --no-audit --no-fund');
+    expect(r.json().dependencies).toEqual({
+      installed: true,
+      command: 'npm ci --ignore-scripts',
+      skippedScripts: ['esbuild'],
+    });
+    expect(readFileSync(join(root, 'npm-args.log'), 'utf8').trim()).toBe(
+      'ci --ignore-scripts --no-audit --no-fund'
+    );
+  });
+
+  test('--scripts: an install that fails with install scripts is tried again without them', async () => {
+    const cwd = tempDir('eigenpal-clone-cwd-');
+    const { server } = npmProject();
+    const r = await cli(cwd, server.url.origin, ['clone', 'loans', '--scripts'], {
+      npm: blockedScriptsNpm,
+    });
+    expect(r.code, r.err).toBe(0);
+    expect(r.json().dependencies).toEqual({
+      installed: true,
+      command: 'npm ci --ignore-scripts',
+      skippedScripts: ['esbuild'],
+    });
+    expect(r.json().warnings.map((w: { code: string }) => w.code)).toEqual([
+      'install_scripts_failed',
+    ]);
+    expect(
+      readFileSync(join(cwd, 'loans', 'npm-args.log'), 'utf8')
+        .trim()
+        .split('\n')
+    ).toEqual(['ci --no-audit --no-fund', 'ci --ignore-scripts --no-audit --no-fund']);
+  });
+
+  test('a failed install leaves the clone standing: exit 0, a warning and the command to run', async () => {
+    const cwd = tempDir('eigenpal-clone-cwd-');
+    const { server } = npmProject();
+    const r = await cli(cwd, server.url.origin, ['clone', 'loans'], {
+      npm: '#!/bin/sh\necho "npm error network ETIMEDOUT" >&2\nexit 1\n',
+    });
+    expect(r.code, r.err).toBe(0);
+    const root = join(cwd, 'loans');
+    expect(existsSync(join(root, '.eigenpal/project.json'))).toBe(true);
+    expect(r.json().dependencies).toEqual({
+      installed: false,
+      command: 'npm ci --ignore-scripts',
+      skippedScripts: [],
+    });
+    expect(r.json().next[0]).toBe(`cd ${root} && npm ci --ignore-scripts`);
+    expect(JSON.stringify(r.json().warnings)).toContain(
+      'The clone worked; installing its dependencies did not'
+    );
+  });
+
+  test('--no-install: clones without installing and names the command', async () => {
+    const cwd = tempDir('eigenpal-clone-cwd-');
+    const { server } = npmProject();
+    const r = await cli(cwd, server.url.origin, ['clone', 'loans', '--no-install']);
+    expect(r.code, r.err).toBe(0);
+    const root = join(cwd, 'loans');
+    expect(existsSync(join(root, 'npm-args.log'))).toBe(false);
+    expect(r.json().dependencies).toEqual({
+      installed: false,
+      command: 'npm ci --ignore-scripts',
+      skippedScripts: [],
+    });
+    expect(r.json().next[0]).toBe(`cd ${root} && npm ci --ignore-scripts`);
   });
 
   test('git-lfs missing: git_lfs_missing (exit 6) with the install command, nothing cloned', async () => {

@@ -7,7 +7,7 @@ auth use <profile>
 automations get <automation>[@live]
 automations list  --all --cursor --limit --live
 check [automation...]  --connected --fix --tests
-clone <project>
+clone <project>  --install(on) --scripts
 completion <shell>
 datasets add  --from-run --name
 datasets reviews close <review>  --dry-run

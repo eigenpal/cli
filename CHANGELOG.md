@@ -1,5 +1,11 @@
 # @eigenpal/cli
 
+## 1.0.13
+
+### Patch Changes
+
+- 9b9ed60: `eigenpal clone` now installs dependencies without install scripts (`npm ci --ignore-scripts`), so it works on machines whose security policy blocks programs like esbuild. `--scripts` runs them (and falls back to an install without them when that fails), `--no-install` skips the install, and a failed install no longer makes the clone look failed.
+
 ## 1.0.12
 
 ### Patch Changes

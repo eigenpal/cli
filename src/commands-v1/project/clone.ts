@@ -19,7 +19,7 @@ import { remoteRepositoryPath } from '../../lib/link';
 import { writeProjectConnection } from '../../lib/project';
 import { assertReachableGitRemote, gitBootstrapAuthEnv } from '../../lib/source-git';
 import { studioUrl } from '../../lib/studio-url';
-import { installDependencies, packageManager, shellPath } from './lib/dependencies';
+import { installCommandLine, installDependencies, shellPath } from './lib/dependencies';
 import { AGENT_TOOL_ENTRIES, agentToolEntries, cloneRepository } from './lib/git-clone';
 import {
   configureGitSignIn,
@@ -56,7 +56,7 @@ export const clone = defineCommand({
   lane: 'P',
   group: 'project',
   summary: 'Clone a project with plain git, set up sign-in and Git LFS, and link it.',
-  description: `${CLONE_RULE} Works for EigenPal Git, GitHub and GitLab projects; an EigenPal Git repository is named by id, so its folder is named after the project. In a repository that holds several projects only the root files and this project's folder are checked out (git sparse checkout); \`otherProjects\` names the others, not checked out. A folder that is already a clone of the repository is used as it is (exit 0, \`changed: false\`); one that does not check this project out refuses with the \`git sparse-checkout add\` that does. The folder may already hold coding agent files (.claude, .codex, .cursor, AGENTS.md, as \`eigenpal skill install\` writes them): they stay, untracked; where the repository has the same file, your version is kept and git shows it as a change (warning \`kept_agent_files\`). clone installs the dependencies of package.json with the lockfile's package manager. On EigenPal Git, later git pull and git push sign in through the CLI; GitHub and GitLab use your own Git credentials. git never waits on a prompt, and gives up after 60s without progress (EIGENPAL_GIT_STALL_SECONDS); a failed clone leaves no folder behind.`,
+  description: `${CLONE_RULE} Works for EigenPal Git, GitHub and GitLab projects; an EigenPal Git repository is named by id, so its folder is named after the project. In a repository that holds several projects only the root files and this project's folder are checked out (git sparse checkout); \`otherProjects\` names the others, not checked out. A folder that is already a clone of the repository is used as it is (exit 0, \`changed: false\`); one that does not check this project out refuses with the \`git sparse-checkout add\` that does. The folder may already hold coding agent files (.claude, .codex, .cursor, AGENTS.md, as \`eigenpal skill install\` writes them): they stay, untracked; where the repository has the same file, your version is kept and git shows it as a change (warning \`kept_agent_files\`). clone installs the dependencies of package.json with the lockfile's package manager, without install scripts (\`npm ci --ignore-scripts\`, as EigenPal builds a push; check, test and run do not need them, and locked-down machines block the programs they start): \`--scripts\` runs them and falls back to an install without them when that fails, \`--no-install\` skips the install. A failed install is a warning (\`install_failed\`) with the command to run: the clone itself stands. On EigenPal Git, later git pull and git push sign in through the CLI; GitHub and GitLab use your own Git credentials. git never waits on a prompt, and gives up after 60s without progress (EIGENPAL_GIT_STALL_SECONDS); a failed clone leaves no folder behind.`,
   args: [
     {
       name: 'project',
@@ -64,11 +64,25 @@ export const clone = defineCommand({
       required: true,
     },
   ],
+  flags: [
+    {
+      name: 'install',
+      type: 'boolean',
+      default: true,
+      summary: 'Do not install the dependencies of package.json',
+    },
+    {
+      name: 'scripts',
+      type: 'boolean',
+      summary: 'Run the install scripts of the dependencies (skipped by default)',
+    },
+  ],
   examples: [
     'eigenpal clone finance-ops',
     'eigenpal clone prj_7Kq2mWx9',
     'eigenpal clone https://github.com/acme/automations',
     'eigenpal clone finance-ops --profile finance-dev',
+    'eigenpal clone finance-ops --no-install',
   ],
   result: [
     'path',
@@ -78,7 +92,7 @@ export const clone = defineCommand({
     'repository',
     'branch',
     'gitLfs',
-    'dependencies{installed,command}',
+    'dependencies{installed,command,skippedScripts[]}',
     'skills[]{tool,path,state}',
     'url',
     'next[]',
@@ -227,25 +241,43 @@ export const clone = defineCommand({
       ...(target.startsWith(`${here}${sep}`) ? [here] : []),
     ]);
     // Installed here, so `check` and `run` work at once; a failed install is a warning with the command.
-    let dependencies: { installed: boolean; command: string } | null = null;
+    let dependencies: { installed: boolean; command: string; skippedScripts: string[] } | null =
+      null;
+    const scripts = ctx.flags.scripts === true;
     const needsInstall =
       existsSync(join(root, 'package.json')) &&
       (!cloned || !existsSync(join(root, 'node_modules')));
-    if (needsInstall) {
-      const command = `${packageManager(root)} install`;
+    if (needsInstall && ctx.flags.install === false)
+      dependencies = {
+        installed: false,
+        command: installCommandLine(root, scripts),
+        skippedScripts: [],
+      };
+    else if (needsInstall) {
+      const command = installCommandLine(root, scripts);
       progress(`Installing dependencies (${command}, usually under a minute)...`);
       const installing = performance.now();
-      const failed = await installDependencies(root, getProcessEnv());
-      dependencies = { installed: failed === null, command };
-      if (failed)
+      const result = await installDependencies(root, getProcessEnv(), { scripts });
+      dependencies = {
+        installed: result.error === null,
+        command: result.command,
+        skippedScripts: result.skippedScripts,
+      };
+      if (result.error)
         warning(
           'install_failed',
-          `${failed}. Run \`${dependencies.command}\` in ${root} before \`eigenpal check\` or \`eigenpal run\`.`
+          `The clone worked; installing its dependencies did not (${result.error}). Run \`${result.command}\` in ${root} before \`eigenpal check\` or \`eigenpal run\`.`
         );
-      else
+      else {
+        if (result.retriedWithoutScripts)
+          warning(
+            'install_scripts_failed',
+            `The install failed with install scripts, so they were skipped (${result.command}).`
+          );
         progress(
           `Installed dependencies in ${Math.round((performance.now() - installing) / 1000)}s.`
         );
+      }
     }
     // Projects that live in the same repository: named, not checked out (sparse checkout).
     const otherProjects = data
@@ -270,9 +302,10 @@ export const clone = defineCommand({
     const also = otherProjects.length
       ? ` This repository also holds: ${otherProjects.join(', ')} (${found.rootDirectory ? 'not checked out: `git sparse-checkout add <folder>`, then `eigenpal clone <project>`' : 'their folders came with the clone'}).`
       : '';
-    const installed =
-      dependencies?.installed === true
-        ? ` Installed its dependencies (${dependencies.command}).`
+    const installed = dependencies?.installed
+      ? ` Installed its dependencies (${dependencies.command}).${skippedLine(dependencies.skippedScripts)}`
+      : dependencies
+        ? ` Dependencies not installed: run \`${dependencies.command}\` in the project folder.`
         : '';
     const changed = !cloned || !linked || dependencies !== null;
     emitChange(
@@ -332,6 +365,12 @@ export function sameRepository(a: string | null, b: string | null): boolean {
     }
   };
   return norm(a) === norm(b);
+}
+
+/** The packages whose install scripts did not run, in plain words. */
+export function skippedLine(names: string[]): string {
+  if (!names.length) return '';
+  return ` Skipped the install scripts of ${names.join(', ')}: check, test and run do not need them (\`npm rebuild\` runs them).`;
 }
 
 /** The skill part of the message: installed now, or there already. */

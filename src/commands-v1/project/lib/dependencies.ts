@@ -70,22 +70,89 @@ export function assertDependenciesInstalled(root: string): void {
 }
 
 /**
- * Install the dependencies of a fresh clone with its lockfile's package
- * manager (`npm ci` with package-lock.json, so the lockfile stays as
- * committed). Its output goes to stderr on a terminal. Resolves to the
- * command's error line when it fails, null when it worked.
+ * The install `clone` runs: the lockfile's package manager, `npm ci` with
+ * package-lock.json so the lockfile stays as committed. Install scripts are
+ * skipped unless `scripts` is set: the project's toolchain (tsc, vitest,
+ * esbuild through its platform package, `eigenpal`) works without them, and
+ * EigenPal's own build installs the same way. Locked-down machines block the
+ * binaries those scripts start (esbuild.exe under Windows application control).
+ * yarn is left as it is (yarn 2+ has no --ignore-scripts).
  */
-export function installDependencies(
-  root: string,
-  env: NodeJS.ProcessEnv = getProcessEnv()
-): Promise<string | null> {
+export function installArgs(root: string, scripts: boolean): string[] {
   const manager = packageManager(root);
-  const args =
-    manager !== 'npm'
-      ? ['install', '--frozen-lockfile']
-      : existsSync(join(root, 'package-lock.json'))
-        ? ['ci', '--no-audit', '--no-fund']
-        : ['install', '--no-audit', '--no-fund'];
+  const skip = scripts || manager === 'yarn' ? [] : ['--ignore-scripts'];
+  if (manager !== 'npm') return ['install', '--frozen-lockfile', ...skip];
+  return existsSync(join(root, 'package-lock.json'))
+    ? ['ci', ...skip, '--no-audit', '--no-fund']
+    : ['install', ...skip, '--no-audit', '--no-fund'];
+}
+
+/** The install as a user types it: `npm ci --ignore-scripts`. */
+export function installCommandLine(root: string, scripts: boolean): string {
+  const args = installArgs(root, scripts).filter(
+    (arg) => arg !== '--no-audit' && arg !== '--no-fund'
+  );
+  return [packageManager(root), ...args].join(' ');
+}
+
+/** Packages whose install scripts package-lock.json records (`hasInstallScript`), by name. */
+export function packagesWithInstallScripts(root: string): string[] {
+  let lock: { packages?: Record<string, { hasInstallScript?: boolean }> };
+  try {
+    lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+  } catch {
+    return [];
+  }
+  const names = Object.entries(lock.packages ?? {})
+    .filter(([path, entry]) => path && entry?.hasInstallScript)
+    .map(([path]) => path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length));
+  return [...new Set(names)].sort();
+}
+
+export interface InstallResult {
+  /** The command that installed them (`npm ci --ignore-scripts`); the one to retry with when it failed. */
+  command: string;
+  /** The error line of the install, null when it worked. */
+  error: string | null;
+  /** Packages whose install scripts did not run (npm lockfiles only). */
+  skippedScripts: string[];
+  /** `scripts` was asked for, the install failed with them and worked without them. */
+  retriedWithoutScripts: boolean;
+}
+
+/**
+ * Install the dependencies of a fresh clone (see `installArgs`). With
+ * `scripts`, a failed install is tried once more without install scripts.
+ * Its output goes to stderr on a terminal.
+ */
+export async function installDependencies(
+  root: string,
+  env: NodeJS.ProcessEnv = getProcessEnv(),
+  options: { scripts?: boolean } = {}
+): Promise<InstallResult> {
+  const scripts = options.scripts === true;
+  const skipped = (ran: boolean) =>
+    ran || packageManager(root) !== 'npm' ? [] : packagesWithInstallScripts(root);
+  const first = await runInstall(root, env, installArgs(root, scripts));
+  if (first === null || !scripts || packageManager(root) === 'yarn')
+    return {
+      command: installCommandLine(root, scripts),
+      error: first,
+      skippedScripts: first === null ? skipped(scripts) : [],
+      retriedWithoutScripts: false,
+    };
+  const second = await runInstall(root, env, installArgs(root, false));
+  return {
+    command: installCommandLine(root, false),
+    error: second === null ? null : first,
+    skippedScripts: second === null ? skipped(false) : [],
+    retriedWithoutScripts: second === null,
+  };
+}
+
+/** Resolves to the command's error line when it fails, null when it worked. */
+function runInstall(root: string, env: NodeJS.ProcessEnv, args: string[]): Promise<string | null> {
+  const manager = packageManager(root);
   const { quiet, stderrIsTTY } = outputState();
   const show = stderrIsTTY && !quiet;
   return new Promise((resolvePromise) => {
