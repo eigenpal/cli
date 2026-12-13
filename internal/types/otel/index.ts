@@ -7,3 +7,4 @@
 
 export * from './protocols';
 export * from './semantic-conventions';
+export * from './span-payloads';

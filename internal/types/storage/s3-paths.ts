@@ -195,6 +195,12 @@ export const S3_PATH_GRAMMAR = {
           'human-review-continuations': {
             $taskId: PATH_LEAF,
           },
+          // Large span attributes (an LLM call's full prompt and answer) of the run's trace, one object per
+          // attribute: the span row keeps a preview and `eigenpal.payloads` (span-payloads.ts). Deleted with
+          // the run's prefix; written once per span.
+          'span-payloads': {
+            $spanId: { $payloadName: PATH_LEAF },
+          },
           'step-artifacts': {
             $stepArtifactId: {
               'lineage.json': PATH_LEAF,
