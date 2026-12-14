@@ -620,6 +620,10 @@ export function buildParseV2CacheS3Suffix(digest: string): string {
   });
 }
 
+// Bucket-wide infrastructure metadata lives outside the tenant grammar.
+// Terraform reads the same keys to scope the OCR coordinator's permissions.
+export { default as BUCKET_METADATA_KEYS } from './bucket-keys.json' with { type: 'json' };
+
 /**
  * Bucket-root prefix of the blob migration ledger (`_meta/blob-migrations/<id>.json`).
  * It is per environment, not per tenant, so it is not part of the tenant grammar.
