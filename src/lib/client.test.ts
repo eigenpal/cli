@@ -132,13 +132,10 @@ describe('ApiClient linked project', () => {
       // Listing runs takes no project.
       await client.get('/v1/runs', { limit: '5' });
       await client.get('/v1/automations');
-      // A workflow looked up by name; a plain listing takes no project.
-      await client.get('/api/workflows', { name: 'payment-review' });
-      await client.get('/api/workflows', { search: 'pay' });
       // An automation named by name resolves in the project; an id does not need it.
       await client.get('/v1/automations/a3-score/builds', { limit: '50' });
       await client.post('/v1/automations/triage/experiments', {});
-      await client.get('/v1/automations/wf_abc/builds');
+      await client.get('/v1/automations/wf_abcxxxxxxxxxxxxxxxxxx/builds');
       expect(urls.map((url) => new URL(url).search)).toEqual([
         '?ref=main&project=prj_retail',
         '?project=prj_retail',
@@ -149,8 +146,6 @@ describe('ApiClient linked project', () => {
         '?reuse=1&project=prj_retail',
         '?limit=5',
         '',
-        '?name=payment-review&project=prj_retail',
-        '?search=pay',
         '?limit=50&project=prj_retail',
         '?project=prj_retail',
         '',

@@ -10,26 +10,23 @@
  * from differs, so saving without a real change costs nothing.
  */
 import { importedProjectFiles } from '@eigenpal/project-compiler';
-import {
-  automationTarget,
-  DATASET_DIR,
-  isSkillEntry,
-  SKILL_ENTRY,
-  type DiscoveredAutomation,
-} from '@eigenpal/types';
+import { DATASET_DIR, isSkillEntry, SKILL_ENTRY, type DiscoveredAutomation } from '@eigenpal/types';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { stageLocalDataset } from '../commands-v1/datasets/lib/eval-dataset';
 import { pinnedTarget } from '../evals/experiment';
+import { buildLocalAgents } from './agent-build';
 import { uploadAgentDraft, type AgentDraft } from './agent-draft';
 import type { ApiClient } from './client';
 import type { CliConfig } from './config';
 import { draftLabel, uploadWorkflowDraft } from './dev-draft';
 import {
+  agentDetails,
   ensureAgentDraftRunnable,
   localAgentsInvoked,
   localDetails,
+  type LocalDetails,
   type RepoContext,
 } from './local-automations';
 import type { WorkflowManifest } from './workflow-build';
@@ -38,7 +35,7 @@ import type { WorkflowManifest } from './workflow-build';
 export type SessionAutomation = {
   kind: 'workflow' | 'agent';
   name: string;
-  /** Run target pinned to the latest good draft; null until one exists. */
+  /** The latest good draft, pinned: `<id>@<version>` (an agent's version is its commit); null until one exists. */
   target: string | null;
   /** Why the latest source does not build (the target, if any, is older). */
   error: string | null;
@@ -54,7 +51,7 @@ export type DevEvalSuite = {
   id: string;
   /** Changes whenever the examples or the draft they belong to change. */
   revision: string;
-  cases: Array<{ id: string; name: string; exampleId: string }>;
+  cases: Array<{ id: string; name: string; example: string }>;
 };
 
 /** Put the automation's `dataset/` folder into the draft `target`'s dataset; null when the server cannot. */
@@ -89,7 +86,7 @@ function stageDevDataset(client: ApiClient): StageDevDataset {
       cases: staged.examples.map((example) => ({
         id: example.name,
         name: example.name,
-        exampleId: staged.refs.get(example.name) ?? `name:${encodeURIComponent(example.name)}`,
+        example: staged.draftNames.get(example.name) ?? example.name,
       })),
     };
   };
@@ -117,11 +114,23 @@ type DevSessionDeps = {
   uploadAgent?: typeof uploadAgentDraft;
   uploadWorkflow?: typeof uploadWorkflowDraft;
   details?: typeof localDetails;
+  agentDetails?: typeof localAgentDetails;
   stageDataset?: StageDevDataset;
   /** The project files and skill folders a workflow draft imports, stamped ({@link importedFilesStamp}). */
   resources?: (root: string, paths: readonly string[]) => string[];
   now?: () => Date;
 };
+
+/** Every agent of the repository, compiled in one go, by name. */
+async function localAgentDetails(repo: RepoContext): Promise<Map<string, LocalDetails>> {
+  const built = await buildLocalAgents(repo);
+  return new Map(
+    repo.automations.flatMap((a) => {
+      const agent = a.kind === 'agent' ? built.get(a.name) : undefined;
+      return agent ? [[a.name, agentDetails(a, agent)] as const] : [];
+    })
+  );
+}
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -232,7 +241,8 @@ export class DevSession {
   private sourceDraft?: AgentDraft;
   private agentError: string | null = null;
   private readonly workflows = new Map<string, WorkflowState>();
-  private readonly agentErrors = new Map<string, string | null>();
+  private agentErrors = new Map<string, string | undefined>();
+  private readonly agentIds = new Map<string, string>();
   private agentSchemas = new Map<string, Record<string, unknown> | null>();
   private agentsUpdatedAt = new Map<string, string>();
   private readonly deps: Required<DevSessionDeps>;
@@ -242,6 +252,7 @@ export class DevSession {
       uploadAgent: uploadAgentDraft,
       uploadWorkflow: uploadWorkflowDraft,
       details: localDetails,
+      agentDetails: localAgentDetails,
       now: () => new Date(),
       stageDataset: stageDevDataset(deps.client as ApiClient),
       resources: importedFilesStamp,
@@ -274,37 +285,36 @@ export class DevSession {
       all || changed!.some((path) => !workflowDirs.some((dir) => under(path, dir)));
     if (agents.length > 0 && agentsTouched) {
       try {
-        const draft = await this.deps.uploadAgent(
-          repo.root,
-          this.deps.config,
-          this.agentDraft,
-          workflowDirs
-        );
-        // Shared helpers can affect every agent. Validate before exposing this commit
-        // or pinning dependent workflows to it; keep the last good draft on failure.
-        let invalid = false;
-        const schemas = new Map<string, Record<string, unknown> | null>();
-        for (const agent of agents) {
-          const details = await this.deps.details(repo, agent, this.deps.config);
-          this.agentErrors.set(agent.name, details.error ?? null);
-          invalid ||= Boolean(details.error);
-          schemas.set(
-            agent.name,
-            (details.inputSchema as Record<string, unknown> | undefined) ?? null
-          );
-        }
-        if (invalid) {
+        // Shared helpers can affect every agent. Compile them all before a commit is uploaded or
+        // dependent workflows are pinned to it; keep the last good draft on failure.
+        const details = await this.deps.agentDetails(repo);
+        this.agentErrors = new Map([...details].map(([name, { error }]) => [name, error]));
+        if ([...details.values()].some(({ error }) => error)) {
           this.agentError = 'Agent draft has build errors; using the last working draft';
         } else {
+          const draft = await this.deps.uploadAgent(
+            repo.root,
+            this.deps.config,
+            this.agentDraft,
+            workflowDirs
+          );
           for (const agent of agents)
-            await ensureAgentDraftRunnable(this.deps.client, agent.name, draft);
+            this.agentIds.set(
+              agent.name,
+              await ensureAgentDraftRunnable(this.deps.client, agent.name, draft)
+            );
           this.agentError = null;
           if (!draft.reused) {
             uploaded.push(`agents at ${draft.commit.slice(0, 12)}`);
             for (const agent of agents) this.agentsUpdatedAt.set(agent.name, now);
           }
           this.agentDraft = draft;
-          this.agentSchemas = schemas;
+          this.agentSchemas = new Map(
+            [...details].map(([name, { inputSchema }]) => [
+              name,
+              (inputSchema as Record<string, unknown> | undefined) ?? null,
+            ])
+          );
         }
       } catch (err) {
         this.agentError = message(err);
@@ -419,7 +429,7 @@ export class DevSession {
     previous: WorkflowState | undefined,
     now: string
   ): Promise<void> {
-    const details = await this.deps.details(repo, workflow, this.deps.config);
+    const details = await this.deps.details(repo, workflow);
     const base: WorkflowState = previous ?? {
       files: [],
       target: null,
@@ -462,9 +472,10 @@ export class DevSession {
         kind: 'agent',
         name: automation.name,
         inputSchema: this.agentSchemas.get(automation.name),
-        target: this.agentDraft
-          ? `${automationTarget(automation)}@${this.agentDraft.commit}`
-          : null,
+        target:
+          this.agentDraft && this.agentIds.has(automation.name)
+            ? `${this.agentIds.get(automation.name)}@${this.agentDraft.commit}`
+            : null,
         error: this.agentErrors.get(automation.name) ?? this.agentError,
         updatedAt: this.agentsUpdatedAt.get(automation.name) ?? now,
       };

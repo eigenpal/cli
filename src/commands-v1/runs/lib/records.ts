@@ -100,7 +100,7 @@ async function list(ctx: HandlerContext): Promise<void> {
       throw err;
     });
     params.automation = local ?? rows[0]?.name ?? f.automation.split('/').at(-1)!;
-    if (!params.project && rows[0]?.projectId) params.project = rows[0].projectId;
+    if (!params.project && rows[0]?.project) params.project = rows[0].project.id;
   }
   if (typeof f.status === 'string') params.state = f.status;
   // Runs another run started show under it (`runs get`), unless the list is about some automation or experiment.
@@ -117,7 +117,7 @@ async function list(ctx: HandlerContext): Promise<void> {
   if (tags.length) params.tag = tags;
   if (typeof f.experiment === 'string') params.batchId = f.experiment;
   if (typeof f.example === 'string') {
-    params.exampleId = `name:${encodeURIComponent(f.example)}`;
+    params.example = f.example;
     params.experiments = 'true';
     // A pull request check's evals that a merge stopped are left out unless --all asks for everything.
     if (f.all === true) params.includeMerged = 'true';

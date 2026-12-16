@@ -36,7 +36,7 @@ eigenpal check --connected --tests
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ ok, automations[], scope, errorCount, warningCount, diagnostics[]{severity,code,file,line,column,automation,message,hint,fixable,next[]}, fixed[]{file,message}, notChecked[] (automations this check could not compile: their warning or error says why), tests{status,summary} (with --tests: passed, failed or skipped, and the test runner's own count; null without --tests), next[] (after --fix wrote files: git add them) }
+{ ok, automations[], scope, errorCount, warningCount, diagnostics[]{severity,code,file,line,column,automation,message,hint,fixable,next[]}, fixed[]{file,message}, notChecked[] (every automation, when the dependencies are not installed; else empty), tests{status,summary} (with --tests: passed, failed or skipped, and the test runner's own count; null without --tests), next[] (after --fix wrote files: git add them) }
 ```
 
 ## Exit codes

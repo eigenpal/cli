@@ -30,7 +30,6 @@ function repo(files: Record<string, string>): string {
 const AGENT = `import { createAgent } from '@eigenpal/automations';
 import { z } from 'zod';
 export default createAgent({
-  title: 'Reviewer',
   instructions: 'SECRET-AGENT-PROMPT',
   inputSchema: z.object({ contract: z.string() }),
 });
@@ -61,8 +60,7 @@ export default createWorkflow({ inputSchema: z.object({ contract: z.string() }) 
       ['bySlug', 'invoke'],
     ]);
     // The imported agent is named by its folder, as the one named by text.
-    expect(manifest.outline?.[0]?.target).toBe('agents.reviewer');
-    expect(manifest.outline?.[1]?.target).toBe('agents.reviewer');
+    expect(manifest.outline?.map((node) => node.target)).toEqual(['reviewer', 'reviewer']);
     expect(unresolvedInvokes(manifest)).toEqual([]);
     expect(JSON.stringify(manifest)).not.toContain('SECRET-AGENT-PROMPT');
     // A dev run of the workflow checks that this agent is live, and runs it at the draft's commit.
@@ -77,7 +75,7 @@ export default createWorkflow({ inputSchema: z.object({ contract: z.string() }) 
 test('the agents of a draft include those of the local workflows it invokes', async () => {
   const root = repo({
     'agents/reviewer/agent.ts': AGENT,
-    'agents/writer/agent.ts': AGENT.replace('Reviewer', 'Writer'),
+    'agents/writer/agent.ts': AGENT,
     'workflows/read/workflow.ts': `import { createWorkflow } from '@eigenpal/automations';
 import { z } from 'zod';
 export default createWorkflow({ inputSchema: z.object({ contract: z.string() }) })
@@ -107,7 +105,7 @@ export default createWorkflow({ inputSchema: z.object({ contract: z.string() }) 
 test('the agents of a draft include those of an imported sub-workflow, inside a loop', async () => {
   const root = repo({
     'agents/reviewer/agent.ts': AGENT,
-    'agents/writer/agent.ts': AGENT.replace('Reviewer', 'Writer'),
+    'agents/writer/agent.ts': AGENT,
     'workflows/read/workflow.ts': `import { createWorkflow } from '@eigenpal/automations';
 import { z } from 'zod';
 import reviewer from '../../agents/reviewer/agent.ts';
@@ -146,7 +144,7 @@ describe('an agent that is not one of the project', () => {
     const root = repo({
       'workflows/triage/workflow.ts': `import { createAgent, createWorkflow } from '@eigenpal/automations';
 import { z } from 'zod';
-const inline = createAgent({ title: 'Inline', inputSchema: z.object({}) });
+const inline = createAgent({ inputSchema: z.object({}) });
 export default createWorkflow({ inputSchema: z.object({}) })
   .invoke({ id: 'ask', agent: inline, input: {} })
   .output(({ steps }) => steps.ask);

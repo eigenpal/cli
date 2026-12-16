@@ -1,13 +1,14 @@
 # Working on this EigenPal repository
 
-Read `node_modules/@eigenpal/automations/AUTHORING.md` before changing workflows.
-Use the installed declarations and existing examples, not guessed APIs.
+Read `node_modules/@eigenpal/automations/AUTHORING.md` before changing workflows or agents.
+Use the installed declarations and existing examples.
 
-- Any `workflow.ts` is a workflow and any `agent.ts` an agent, in any folder (like Next.js routes): the folder
-  that holds it is its id (slug), and the folders above it are its folders in EigenPal
-  (`sales/lead-intake/workflow.ts` is the workflow `lead-intake` in the folder `sales`). A workflow.ts
-  default-exports one chain: `createWorkflow({ inputSchema: input }).step(...).output(...)`. One folder holds one workflow or
-  one agent, and an id is unique in the project.
+- Put one `workflow.ts` or `agent.ts` in each automation's folder. The folder gives it a name
+  that must be unique across workflows and agents in the project. For example,
+  `sales/lead-intake/workflow.ts` appears in Studio as `lead-intake` under `sales`.
+  Default-export the workflow chain or the result of `createAgent(...)`.
+- Set `triggers` on `createWorkflow` or `createAgent`. For email, declare aliases with explicit sender
+  allowlists. Check `npx eigenpal docs read guides/triggers` for typed mappings and webhook setup.
 - Step ids are plain names (`parseInvoice`), written in place. Selectors (`input:`, `when:`, `items:`,
   `.output()`) only compute from `input` and `steps`; network calls, time and randomness go in a `code` step.
 - Secrets in platform steps: list them in the step's `env` and write `env.NAME` (a reference the worker fills in).

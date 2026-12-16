@@ -20,10 +20,10 @@ eigenpal run invoice-extraction@feature/new-vendor ./samples/inv-001.pdf
 
 ## Arguments
 
-| Argument     | Meaning                                                                                                                                                                                                                             |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `automation` | Name or path; <project>/<automation> for another project. Optionally @<version>: @live (what is live, not the local source), @1.2.3, @^1, @<commit> (7 or more characters) or @<branch> (the preview of a pushed branch) (required) |
-| `file`       | The document to run on (for an automation with one file input), or a JSON file whose keys are the automation's inputs (the whole input, as --input @<file>; a dataset example's input.json works)                                   |
+| Argument     | Meaning                                                                                                                                                                                                                                 |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `automation` | Name, path or id; <project>/<automation> for another project. Optionally @<version>: @live (what is live, not the local source), @1.2.3, @^1, @<commit> (7 or more characters) or @<branch> (the preview of a pushed branch) (required) |
+| `file`       | The document to run on (for an automation with one file input), or a JSON file whose keys are the automation's inputs (the whole input, as --input @<file>; a dataset example's input.json works)                                       |
 
 ## Flags
 

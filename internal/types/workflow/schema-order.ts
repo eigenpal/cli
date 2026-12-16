@@ -142,6 +142,24 @@ export function orderedPropertyNames(schema: unknown): string[] {
   return [...declared, ...names.filter((name) => !declared.includes(name))];
 }
 
+/**
+ * A marked schema ({@link withPropertyOrder}) as plain JSON Schema: the order is the order of its keys, the
+ * mark is gone. For an answer a client reads, where a key order survives and our keyword means nothing.
+ */
+export function plainOrderedSchema(schema: Node): Node {
+  const { [PROPERTY_ORDER_KEY]: _order, ...out } = schema;
+  const plain = (value: unknown) => (isNode(value) ? plainOrderedSchema(value) : value);
+  const { properties } = schema;
+  if (isNode(properties))
+    out.properties = Object.fromEntries(
+      orderedPropertyNames(schema).map((name) => [name, plain(properties[name])])
+    );
+  if (isNode(schema.items)) out.items = plain(schema.items);
+  for (const key of ['anyOf', 'oneOf'] as const)
+    if (Array.isArray(schema[key])) out[key] = schema[key].map(plain);
+  return out;
+}
+
 /** The object schema a value is checked against: the schema itself, or the object branch of a nullable. */
 function objectBranch(schema: unknown): Node | undefined {
   if (!isNode(schema)) return undefined;

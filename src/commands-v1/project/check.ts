@@ -1,6 +1,7 @@
 import {
   upgradeProjectInstructionsAndFiles,
   writeProjectEnvTypes,
+  type LocalAgent,
 } from '@eigenpal/project-compiler';
 import {
   modelCatalogFromList,
@@ -26,9 +27,10 @@ import {
   setExitCode,
   type HandlerContext,
 } from '../../kernel';
-import { checkProject, NOT_LINKED, type Diagnostic } from '../../lib/check-project';
+import { isAutomationId } from '../../lib/automation-id';
+import { checkProject, type Diagnostic } from '../../lib/check-project';
 import type { CliConfig } from '../../lib/config';
-import { localDetails, resolveLocalAutomation } from '../../lib/local-automations';
+import { agentDetails, resolveLocalAutomation } from '../../lib/local-automations';
 import { buildLocalWorkflows } from '../../lib/workflow-build';
 import { installCommand, missingDependencies, shellPath } from './lib/dependencies';
 import {
@@ -84,12 +86,6 @@ const HINTS: Record<string, string> = {
     'Fix the name of the invoked automation, or create it; `eigenpal automations list --live` lists what exists.',
   invoke_target_unnamed:
     "Import the agent or workflow from its own agent.ts or workflow.ts in this project, or name it ('reviewer').",
-  agent_not_compiled:
-    'Agents compile on the EigenPal server, so this needs a sign-in: `eigenpal auth login` (or point EIGENPAL_CONFIG_DIR at the folder of your saved sign-in). Everything else was checked on this machine.',
-  server_unavailable:
-    'Nothing is wrong with the source as far as this check got: the server is restarting or overloaded. Wait a minute, then run `eigenpal check` again.',
-  agent_not_linked:
-    'This EigenPal server compiles agents only inside a project, so the agent is not checked yet. Link this folder (`eigenpal link`) or create the project (`eigenpal projects create`), then run `eigenpal check` again before you release.',
   variable_missing:
     'Set it with `eigenpal variables set <NAME>` (add --secret for a secret), or remove it from the workflow.',
   tests_missing: 'Add a "test" script to package.json, or leave out --tests.',
@@ -100,6 +96,9 @@ const HINTS: Record<string, string> = {
   variables_unchecked: 'Run `eigenpal variables list` to see what is set, or check again later.',
   environments_unused:
     'Leave environments out on a server that does not promote, or ignore this: it changes nothing here.',
+  email_address_taken: 'Give each automation a unique address in triggers.email.aliases.',
+  step_timeout_over_run:
+    "`timeout` of createWorkflow is the longest a whole run may take. If it is meant as the limit of each step, name it `stepTimeout`; otherwise make it longer, or the step's own timeout shorter.",
   studio_read_only: 'This file is edited in Studio; change it there or remove the marker.',
 };
 
@@ -130,12 +129,6 @@ function nextFor(code: string, input: { fixable?: boolean; variable?: string } =
       return ['eigenpal check --connected'];
     case 'invoke_target_not_found':
       return ['eigenpal automations list --live'];
-    case 'agent_not_compiled':
-      return ['eigenpal auth login'];
-    case 'agent_not_linked':
-      return ['eigenpal link', 'eigenpal projects create'];
-    case 'server_unavailable':
-      return ['eigenpal check'];
     case 'variable_missing':
       return [setVariableCommand(input.variable ?? '<NAME>')];
     case 'variables_unchecked':
@@ -179,7 +172,7 @@ export const check = defineCommand({
     'warningCount',
     'diagnostics[]{severity,code,file,line,column,automation,message,hint,fixable,next[]}',
     'fixed[]{file,message}',
-    'notChecked[] (automations this check could not compile: their warning or error says why)',
+    'notChecked[] (every automation, when the dependencies are not installed; else empty)',
     "tests{status,summary} (with --tests: passed, failed or skipped, and the test runner's own count; null without --tests)",
     'next[] (after --fix wrote files: git add them)',
   ],
@@ -194,7 +187,7 @@ export const check = defineCommand({
   handler: runCheck,
 });
 
-/** The sign-in, when there is one: agents compile on the server. `--connected` requires it. */
+/** The sign-in, when there is one: it checks the project's models and environments too. `--connected` requires it. */
 async function optionalSignIn(
   ctx: HandlerContext,
   required: boolean
@@ -222,6 +215,12 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
   const names = (ctx.args.automation as string[] | undefined) ?? [];
   const only = names.map((name) => {
     const found = resolveLocalAutomation(repo, name);
+    // `check` reads the source in this folder: an id names an automation on the server, not a folder.
+    if (!found && isAutomationId(name))
+      throw new CliError('invalid_value', `${name} is an id, and \`check\` reads folders.`, {
+        hint: 'Name the automation or give its path. `eigenpal automations get <id>` shows its name.',
+        next: [`eigenpal automations get ${name}`],
+      });
     if (!found)
       throw new CliError('not_found', `No automation named ${name} in this project.`, {
         hint: 'See the automations with `eigenpal automations list`.',
@@ -271,34 +270,13 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
   }
 
   progress('Checking the project...');
-  const { report } = await checkProject(repo, signIn?.config, {
+  const { report, agents } = await checkProject(repo, signIn?.config, {
     connected,
     tests: ctx.flags.tests === true,
   });
 
   const diagnostics: CheckDiagnostic[] = report.diagnostics.map((d) => toDiagnostic(repo, d));
-  // A check that could not run is a warning, never a silent pass.
-  for (const result of report.automations)
-    if (result.status === 'skipped') {
-      const code = result.unavailable
-        ? 'server_unavailable'
-        : result.skipped === NOT_LINKED
-          ? 'agent_not_linked'
-          : 'agent_not_compiled';
-      diagnostics.push({
-        // The server is away: this check could not finish, so it fails (exit 1) and says to run it again.
-        severity: result.unavailable ? 'error' : 'warning',
-        code,
-        file: repo.automations.find((a) => a.name === result.name)?.entry ?? null,
-        line: null,
-        column: null,
-        automation: result.name,
-        message: `${result.kind} ${result.name} was not compiled, so it is not checked: ${result.skipped ?? 'skipped'}.`,
-        hint: hintFor(code),
-        fixable: false,
-        next: nextFor(code),
-      });
-    }
+  // Tests that did not run are a warning, never a silent pass.
   for (const item of report.checks)
     if (item.name === 'test' && item.status === 'skipped')
       diagnostics.push(
@@ -318,7 +296,7 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
   if (connected && signIn) diagnostics.push(...(await variableDiagnostics(repo, signIn)));
   if (signIn) diagnostics.push(...(await environmentDiagnostics(repo.root, signIn, connected)));
   if (signIn) diagnostics.push(...(await modelDiagnostics(repo.root, signIn, connected)));
-  diagnostics.push(...(await datasetDiagnostics(repo, signIn?.config)));
+  diagnostics.push(...(await datasetDiagnostics(repo, agents)));
 
   const shown = only.length
     ? diagnostics.filter((d) => d.automation === null || only.includes(d.automation))
@@ -326,9 +304,6 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
   const errors = shown.filter((d) => d.severity === 'error').length;
   const warnings = shown.length - errors;
   if (errors > 0) setExitCode(1);
-  const notChecked = report.automations
-    .filter((a) => a.status === 'skipped' && (!only.length || only.includes(a.name)))
-    .map((a) => a.name);
   const testCheck = report.checks.find((item) => item.name === 'test');
   emit(
     {
@@ -340,7 +315,7 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
       warningCount: warnings,
       diagnostics: shown,
       fixed,
-      notChecked,
+      notChecked: [],
       tests:
         ctx.flags.tests === true
           ? {
@@ -421,7 +396,7 @@ function toDiagnostic(
     file,
     line: d.line ?? null,
     column: d.column ?? null,
-    automation: automationOfFile(repo, file ?? undefined)?.name ?? null,
+    automation: d.automation ?? automationOfFile(repo, file ?? undefined)?.name ?? null,
     message: d.field ? `${message} (${d.field})` : message,
     hint: hintFor(code),
     fixable: false,
@@ -609,7 +584,7 @@ async function variableDiagnostics(
 /** The dataset folder checks lane D registers (CLI_SPEC 11.2). */
 async function datasetDiagnostics(
   repo: Awaited<ReturnType<typeof requireRepo>>,
-  config: CliConfig | undefined
+  agents: Map<string, LocalAgent>
 ): Promise<CheckDiagnostic[]> {
   const checks = registeredDatasetChecks();
   if (checks.length === 0) return [];
@@ -618,17 +593,19 @@ async function datasetDiagnostics(
   const build = await buildLocalWorkflows(repo);
   const out: CheckDiagnostic[] = [];
   for (const automation of withData) {
-    const manifest = build.manifests.get(automation.name);
-    // An agent's schemas come from the server compiler, so they need the sign-in.
-    const details = manifest ? undefined : await localDetails(repo, automation, config);
+    const agent = agents.get(automation.name);
+    const compiled =
+      automation.kind === 'workflow'
+        ? build.manifests.get(automation.name)
+        : agent && agentDetails(automation, agent);
     for (const item of checks) {
       const found = await item.check({
         root: repo.root,
         automation,
         examples: datasetExamples(repo.root, automation),
-        inputSchema: manifest?.inputSchema ?? details?.inputSchema,
-        outputSchema: manifest?.outputSchema ?? details?.outputSchema,
-        evaluation: manifest?.evaluation ?? details?.evaluation,
+        inputSchema: compiled?.inputSchema,
+        outputSchema: compiled?.outputSchema,
+        evaluation: compiled?.evaluation,
       });
       for (const d of found)
         out.push({
@@ -712,21 +689,10 @@ function renderCheck(doc: CheckDocument): string {
         ? `${checked} of the ${doc.automations.length} automations of the project`
         : `all ${doc.automations.length} automation${doc.automations.length === 1 ? '' : 's'} of the project`;
   const unchecked = notChecked.length ? ` Not checked: ${notChecked.join(', ')} (see above).` : '';
-  // A clean check that could not compile an automation is not a pass: it leads with what was skipped,
-  // then what passed ("No errors in 2 of the 3 automations" alone read like a pass).
-  const skippedNames = `${notChecked.join(', ')} ${notChecked.length === 1 ? 'was' : 'were'} not checked (see above)`;
-  const rest =
-    doc.scope === 'named'
-      ? scope
-      : checked > 0
-        ? `the other ${checked} automation${checked === 1 ? '' : 's'} and the project-wide checks`
-        : 'the project-wide checks';
   lines.push(
-    !doc.ok
-      ? `${pc.red('✗')} ${summary} in ${scope}.${unchecked}`
-      : notChecked.length
-        ? `${pc.yellow('!')} Check incomplete: ${skippedNames}. No errors in ${rest} (${summary}).`
-        : `${pc.green('✓')} No errors in ${scope} (${summary}).`
+    doc.ok
+      ? `${pc.green('✓')} No errors in ${scope} (${summary}).`
+      : `${pc.red('✗')} ${summary} in ${scope}.${unchecked}`
   );
   if (doc.ok && doc.next?.length && !files.length)
     lines.push(`${pc.dim('Next:')} ${doc.next.join('   ')}`);

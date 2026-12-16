@@ -5,7 +5,6 @@
  */
 import {
   automationNameProblem,
-  automationTarget,
   ExecutionTagsSchema,
   isPreviewVersionRef,
   parseWorkflowVersionSelector,
@@ -29,6 +28,7 @@ import {
   type PipedClock,
   type ResolvedContext,
 } from '../../../kernel';
+import { isAutomationId } from '../../../lib/automation-id';
 import { fieldsFromJsonSchema, type InputField } from '../../../lib/automation-inputs';
 import { ApiError, type ApiClient } from '../../../lib/client';
 import type { CliConfig } from '../../../lib/config';
@@ -75,8 +75,6 @@ export type Resolved =
   | {
       mode: 'live' | 'release';
       name: string;
-      /** `workflows.<name>` or `agents.<name>`: what `/v1/automations` calls it. */
-      target: string;
       /** What the run start sends. */
       address: RunAddress;
       version: string | null;
@@ -96,15 +94,36 @@ export function splitVersion(text: string): { name: string; version: string | nu
 
 /** Refuses a version or a name the run grammar does not take, naming the new form. */
 export function checkRunText(name: string, version: string | null): void {
-  const bare = name.split('/').at(-1)!;
-  const nameProblem = /^(wf|awf|wfrc)_/.test(bare)
-    ? `"${bare}" is an id. Name the automation by its folder name: \`eigenpal automations list\`.`
-    : automationNameProblem(bare);
+  const nameProblem = automationNameProblem(name.split('/').at(-1)!);
   if (nameProblem) throw new CliError('invalid_value', nameProblem);
   if (version !== null && !parseWorkflowVersionSelector(version) && !isPreviewVersionRef(version))
     throw new CliError('invalid_value', versionSelectorProblem(version), {
       hint: 'A preview runs by its branch name or the commit of its newest build: <automation>@<branch> or <automation>@<commit> (7 or more characters).',
     });
+}
+
+/**
+ * The name a command works with for what it was given: a name stays as it is. An id goes to the server as an id,
+ * except one of a live automation of this clone's own project, which becomes its name so the clone runs its own
+ * source. An id of another project, an archived automation or one the server does not know is never turned into a
+ * name here: the server answers for it.
+ */
+export async function nameOfAutomationRef(resolved: ResolvedContext, ref: string): Promise<string> {
+  const bare = ref.split('/').at(-1)!;
+  if (!isAutomationId(bare)) return ref;
+  const here = resolved.project?.slug ?? resolved.project?.ref;
+  if (!here) return ref;
+  const found = (await resolved.client
+    .get(`/v1/automations/${encodeURIComponent(bare)}`)
+    .catch((err: unknown) => {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    })) as Obj | null;
+  const project = found?.project as { id?: string; slug?: string } | undefined;
+  const ofThisClone = here === project?.slug || here === project?.id;
+  return found && found.status === 'active' && typeof found.name === 'string' && ofThisClone
+    ? found.name
+    : ref;
 }
 
 /**
@@ -148,12 +167,8 @@ export async function evaluatorFileOf(
   return join(repo.root, local.dir, local.kind === 'agent' ? 'agent.ts' : 'workflow.ts');
 }
 
-/**
- * The live automation of a name (or an id). The server resolves a bare name in the project; a
- * workflow and an agent of one name are 409 ambiguous_automation. `target` is the run target
- * the CLI's plans carry (`workflows.<name>` or `agents.<name>`).
- */
-export async function resolveLiveTarget(
+/** The live automation of a name (or an id), as the server has it in the project. */
+export async function liveAutomation(
   client: ApiClient,
   name: string,
   project: string | null,
@@ -161,18 +176,15 @@ export async function resolveLiveTarget(
   preview?: string,
   /** Wait for a branch's newest commit to be previewed first (`awaitBranchPreview`). */
   wait?: PreviewWait
-): Promise<{ target: string; detail: Obj }> {
+): Promise<Obj> {
   if (preview && wait && project) await awaitBranchPreview(client, project, preview, wait);
-  const detail = preview
-    ? await getPreview(client, name, project, preview)
-    : await getAutomation(client, name, name, project);
-  const bare = /^(wf|awf|agent)_/.test(name) ? String(detail.name ?? name) : name;
-  return { target: `${detail.kind === 'agent' ? 'agents' : 'workflows'}.${bare}`, detail };
+  return preview
+    ? getPreview(client, name, project, preview)
+    : getAutomation(client, name, project);
 }
 
 async function getAutomation(
   client: ApiClient,
-  target: string,
   name: string,
   project: string | null,
   /** Another project than the one the client is on. */
@@ -180,9 +192,7 @@ async function getAutomation(
 ): Promise<Obj> {
   const query = otherProject ? `?project=${encodeURIComponent(otherProject)}` : '';
   try {
-    // The API names an automation by id or bare name; a plan's target says the kind too.
-    const id = target.replace(/^(workflows|agents)\./, '');
-    return (await client.get(`/v1/automations/${encodeURIComponent(id)}${query}`)) as Obj;
+    return (await client.get(`/v1/automations/${encodeURIComponent(name)}${query}`)) as Obj;
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) throw notLive(name, project);
     throw err;
@@ -506,20 +516,25 @@ export async function resolveRunTarget(
   /** For a preview at a branch: wait until its newest commit is previewed. */
   wait?: Omit<PreviewWait, 'root'>
 ): Promise<Resolved> {
-  const { name, version } = splitVersion(text);
+  const split = splitVersion(text);
+  const { version } = split;
+  const name = await nameOfAutomationRef(resolved, split.name);
   checkRunText(name, version);
   const repo = await projectRepo(resolved);
   const automation = repo ? resolveLocalAutomation(repo, name) : undefined;
   // A path of this folder wins; otherwise `<project>/<automation>` names another project.
   const other = automation ? null : projectPrefix(name);
   const bare = automation?.name ?? name.split('/').at(-1)!;
-  const projectLabel = other ?? resolved.project?.slug ?? resolved.project?.ref ?? null;
+  // An id names its own project: it is never read in this folder's project (the server refuses a mismatch).
+  const projectLabel =
+    other ??
+    (isAutomationId(bare) ? null : (resolved.project?.slug ?? resolved.project?.ref)) ??
+    null;
   if (repo && automation && version === null) {
     // A draft is a commit of this folder built from its own node_modules: say so before building.
     assertGitClone(repo.root, projectLabel);
     assertDependenciesInstalled(repo.root);
-    const details = await localDetails(repo, automation, resolved.config);
-    if (details.unavailable) throw details.unavailable;
+    const details = await localDetails(repo, automation);
     if (details.error)
       throw new CliError('build_failed', `${automation.name} does not build: ${details.error}`, {
         hint: `Run \`eigenpal check ${automation.name}\` to see what to fix.`,
@@ -546,21 +561,15 @@ export async function resolveRunTarget(
   }
   // A preview (`@<branch>`, `@<commit>`) need not be live yet: the server resolves the name in it.
   const preview = namesPreview(version) ? version : undefined;
-  const live = preview
-    ? await resolveLiveTarget(
+  const detail = preview
+    ? await liveAutomation(
         resolved.client,
         bare,
         other ?? projectLabel,
         preview,
         wait ? { ...wait, root: other ? null : (repo?.root ?? null) } : undefined
       )
-    : automation
-      ? { target: automationTarget(automation), detail: null as Obj | null }
-      : other
-        ? await otherProjectTarget(resolved.client, bare, other)
-        : await resolveLiveTarget(resolved.client, name, projectLabel);
-  const detail =
-    live.detail ?? (await getAutomation(resolved.client, live.target, name, projectLabel));
+    : await getAutomation(resolved.client, bare, projectLabel, other ?? undefined);
   const schema = detail.inputSchema;
   const pinned = version && version !== 'live' ? version : null;
   // Omitted for a project API key outside a folder: the server knows its project.
@@ -568,7 +577,6 @@ export async function resolveRunTarget(
   return {
     mode: pinned ? 'release' : 'live',
     name: bare,
-    target: live.target,
     address: {
       ...(project ? { project } : {}),
       automation: bare,
@@ -580,24 +588,6 @@ export async function resolveRunTarget(
     repo,
     automation,
   };
-}
-
-/** The live automation `name` of another project than the client's: workflows first, then agents. */
-async function otherProjectTarget(
-  client: ApiClient,
-  name: string,
-  project: string
-): Promise<{ target: string; detail: Obj }> {
-  for (const root of ['workflows', 'agents']) {
-    const target = `${root}.${name}`;
-    try {
-      return { target, detail: await getAutomation(client, target, name, project, project) };
-    } catch (err) {
-      if (err instanceof CliError && err.code === 'not_found') continue;
-      throw err;
-    }
-  }
-  throw notLive(name, project);
 }
 
 /** `not_a_project` when the project folder is not in a Git clone: a draft is a commit of it. */

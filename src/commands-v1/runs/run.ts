@@ -9,6 +9,7 @@ import {
   warning,
   type HandlerContext,
 } from '../../kernel';
+import { isAutomationId } from '../../lib/automation-id';
 import { buildRunInput, readExampleInput } from './lib/inputs';
 import { failedStepModel } from './lib/records';
 import {
@@ -56,7 +57,7 @@ export const run = defineCommand({
     {
       name: 'automation',
       summary:
-        'Name or path; <project>/<automation> for another project. Optionally @<version>: @live (what is live, not the local source), @1.2.3, @^1, @<commit> (7 or more characters) or @<branch> (the preview of a pushed branch)',
+        'Name, path or id; <project>/<automation> for another project. Optionally @<version>: @live (what is live, not the local source), @1.2.3, @^1, @<commit> (7 or more characters) or @<branch> (the preview of a pushed branch)',
       required: true,
     },
     {
@@ -118,7 +119,9 @@ export const run = defineCommand({
 
 async function runHandler(ctx: HandlerContext): Promise<void> {
   // `<project>/<automation>` outside a clone names its own project.
-  const named = projectPrefix(splitVersion(String(ctx.args.automation)).name);
+  // An id says its project too.
+  const first = splitVersion(String(ctx.args.automation)).name;
+  const named = projectPrefix(first) ?? (isAutomationId(first) ? first : null);
   const resolved = await resolveContext(
     ctx,
     named ? { preferProject: true } : { needProject: true }

@@ -1,7 +1,7 @@
 import {
   bundleProject,
-  captureAgentSourceFiles,
   checkWorkflowSource,
+  declarationLine,
   importedProjectFiles,
   locksTypescript,
   NEEDS_TYPESCRIPT,
@@ -11,6 +11,7 @@ import {
   unloadableSchemas,
   unresolvedInvokes,
   workflowSkillProblems,
+  type LocalAgent,
 } from '@eigenpal/project-compiler';
 import { projectEnvironmentProblems, readProjectConfig, ROOT_CONFIG_FILE } from '@eigenpal/types';
 import { spawnSync } from 'node:child_process';
@@ -20,28 +21,38 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { getProcessEnv } from '../env';
+import { agentErrorText, buildLocalAgents } from './agent-build';
 import { ApiClient, ApiError } from './client';
 import type { CliConfig } from './config';
-import { localDetails, type LocalDetails, type RepoContext } from './local-automations';
+import type { RepoContext } from './local-automations';
 import { monorepoSdk } from './monorepo';
 import { loadRootConfig } from './repo';
 import { typecheckProject } from './typecheck';
 import type { OutlineNode, WorkflowManifest } from './workflow-build';
 import { installIfOutdated } from './workflow-source';
 
+type InvokeTarget = { step: string; target: string };
+
 /** Every `.invoke` of an outline with a target named by text, in every nested block. */
-function invokeTargets(nodes: readonly OutlineNode[]): Array<{ step: string; target: string }> {
+function invokeTargets(nodes: readonly OutlineNode[]): InvokeTarget[] {
   return nodes.flatMap((node) => [
     ...(node.kind === 'invoke' && node.target ? [{ step: node.id, target: node.target }] : []),
     ...(node.groups ?? []).flatMap((group) => invokeTargets(group.nodes)),
   ]);
 }
 
-/**
- * Why an agent was not compiled in a folder linked to no project: a server that compiles agents only
- * inside a project (check reads it to pick the hint).
- */
-export const NOT_LINKED = 'this folder is not linked to a project';
+/** The step or invoke with the longest timeout of its own, in every nested block. */
+function longestStep(nodes: readonly OutlineNode[]): { id: string; timeout: number } | undefined {
+  return nodes
+    .flatMap((node) => [
+      ...(node.timeout ? [{ id: node.id, timeout: node.timeout }] : []),
+      ...(node.groups ?? []).flatMap((group) => longestStep(group.nodes) ?? []),
+    ])
+    .sort((a, b) => b.timeout - a.timeout)[0];
+}
+
+const durationText = (ms: number): string =>
+  ms % 60_000 === 0 ? `${ms / 60_000} min` : `${ms / 1000} s`;
 
 export type Diagnostic = {
   code: string;
@@ -51,6 +62,8 @@ export type Diagnostic = {
   line?: number;
   column?: number;
   field?: string;
+  /** The automation it is about, when its file may be shared. */
+  automation?: string;
 };
 type Status = 'passed' | 'failed' | 'skipped';
 type CheckOptions = {
@@ -75,9 +88,6 @@ export type ProjectReport = {
     ok: boolean;
     status: Status;
     error?: string;
-    skipped?: string;
-    /** Skipped because the server did not answer (a 5xx or no connection), not for the source. */
-    unavailable?: boolean;
   }>;
 };
 
@@ -158,7 +168,11 @@ function fail(part: CheckPart, code: string, error: unknown, file?: string) {
   });
 }
 
-export async function checkProject(repo: RepoContext, config?: CliConfig, opts: CheckOptions = {}) {
+export async function checkProject(
+  repo: RepoContext,
+  config?: CliConfig,
+  opts: CheckOptions = {}
+): Promise<{ report: ProjectReport; agents: Map<string, LocalAgent> }> {
   const discovery: Diagnostic[] = repo.diagnostics.map((d) => ({
     code: d.code,
     severity: 'error',
@@ -169,10 +183,20 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
   const typescript = await checkTypescript(repo);
   const scripts = await checkScripts(repo, opts);
   const workflows = await checkWorkflows(repo);
-  const agents = await checkAgents(repo, config);
+  const agents = await checkAgents(repo);
+  const addresses = checkEmailAddresses(repo, workflows.manifests, agents.compiled);
   const files = checkImportedFiles(repo, workflows, agents.sources);
   const dependencies = checkWorkflowDependencies(repo, workflows.manifests, config, opts);
-  const parts = [configPart, typescript, scripts, workflows, agents, files, dependencies];
+  const parts = [
+    configPart,
+    typescript,
+    scripts,
+    workflows,
+    agents,
+    addresses,
+    files,
+    dependencies,
+  ];
   if (opts.connected) parts.push(await checkInstance(config, dependencies.remote));
 
   const checks = parts.flatMap((part) => part.checks);
@@ -180,8 +204,7 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
   const diagnostics = [...discovery, ...parts.flatMap((part) => part.diagnostics)];
   const failed =
     diagnostics.some((d) => d.severity === 'error') || checks.some((c) => c.status === 'failed');
-  const incomplete =
-    checks.some((c) => c.status === 'skipped') || automations.some((a) => a.status === 'skipped');
+  const incomplete = checks.some((c) => c.status === 'skipped');
   const report: ProjectReport = {
     ok: !failed && !incomplete,
     status: failed ? 'failed' : incomplete ? 'incomplete' : 'passed',
@@ -190,7 +213,7 @@ export async function checkProject(repo: RepoContext, config?: CliConfig, opts: 
     automations,
     diagnostics,
   };
-  return { report, details: agents.details };
+  return { report, agents: agents.compiled };
 }
 
 /** `eigenpal.config.ts` loads, and the server can read it as text (one static object). */
@@ -364,7 +387,24 @@ async function checkWorkflows(repo: RepoContext): Promise<WorkflowsPart> {
       compile: { install: installIfOutdated },
       ...(sdk ? { sdkSource: dirname(sdk) } : {}),
     });
-    part.manifests = built.manifests as Record<string, WorkflowManifest>;
+    part.manifests = Object.fromEntries(
+      Object.entries(built.manifests).map(([name, manifest]) => [
+        name,
+        manifest as WorkflowManifest,
+      ])
+    );
+    for (const [name, manifest] of Object.entries(part.manifests)) {
+      const step = longestStep(manifest.outline ?? []);
+      if (!manifest.timeout || !step || step.timeout <= manifest.timeout) continue;
+      const file = workflowFiles[name]!;
+      part.diagnostics.push({
+        code: 'EP_STEP_TIMEOUT_OVER_RUN',
+        severity: 'warning',
+        file: relative(repo.root, file).split(sep).join('/'),
+        line: declarationLine(await readFile(file, 'utf8'), step.id),
+        message: `Step "${step.id}" may take ${durationText(step.timeout)}, but the workflow's timeout stops the whole run after ${durationText(manifest.timeout)}.`,
+      });
+    }
     part.filesBy = Object.fromEntries(
       Object.entries(built.projectFiles).map(([id, files]) => [
         id,
@@ -384,81 +424,72 @@ async function checkWorkflows(repo: RepoContext): Promise<WorkflowsPart> {
 type AgentsPart = CheckPart & {
   /** What each agent imports, as the build captures it (its imported files and skill folders included). */
   sources: string[][];
-  /** The server's compile of each agent, by entry. */
-  details: Map<string, LocalDetails>;
+  /** Each agent's compile, by name. */
+  compiled: Map<string, LocalAgent>;
 };
 
-/** Agents (and other non-workflow automations): what the build packages with them, and the server's compile. */
-async function checkAgents(repo: RepoContext, config?: CliConfig): Promise<AgentsPart> {
-  const part: AgentsPart = { ...emptyPart(), sources: [], details: new Map() };
-  for (const automation of repo.automations) {
-    if (automation.kind === 'workflow') continue;
-    // Compiling an agent needs the server, but what the build packages with it does not: an import
-    // the build would refuse (a file outside the project) fails here, signed in or not.
-    try {
-      part.sources.push(
-        captureAgentSourceFiles(join(repo.root, automation.dir), 'agent.ts', {
-          projectRoot: repo.root,
-        }).projectFiles
-      );
-    } catch (e) {
-      const error = e instanceof Error ? e.message : String(e);
-      part.automations.push({
-        name: automation.name,
-        kind: automation.kind,
-        ok: false,
-        status: 'failed',
-        error,
-      });
-      fail(part, 'EP_COMPILE', error, automation.entry);
-      continue;
+/** An email address can belong to just one automation in the organization. */
+function checkEmailAddresses(
+  repo: RepoContext,
+  workflows: Record<string, WorkflowManifest>,
+  agents: Map<string, LocalAgent>
+): CheckPart {
+  const part = emptyPart();
+  const holders = new Map<string, string>();
+  for (const { kind, name, entry } of repo.automations) {
+    const agent = agents.get(name);
+    const manifest =
+      kind === 'workflow' ? workflows[name] : agent?.ok ? agent.definition.manifest : undefined;
+    for (const { address } of manifest?.triggers?.email?.aliases ?? []) {
+      const holder = holders.get(address);
+      if (!holder) holders.set(address, `the ${kind} ${name}`);
+      else {
+        // Match the source spelling even when the SDK removed a routing suffix or the domain.
+        const source = readFileSync(join(repo.root, entry), 'utf8')
+          .toLowerCase()
+          .replace(/(\+[-.\w]+)?@agent\.eigenpal\.com|\+[-.\w]+(?=['"`])/g, '');
+        part.diagnostics.push({
+          code: 'EP_EMAIL_ADDRESS_TAKEN',
+          severity: 'error',
+          message: `The email address ${address} is already used by ${holder}.`,
+          file: entry,
+          line: declarationLine(source, address),
+          automation: name,
+        });
+      }
     }
-    if (automation.kind === 'agent' && !config) {
-      part.automations.push({
-        name: automation.name,
-        kind: automation.kind,
-        ok: false,
-        status: 'skipped',
-        skipped: 'agents compile on the EigenPal server, and this CLI is not signed in',
-      });
-      continue;
-    }
-    // A folder linked to no project (before `projects create`) compiles its agents in the
-    // organization, so its first build never puts an unchecked agent live. A server older than
-    // that answers "Name a project": then the agent is not checked, and the warning says so.
-    const detail = await localDetails(repo, automation, config);
-    if (!config?.project && detail.error && /name a project/i.test(detail.error)) {
-      part.automations.push({
-        name: automation.name,
-        kind: automation.kind,
-        ok: false,
-        status: 'skipped',
-        skipped: NOT_LINKED,
-      });
-      continue;
-    }
-    part.details.set(automation.entry, detail);
-    if (detail.unavailable) {
-      // Not a fault of the source: the server could not compile it, so it is not checked.
-      part.automations.push({
-        name: automation.name,
-        kind: automation.kind,
-        ok: false,
-        status: 'skipped',
-        skipped: `the server did not compile it: ${detail.error}`,
-        unavailable: true,
-      });
-      continue;
-    }
-    const error = detail.error;
+  }
+  return part;
+}
+
+/** Every agent, compiled here in one go: the same definition the server's compile gives. */
+async function checkAgents(repo: RepoContext): Promise<AgentsPart> {
+  const part: AgentsPart = { ...emptyPart(), sources: [], compiled: new Map() };
+  try {
+    part.compiled = await buildLocalAgents(repo);
+  } catch (error) {
+    fail(part, 'EP_COMPILE', error);
+    part.checks.push({ name: 'agents', status: 'failed' });
+    return part;
+  }
+  for (const agent of part.compiled.values()) {
     part.automations.push({
-      name: automation.name,
-      kind: automation.kind,
-      ok: !error,
-      status: error ? 'failed' : 'passed',
-      ...(error ? { error } : {}),
+      name: agent.name,
+      kind: 'agent',
+      ok: agent.ok,
+      status: agent.ok ? 'passed' : 'failed',
+      ...(agent.ok ? {} : { error: agentErrorText(agent) }),
     });
-    if (error) fail(part, 'EP_COMPILE', error, automation.entry);
+    if (agent.ok) part.sources.push(agent.projectFiles);
+    else
+      part.diagnostics.push(
+        ...agent.errors.map((error) => ({
+          ...error,
+          code: 'EP_COMPILE',
+          severity: 'error' as const,
+          automation: agent.name,
+        }))
+      );
   }
   return part;
 }
@@ -484,8 +515,8 @@ function checkImportedFiles(
   ).errors)
     fail(part, 'EP_COMPILE', new Error(error.message), error.file);
   for (const automation of repo.automations) {
-    const manifest = workflows.manifests[automation.name];
     if (automation.kind !== 'workflow') continue;
+    const manifest = workflows.manifests[automation.name];
     for (const message of workflowSkillProblems(workflows.filesBy[automation.name] ?? []))
       fail(part, 'EP_COMPILE', new Error(message), automation.entry);
     if (!manifest) continue;
@@ -495,7 +526,7 @@ function checkImportedFiles(
   return part;
 }
 
-type RemoteInvoke = { entry: string; step: string; target: string };
+type RemoteInvoke = InvokeTarget & { entry: string };
 
 /**
  * What a workflow invokes outside this repository: another project's workflow, a workflow or an agent
@@ -532,28 +563,22 @@ function checkWorkflowDependencies(
         field: step,
         message,
       });
-    for (const { step, target } of invokeTargets(manifest.outline ?? [])) {
+    for (const invoke of invokeTargets(manifest.outline ?? [])) {
+      const { step, target } = invoke;
       if (nameless.some((n) => n.step === step)) continue;
       // A workflow of another project ('billing/post', pinned or not) is like calling another API: the project
       // is an isolation boundary, so nothing about it is looked up here. Whether it exists, whether the caller
       // may run it and which release a pin picks are decided when the child run starts.
-      if (!target.startsWith('agents.') && target.includes('/')) continue;
-      const local = target.startsWith('agents.')
-        ? repo.automations.some(
-            (a) => a.kind === 'agent' && a.name === target.slice('agents.'.length).split('@')[0]
-          )
-        : target.startsWith('(') ||
-          repo.automations.some((a) => a.kind === 'workflow' && a.name === target);
-      if (local) continue;
+      if (target.includes('/')) continue;
+      if (target.startsWith('(')) continue;
+      if (repo.automations.some((a) => a.name === target.split('@')[0])) continue;
       if (opts.connected && config) {
-        remote.push({ entry: automation.entry, step, target });
+        remote.push({ ...invoke, entry: automation.entry });
         continue;
       }
       graphIncomplete = true;
       part.diagnostics.push({
-        code: target.startsWith('agents.')
-          ? 'EP_AGENT_CONTRACT_UNRESOLVED'
-          : 'EP_INSTANCE_REQUIRED',
+        code: 'EP_INSTANCE_REQUIRED',
         severity: 'warning',
         file: automation.entry,
         field: step,
@@ -589,9 +614,8 @@ async function checkInstance(
   const client = new ApiClient(config);
   let passed = true;
   for (const { entry, step, target } of remote) {
-    const path = target.replace(/^agents\./, '');
     try {
-      await client.get(`/v1/automations/${encodeURIComponent(path.split('@')[0]!)}`);
+      await client.get(`/v1/automations/${encodeURIComponent(target.split('@')[0]!)}`);
     } catch (error) {
       passed = false;
       if (error instanceof ApiError && error.status === 404)

@@ -14,7 +14,7 @@ export { renderDocsPages, type DocsPage } from './docs';
 export {
   CliError,
   ERROR_CATALOG,
-  ambiguousAutomation,
+  ambiguousProject,
   fromApiError,
   notImplemented,
   toCliError,

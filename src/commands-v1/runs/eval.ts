@@ -38,7 +38,7 @@ export const evalCommand = defineCommand({
     {
       name: 'automation',
       summary:
-        'Name or path. Optionally @<version>: @live (what is live, not the local source), @1.2.3, @^1, @<commit> (7 or more characters) or @<branch> (the preview of a pushed branch)',
+        'Name, path or id. Optionally @<version>: @live (what is live, not the local source), @1.2.3, @^1, @<commit> (7 or more characters) or @<branch> (the preview of a pushed branch)',
       required: true,
     },
   ],

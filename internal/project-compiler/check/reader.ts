@@ -42,7 +42,7 @@ export interface Group {
 export interface Unit {
   id: string;
   kind: 'step' | 'branch' | 'if' | 'forEach' | 'parallel' | 'invoke' | 'opaque';
-  /** invoke: what it runs (a workflow name, `agents.<name>`, or "(chosen at run time)") and how. */
+  /** invoke: the name of what it runs (or "(chosen at run time)"), its kind, and how. */
   target?: string;
   /** invoke: the release a workflow of another project is pinned to, from 'project/wf@^2' or `version: '^2'`. */
   version?: string;
@@ -395,16 +395,7 @@ export function read(source: string, file: string): Read {
         const at = named?.startsWith('(') ? -1 : (named?.indexOf('@') ?? -1);
         const written = textOf(prop(object, 'version'));
         const version = at >= 0 ? named!.slice(at + 1) : written;
-        unit.target =
-          agent !== undefined
-            ? `agents.${at >= 0 ? agent.slice(0, at) : agent}`
-            : folder
-              ? folder
-              : named !== undefined
-                ? at >= 0
-                  ? named.slice(0, at)
-                  : named
-                : '(chosen at run time)';
+        unit.target = folder ?? (at >= 0 ? named!.slice(0, at) : (named ?? '(chosen at run time)'));
         if (version !== undefined) unit.version = version;
         // A pinned workflow runs the release as a child run, written or not.
         unit.mode =

@@ -132,7 +132,7 @@ describe('init scaffold', () => {
       ['parse', 'extract', 'reviewCriticalFields'],
     ],
   ])(
-    'the %s template is an SDK 1.0.0 project with workflow %s that passes eigenpal check and builds',
+    'the %s template documents its SDK version and builds workflow %s after eigenpal check',
     async (template, dir, steps) => {
       const workflow = dir.split('/').at(-1)!;
       const root = mkTmp();
@@ -145,6 +145,9 @@ describe('init scaffold', () => {
         expect(existsSync(join(root, 'workflow.yaml'))).toBe(false);
         const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
         expect(manifest.name).toBe('starter');
+        expect(readFileSync(join(root, 'README.md'), 'utf8')).toContain(
+          manifest.dependencies['@eigenpal/automations']
+        );
         expect(manifest.scripts.eval).toBeUndefined();
         for (const doc of ['README.md', 'AGENTS.md']) {
           const text = readFileSync(join(root, doc), 'utf8');

@@ -1,5 +1,6 @@
 import { isNodeReadableStream, type StreamableRequestInit } from '@eigenpal/sdk/upload';
 import { canonicalApiPath, resolveRequestUrl } from './api-paths';
+import { isAutomationId } from './automation-id';
 import { assertKeyProject, type CliConfig, type KeyProject } from './config';
 import { fetchNamingUrl, isConnectionFailure, UnreachableError } from './format-error';
 import { noteServerVersion } from './server-version';
@@ -147,16 +148,12 @@ export function parseRetryAfterSeconds(
  * `/v1/automations/<name>` route (a name resolves inside the project). The linked project goes along as `project`;
  * without one the server answers 400 (or resolves a name across projects).
  */
-function isProjectScopedPath(
-  path: string,
-  method = 'GET',
-  query: URLSearchParams = new URLSearchParams(path.split('?')[1] ?? '')
-): boolean {
+function isProjectScopedPath(path: string, method = 'GET'): boolean {
   const bare = canonicalApiPath(path.split('?')[0]!);
   if (bare.startsWith('/v1/source/') || bare === '/api/dev-sessions') return true;
   // An automation named by its bare name (not an id), and any route under it.
-  if (/^\/v1\/automations\/(?!(wf|awf|agent)_)[^/]+/.test(bare)) return true;
-  if (method === 'GET') return bare === '/api/workflows' && query.has('name');
+  const automation = /^\/v1\/automations\/([^/]+)/.exec(bare)?.[1];
+  if (automation && !isAutomationId(decodeURIComponent(automation))) return true;
   // Listing runs or drafts takes no project; uploading a draft does.
   return method === 'POST' && (bare === '/api/workflow-drafts' || bare === '/api/agent-drafts');
 }
@@ -207,10 +204,6 @@ function namingUrl(url: string, err: unknown): unknown {
   return isConnectionFailure(err) && !(err instanceof UnreachableError)
     ? new UnreachableError(url, err)
     : err;
-}
-
-function pathQuery(path: string): URLSearchParams {
-  return new URLSearchParams(path.split('?')[1] ?? '');
 }
 
 /** `/v1/auth/check` project per key, asked at most once per process. */
@@ -329,10 +322,7 @@ export class ApiClient {
     const named = query.has('project') || /[?&]project=/.test(path);
     if (isRunStart(path, method)) {
       // Nothing about the run goes in the query string.
-    } else if (
-      !named &&
-      isProjectScopedPath(path, method, new URLSearchParams([...pathQuery(path), ...query]))
-    ) {
+    } else if (!named && isProjectScopedPath(path, method)) {
       if (this.keyFromEnv) {
         const keyProject = await this.envKeyProject();
         if (keyProject) {

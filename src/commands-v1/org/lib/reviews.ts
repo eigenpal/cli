@@ -272,7 +272,7 @@ export async function listReviews(ctx: HandlerContext): Promise<void> {
   const params: Record<string, string> = {};
   if (project) params.project = project;
   if (typeof ctx.flags.automation === 'string')
-    params.automationId = await automationIdByName(rc.client, ctx.flags.automation, project);
+    params.automation = await automationIdByName(rc.client, ctx.flags.automation, project);
   const status = typeof ctx.flags.status === 'string' ? ctx.flags.status : 'pending';
   if (status !== 'pending') params.status = status;
   if (typeof ctx.flags.waitingSince === 'number')

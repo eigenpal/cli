@@ -1,5 +1,25 @@
 # @eigenpal/cli
 
+## 1.1.0
+
+### Minor Changes
+
+- e08a628: An automation is addressed by its name or its id everywhere. `eigenpal run`, `eval`, `automations get`, `webhooks`, `runs list --automation` and `reviews list --automation` take an id where they took a name (with `@version` behind it), and in a clone the id of that project's automation means the same as its name, so `run <id>` runs the local source. `eigenpal check` still reads folders: it takes names and paths, and says so when given an id. In a workflow, `.invoke({ workflow: 'wf_...' })` and `.invoke({ agent: 'agent_...' })` work like the name does; a name stays better in code, because ids differ between environments.
+
+  **Breaking:** the `automationId` filter of `GET /api/v1/reviews` is now `automation`, as in `GET /api/v1/runs`.
+
+- e08a628: New `eigenpal upgrade` moves a project to SDK 1.1. Run it before you install the new SDK: it raises the SDK in `package.json`, renames a workflow's `timeout` and `retry` to `stepTimeout` and `stepRetry`, turns an agent's `title` into `description`, wraps bare JSON Schemas in `jsonSchema(...)`, shows what it changed (`--dry-run` only shows), and lists what it cannot change safely with its file and line (an email trigger that needs an address or sender allowlist, an option not written out in the file, a schema from another file, an agent's `.json` import that was used as text). It reads aliased and namespace imports of the SDK, never edits a type-only import, and never lowers a version range. A project whose SDK is already 1.1 or later is left alone; `--from 1.0` rewrites its source anyway.
+
+  `eigenpal check`, `automations list` and `automations get` compile agents on your machine, signed in or not, and report an error at its file and line; an agent that does not build shows `does_not_build` in the list, as a workflow does. Agents are loaded with the same globals the server has, so what passes here compiles there. `check` also warns about a step that may take longer than its workflow's `timeout` and refuses one email address on two automations, and a project that does not install or build is `check_failed`, not `internal`. `eigenpal webhooks` works for agents as it does for workflows. Server-only notices such as `agent_not_compiled` are gone.
+
+  **Breaking:** a name that several projects hold answers `ambiguous_project`; `ambiguous_automation` is gone, because a project holds one automation per name. Agents no longer have a `title` in any output, and links to Studio are `/<project>/automations/<name>` for both kinds.
+
+### Patch Changes
+
+- e08a628: `eigenpal upgrade` follows an agent's imports and lists every `.json` file the agent reads, also through helper files, re-exports and path aliases: in 1.1 a `.json` import is its value, no longer text. An import that cannot be followed is listed too.
+- e08a628: `eigenpal upgrade` raises `@eigenpal/cli` to 1.1 together with `@eigenpal/automations`.
+- e08a628: `eigenpal upgrade` leaves a branch alone, and says why, when its `package.json` names no EigenPal SDK or when it is a symbolic link; a branch already on the new SDK (by its locked version, then its range) never gets an empty commit. Automation ids are told from names by their exact form (`wf_` or `agent_` followed by the full id), so a workflow named like an id is still found by its name, and `eigenpal run` sends an id to the server as an id: only a live automation of the cloned project is turned into its name.
+
 ## 1.0.16
 
 ### Patch Changes

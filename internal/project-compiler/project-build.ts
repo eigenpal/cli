@@ -1,14 +1,12 @@
 /**
- * Build a whole project into the artifact a build publishes (format 3, SDK
- * 1.0.0): one bundle for the project (`project/project.js`), a manifest per
- * workflow (`project/workflows/<name>/manifest.json`, what `describe()` gives) and one
- * canonical JSON file per agent (`agents/<path>/agent.json`). The server build
+ * Build a whole project into the artifact a build publishes (format 4): one bundle for the project
+ * (`project/project.js`), a manifest per workflow (`project/workflows/<name>/manifest.json`, what
+ * `describe()` gives) and one canonical JSON file per agent (`agents/<name>/agent.json`). The server build
  * uses it.
  */
 import {
   agentArtifact,
   artifactSha256,
-  automationTarget,
   canonicalArtifactJson,
   discoverAutomations,
   instructionsFileProblem,
@@ -44,9 +42,15 @@ import { bundleProject, importedProjectFiles, unloadableSchemas, unresolvedInvok
 import type { CompileOptions } from './compile';
 import { listProjectFilesAsync as listProject } from './discover';
 import { isBuildInterruption, WorkflowSourceError, type BuildDiagnostic } from './errors';
+import { sdkVersionOf } from './sdk-version';
 
 /** Most automations one build may hold (the activation route takes 1 to 200). */
 const MAX_AUTOMATIONS = 200;
+
+/** What the platform's agent compiler returns: the build records the project's own `sdkVersion` on it. */
+export type PlatformCompiledAgent = Omit<CompiledAgentSnapshot, 'definition'> & {
+  definition: Omit<CompiledAgentSnapshot['definition'], 'sdkVersion'>;
+};
 
 export interface ProjectBuildOptions {
   /** How workflows compile. `projectRoot` is set to the project folder. */
@@ -55,7 +59,7 @@ export interface ProjectBuildOptions {
   compileAgent?: (source: {
     entry: string;
     files: Record<string, CapturedSourceFile>;
-  }) => Promise<CompiledAgentSnapshot>;
+  }) => Promise<PlatformCompiledAgent>;
   /** Recorded as `source.commit`. */
   sourceCommit: string | null;
   compiler: BuildArtifactManifest['compiler'];
@@ -146,7 +150,12 @@ async function compileAgent(
   });
   const compiled = await options.compileAgent(source);
   return {
-    artifact: agentArtifact(withAgentFolderId(compiled, automation.name)),
+    artifact: agentArtifact(
+      withAgentName(
+        { ...compiled, definition: { ...compiled.definition, sdkVersion: sdkVersionOf(root) } },
+        automation.name
+      )
+    ),
     sourceFiles: Object.keys(source.files).sort(),
     projectFiles,
   };
@@ -344,26 +353,8 @@ function megabytes(bytes: number): string {
   return String(Math.ceil((bytes / (1024 * 1024)) * 10) / 10);
 }
 
-/** The SDK version the project installed (what its bundle holds), or the monorepo's. */
-function sdkVersionOf(root: string): string {
-  for (const dir of [
-    join(root, 'node_modules/@eigenpal/automations'),
-    join(import.meta.dirname, '../../automations'),
-  ]) {
-    try {
-      const version = (
-        JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version?: string }
-      ).version;
-      if (version) return version;
-    } catch {
-      // not there
-    }
-  }
-  return '1.0.0';
-}
-
 /**
- * The workflows of a format 3 build (SDK 1.0.0, spec E.1): one bundle for the project (`project/project.js`)
+ * The workflows of a build: one bundle for the project (`project/project.js`)
  * and a manifest per workflow (`project/workflows/<name>/manifest.json`), made by `bundleProject` as
  * the project build makes them. A workflow `eigenpal check` refuses fails the build with its findings.
  */
@@ -469,16 +460,13 @@ export async function findWorkflowFolders(root: string): Promise<string[]> {
     .sort();
 }
 
-/**
- * An agent's name is its folder's name: the build writes it into the compiled
- * manifest's `id`. Shared by the server build and `eigenpal check` / `build`.
- */
-export function withAgentFolderId<
-  T extends { definition: { manifest: { id?: string | undefined } } },
->(compiled: T, id: string): T {
+/** An agent's name is its folder's name, which its definition does not know: the build writes it in. */
+export function withAgentName<
+  T extends { definition: { manifest: { name?: string | undefined } } },
+>(compiled: T, name: string): T {
   return {
     ...compiled,
-    definition: { ...compiled.definition, manifest: { ...compiled.definition.manifest, id } },
+    definition: { ...compiled.definition, manifest: { ...compiled.definition.manifest, name } },
   };
 }
 
@@ -546,7 +534,6 @@ export async function buildProject(
           entries.push({
             name: w.name,
             kind: 'workflow',
-            target: automationTarget(w),
             path: w.entry,
             file,
             sha256: artifactSha256(files[file]!),
@@ -575,7 +562,6 @@ export async function buildProject(
     entries.push({
       name: automation.name,
       kind: automation.kind,
-      target: automationTarget(automation),
       path: automation.entry,
       file,
       sha256: artifactSha256(content),
@@ -601,7 +587,7 @@ export async function buildProject(
   entries.sort((a, b) => a.path.localeCompare(b.path));
   const manifest = verifyBuildArtifact(
     {
-      format: 3,
+      format: 4,
       compiler: options.compiler,
       source: { commit: options.sourceCommit },
       ...(bundle ? { bundle } : {}),

@@ -35,7 +35,7 @@ eigenpal runs list --experiment evb_41 --all
 
 | Flag                       | Meaning                                               |
 | -------------------------- | ----------------------------------------------------- |
-| `--automation <name>`      | Only this automation                                  |
+| `--automation <name\|id>`  | Only this automation, by name or id                   |
 | `--status <status>`        | Only runs in this status                              |
 | `--since <duration\|date>` | Started after: 2h, 7d or an ISO date                  |
 | `--until <date>`           | Started before this ISO date                          |

@@ -186,7 +186,7 @@ export function discoverProject(root: string): DiscoveryResult {
   return discoverAutomations(listProjectFiles(root));
 }
 
-/** The automations of one kind: slug to entry file (absolute), sorted by slug. */
+/** The automations of one kind: name to entry file (absolute), sorted by name. */
 export function automationFiles(
   root: string,
   kind: AutomationKind,

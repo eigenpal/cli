@@ -433,8 +433,8 @@ ${CHECK_EXPLAINED}
 #
 # Private npm registry: set the repository variable NPM_REGISTRY (Settings > Secrets and variables >
 # Actions > Variables) and, when it needs a sign-in, the secret NPM_TOKEN.
-# Agents compile on the EigenPal server: set the secret EIGENPAL_API_KEY (and the variable
-# EIGENPAL_BASE_URL for a self-hosted EigenPal) to check them too; without it they are skipped with a warning.
+# Optional: with the secret EIGENPAL_API_KEY (and the variable EIGENPAL_BASE_URL for a self-hosted
+# EigenPal) the models and environments of eigenpal.config.ts are checked against the server too.
 name: EigenPal check
 
 on:
@@ -481,8 +481,8 @@ ${CHECK_EXPLAINED}
 #   NPM_REGISTRY         a private npm registry to install from (for example a Nexus or Artifactory proxy)
 #   NPM_TOKEN            its token, when it needs a sign-in (masked)
 #   EIGENPAL_NODE_IMAGE  the Node.js image, for runners that pull from an internal registry
-#   EIGENPAL_API_KEY     (masked) and EIGENPAL_BASE_URL: agents compile on the EigenPal server; without
-#                        a key they are skipped with a warning
+#   EIGENPAL_API_KEY     (masked) and EIGENPAL_BASE_URL, optional: the models and environments of
+#                        eigenpal.config.ts are then checked against the server too
 eigenpal-check:
   stage: ${stage}
   image: $EIGENPAL_NODE_IMAGE

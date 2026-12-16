@@ -280,7 +280,8 @@ export const S3_PATH_GRAMMAR = {
   // their route's Git host) keeps besides: each server build's stored result by its publication
   // commit (`builds/<commit>`: the manifest and compiled files, written once, read on activation and
   // in pull request checks), and the 1.0 cutover's converted history as a Git bundle, read by the
-  // adoption that pushes it to the project's branch (`migration.bundle`). `resources/<commit>`: the
+  // adoption that pushes it to the project's branch (`migration.bundle`). `one-shape.json`: which converted build
+  // each stored build of the project has (the 1.1 migration's prepare writes it, its switch reads it). `resources/<commit>`: the
   // shared resources (folders with a knowledge.ts, rule.ts, skill.ts or template.ts, anywhere) a build compiled, by its publication
   // commit, which Studio's shared resources pages read; every installation. `resource-files/<commit>/<sha256>`:
   // the bytes of a File template that build captured, one object per file, kept apart from that JSON so a
@@ -292,6 +293,7 @@ export const S3_PATH_GRAMMAR = {
       resources: { $commit: PATH_LEAF },
       'resource-files': { $commit: { $sha256: PATH_LEAF } },
       'migration.bundle': PATH_LEAF,
+      'one-shape.json': PATH_LEAF,
     },
   },
   // Process Discovery recordings, sources and upload staging. `recording.json` is the validated portable
@@ -1034,6 +1036,11 @@ export function projectResourceFileS3Path(
 /** Bucket key of the 1.0 cutover's history bundle of a project (installations without EigenPal Git). */
 export function projectMigrationBundleS3Path(tenantId: string, projectId: string): string {
   return rootS3Path('projects/:projectId/migration.bundle', { tenantId, projectId });
+}
+
+/** Bucket key of the 1.1 migration's record of a project: each stored build's converted copy. */
+export function projectOneShapeS3Path(tenantId: string, projectId: string): string {
+  return rootS3Path('projects/:projectId/one-shape.json', { tenantId, projectId });
 }
 
 /**

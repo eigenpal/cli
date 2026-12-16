@@ -11,31 +11,26 @@ metadata:
 
 # EigenPal CLI
 
-An EigenPal project is a Git repository. Workflows, agents, datasets and
-evaluators are files in it: you change them with an editor, `git commit` and
-`git push`. The CLI does what Git cannot: it checks the project, runs
-automations on the server, shows records (runs, experiments, releases,
-reviews) and makes releases. It never wraps a git command.
+An EigenPal project stores workflows, agents, datasets and evaluators in Git.
+Edit, commit and push with Git. Use the CLI to check, run, evaluate, inspect
+and release automations.
 
 ## Principles
 
-1. **JSON.** When stdout is not a terminal you get one JSON document, without
-   `--json`. An error is `{ "error": { code, message, hint, next, exitCode } }`.
-   Branch on `error.code`, never on the message.
-2. **`next`.** Results and errors carry `next`: what to do now, ready to run.
-   Run it instead of guessing. A wrong command or flag exits 2 with the right
-   one in `next`.
+1. **JSON.** Piped stdout is one JSON document. Errors return
+   `{ "error": { code, message, hint, next, exitCode } }`. Branch on
+   `error.code`, never the message.
+2. **`next`.** Follow the commands in results and errors. A wrong command
+   or flag exits 2 and suggests the correction.
 3. **`--dry-run` and `--yes`.** Anything consequential (`release`, `promote`,
    `rollback`, every `delete` and `cancel`, approving or rejecting a review)
    first answers `confirmation_required` (exit 2) with the plan. Show the plan
    to the user. Rerun with `--yes` only when the user asked for that action.
    `--dry-run` shows the plan and changes nothing. Never approve, reject,
    release, promote or roll back on your own initiative.
-4. **Waiting.** `run`, `eval` and `release` wait for the outcome; stdout is
-   the result at the end, stderr a `waiting: ...` line every 30s (a run with
-   AI steps often takes a minute or more).
-   `--timeout 90s` bounds the wait (the unit is required); when it runs out, exit 3: run `next`, never
-   start the work again.
+4. **Waiting.** `run`, `eval` and `release` report progress on stderr every
+   30s and write the result to stdout. Set a limit with `--timeout 90s`
+   (units required). On exit 3, run `next` and avoid starting duplicate work.
 5. **Secrets never go in arguments.** `eigenpal variables set NAME @key.txt --secret`
    reads the value from a file (`-` reads stdin).
 
@@ -51,17 +46,13 @@ reviews) and makes releases. It never wraps a git command.
 
 ## Where you are
 
-- **Check versions first:** run `eigenpal --version`. It prints the CLI and
-  the server version. When they differ (or any JSON result carries
-  `cliVersionWarning`), tell the user and suggest the install command it
-  names (`npm i -g @eigenpal/cli@<server version>`) before going on.
-- **Inside a clone:** the project and the sign-in come from the folder.
-- **Outside a clone, pass `--project <slug>`** on every command. Records
-  (`automations`, `runs`, `releases`, `variables`, `status`) work that way;
-  `check`, draft `run` and `eval` need the clone.
-- **Get the clone:** `eigenpal clone <project>` clones the repository
-  (./<repository name>) and prints the project folder (`path`; next[0] is
-  `cd <path>`). `cd` there.
+- Run `eigenpal --version` first. If CLI and server versions differ or JSON
+  includes `cliVersionWarning`, tell the user and suggest the indicated
+  `npm i -g @eigenpal/cli@<server version>` command.
+- Inside a clone, the folder selects the project and sign-in. Outside,
+  pass `--project <slug>`. Local checks, draft runs and draft evals require a clone.
+- `eigenpal clone <project>` prints the project folder (`path`). Follow
+  `next[0]` to enter it.
 - **A GitHub or GitLab repository that is no project yet:** `git clone <url>`,
   `cd` into it, `eigenpal init` (writes a blank starter into the clone, no
   sign-in), `git add . && git commit -m "Add EigenPal project"`,
@@ -71,9 +62,8 @@ reviews) and makes releases. It never wraps a git command.
   Importing a repository needs an owner or admin role.
 - **A clone that is not linked** (commands answer `project_required`):
   `eigenpal link` finds the project from the Git origin.
-- **Environments come from `eigenpal status`.** It lists the environments of
-  this project by name; use those names with `--env <name>` and
-  `promote --to <name>`. Never assume an environment exists.
+- Read environment names with `eigenpal status` before using `--env <name>`
+  or `promote --to <name>`.
 - **Signing in without a terminal:** set `EIGENPAL_API_KEY` (and
   `EIGENPAL_BASE_URL` for a self-hosted server), or pipe a key to
   `eigenpal auth login --with-token`.
@@ -129,20 +119,17 @@ eigenpal release patch --dry-run                 # the plan; then --yes only whe
   `next[0]` (it adds the evaluator or example), then `next[1]` reruns eval.
 - A run that waits for a person ends `waiting` (exit 0); `next` names
   `eigenpal reviews get <task>`.
-- Never push to the tracked branch; `release` merges your branch into it.
-- `release` merges only once the branch builds; it skips evals: run
-  `eigenpal eval <automation>@<branch>` first.
+- Never push to the tracked branch. `release` merges a successful build
+  and skips evals. Run `eigenpal eval <automation>@<branch>` first.
 - After a release, start the next change from the tracked branch
   (`eigenpal docs read cli/release-and-promote` says why).
 
 ## Writing automations
 
-A folder holding a `workflow.ts` is a workflow, one holding an `agent.ts` is
-an agent; the folder name is its name. Read
-`eigenpal docs read reference/designing-automations`, then
-`node_modules/@eigenpal/automations/AUTHORING.md`, before writing one (`clone`
-installs it). `eigenpal check` names every broken rule with file and line.
-Two rules decide whether people can follow your work in Studio:
+The folder containing `workflow.ts` or `agent.ts` names the automation.
+Read `eigenpal docs read reference/designing-automations` and the installed
+`node_modules/@eigenpal/automations/AUTHORING.md`. Run `eigenpal check` for
+file and line diagnostics.
 
 - Give the workflow, every step and every block a `description` (what it does
   and why, one sentence), and fields `.describe('...')`.
@@ -150,9 +137,13 @@ Two rules decide whether people can follow your work in Studio:
   put logic (`.map`, `JSON.stringify`, `? :`) in a `code` step first. Fix every
   `computed-input` warning of `eigenpal check`.
 
-An agent needs a `title` (what people see):
-`createAgent({ title: 'Vendor message writer', instructions, inputSchema, outputSchema })`.
-A `model` is optional; use an id from `eigenpal models list`.
+An agent is `createAgent({ description, instructions, inputSchema, outputSchema })`;
+every field is optional. Use a `model` id from `eigenpal models list`.
+For both kinds `timeout` limits the whole run. The same `triggers` settings
+apply to workflows and agents. Studio (`manual`) and `api` default to on.
+For inbound mail, declare `email.aliases` with an address and an explicit
+allowlist. Use `emailInputSchema` for the whole message or `email.inputMapping`
+for an existing schema. Only live automations receive email and webhooks.
 
 ## More on demand
 
@@ -162,6 +153,8 @@ Read the topic before doing the task:
 | --- | --- |
 | Step types, blocks, agents, variables, document parsing | `eigenpal docs read cli/add-an-automation` |
 | Files: templates, instructions, documents, skills (import to use) | `eigenpal docs read sdks/automations/files` |
+| Manual, API and email triggers, sender lists and file mapping | `eigenpal docs read guides/triggers` |
+| Inbound webhooks, signing secrets and test events | `eigenpal docs read guides/webhook-triggers` |
 | Change an automation without touching live | `eigenpal docs read cli/change-an-automation` |
 | Datasets, evaluators, ground truth, PDFs as text input, proving a rule change | `eigenpal docs read cli/datasets-and-evaluators` |
 | Runs: reading, waiting, comparing, runs that wait for a person | `eigenpal docs read cli/runs-and-reviews` |

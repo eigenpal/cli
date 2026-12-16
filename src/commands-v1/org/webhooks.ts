@@ -11,14 +11,14 @@ import {
 
 const AUTOMATION_ARG = {
   name: 'automation',
-  summary: 'Name, path or id of a workflow with a webhook trigger',
+  summary: 'Name, path or id of a workflow or agent with a webhook trigger',
   required: true,
 };
 const VALUE_ARG = {
   name: 'value',
   summary: '@file to read a file, or - for stdin (without one a terminal asks for it)',
 };
-const LOOKUP = ['automations.list', 'projects.list'];
+const LOOKUP = ['automations.list', 'automations.get', 'projects.list'];
 const STATUS = [
   'id',
   'automation',
@@ -37,7 +37,7 @@ const KIND: FlagDef = {
   choices: ['url', 'bearer'],
   summary: 'The secret URL (url) or the bearer secret (bearer)',
 };
-const NOT_MANAGED = 'no such workflow, it is not deployed, or you are not a Manager of it';
+const NOT_MANAGED = 'no such automation, it is not deployed, or you are not a Manager of it';
 
 export const webhooksGet = defineCommand({
   path: 'webhooks get',
@@ -45,7 +45,7 @@ export const webhooksGet = defineCommand({
   lane: 'O',
   group: 'records',
   summary:
-    "Which credentials a workflow's webhook has and who its runs act as. Values are never shown.",
+    'Which credentials the webhook of a workflow or agent has and who its runs act as. Values are never shown.',
   args: [AUTOMATION_ARG],
   examples: [
     'eigenpal webhooks get slack-events',
@@ -79,7 +79,7 @@ export const webhooksRotate = defineCommand({
   exitCodes: {
     0: 'created or rotated',
     2: 'replacing one needs --yes without a terminal',
-    4: 'not allowed: you need Manager on the workflow and a key that is not a project key',
+    4: 'not allowed: you need Manager on the automation and a key that is not a project key',
     5: NOT_MANAGED,
     6: 'the trigger verifies Twilio signatures and the installation has no public base URL',
   },
@@ -143,7 +143,7 @@ export const webhooksSigningSecretSet = defineCommand({
   exitCodes: {
     0: 'set',
     2: 'the secret was given as an argument, is empty, or --grace is not a number of seconds',
-    4: 'not allowed: you need Manager on the workflow and a key that is not a project key',
+    4: 'not allowed: you need Manager on the automation and a key that is not a project key',
     5: NOT_MANAGED,
     6: 'the trigger verifies Twilio signatures and the installation has no public base URL',
   },
@@ -193,7 +193,7 @@ export const webhooksVerifyTokenSet = defineCommand({
   exitCodes: {
     0: 'set',
     2: 'the token was given as an argument or is empty',
-    4: 'not allowed: you need Manager on the workflow and a key that is not a project key',
+    4: 'not allowed: you need Manager on the automation and a key that is not a project key',
     5: NOT_MANAGED,
   },
   confirm: 'reversible',

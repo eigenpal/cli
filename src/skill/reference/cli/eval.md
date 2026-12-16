@@ -20,9 +20,9 @@ eigenpal eval invoice-extraction@1.4.0 --progress ndjson > result.json
 
 ## Arguments
 
-| Argument     | Meaning                                                                                                                                                                                 |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `automation` | Name or path. Optionally @<version>: @live (what is live, not the local source), @1.2.3, @^1, @<commit> (7 or more characters) or @<branch> (the preview of a pushed branch) (required) |
+| Argument     | Meaning                                                                                                                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `automation` | Name, path or id. Optionally @<version>: @live (what is live, not the local source), @1.2.3, @^1, @<commit> (7 or more characters) or @<branch> (the preview of a pushed branch) (required) |
 
 ## Flags
 

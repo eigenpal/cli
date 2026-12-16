@@ -1,5 +1,5 @@
 /**
- * `eigenpal webhooks`: the credentials of a workflow's webhook trigger
+ * `eigenpal webhooks`: the credentials of the webhook trigger of a workflow or an agent
  * (`/v1/automations/<id>/webhook`): secret URL, bearer secret, signing secret
  * and verify token. New values are printed once; stored ones never are.
  */
@@ -12,8 +12,9 @@ import {
   type HandlerContext,
   type ResolvedContext,
 } from '../../../kernel';
+import { isAutomationId } from '../../../lib/automation-id';
 import { ApiError } from '../../../lib/client';
-import { studioUrl } from '../../../lib/studio-url';
+import { automationUrl } from '../../../lib/studio-url';
 import {
   automationIdByName,
   promptHidden,
@@ -31,19 +32,43 @@ export interface WebhookCredentials {
   ownerId: string | null;
 }
 
-type Target = { rc: ResolvedContext; id: string; name: string; path: string; url: string };
+type Target = {
+  rc: ResolvedContext;
+  id: string;
+  name: string;
+  path: string;
+  url: string | null;
+};
 
 async function target(ctx: HandlerContext): Promise<Target> {
-  const name = String(ctx.args.automation);
+  const given = String(ctx.args.automation);
   const rc = await resolveContext(ctx, { preferProject: true });
   const project = rc.project?.ref ?? null;
-  const id = await automationIdByName(rc.client, name, project);
+  const id = await automationIdByName(rc.client, given, project);
+  let name = given;
+  let projectSlug = rc.project?.slug ?? project;
+  if (isAutomationId(given)) {
+    // An id says neither its name nor its project: read both, so messages and the Studio link are the real ones.
+    const found = (await rc.client
+      .get(`/v1/automations/${encodeURIComponent(id)}`)
+      .catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
+      })) as { name?: string; project?: { slug?: string } } | null;
+    if (!found?.name)
+      throw new CliError('not_found', `${given} is not a deployed automation you manage here.`, {
+        hint: 'Webhook credentials belong to the live version of a workflow or agent; deploy it first, and check you are a Manager of it.',
+        next: ['eigenpal automations list --live'],
+      });
+    name = found.name;
+    projectSlug = found.project?.slug ?? projectSlug;
+  }
   return {
     rc,
     id,
     name,
     path: `/v1/automations/${encodeURIComponent(id)}/webhook`,
-    url: studioUrl(rc.baseUrl, rc.project?.slug ?? project, `/workflows/${encodeURIComponent(id)}`),
+    url: automationUrl(rc.baseUrl, projectSlug, name.split('/').at(-1)!),
   };
 }
 
@@ -62,14 +87,14 @@ function record(t: Target, status: WebhookCredentials) {
   };
 }
 
-/** Errors the server explains (a missing workflow, Twilio without a public URL) keep its message. */
+/** Errors the server explains (a missing automation, Twilio without a public URL) keep its message. */
 async function call<T>(t: Target, run: () => Promise<unknown>): Promise<T> {
   try {
     return (await run()) as T;
   } catch (err) {
     if (err instanceof ApiError && err.status === 404)
-      throw new CliError('not_found', `${t.name} is not a deployed workflow you manage here.`, {
-        hint: 'Webhook credentials belong to the live version of a workflow; deploy it first, and check you are a Manager of it.',
+      throw new CliError('not_found', `${t.name} is not a deployed automation you manage here.`, {
+        hint: 'Webhook credentials belong to the live version of a workflow or agent; deploy it first, and check you are a Manager of it.',
         next: ['eigenpal automations list --live'],
       });
     if (err instanceof ApiError && err.status === 409)

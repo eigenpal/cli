@@ -13,7 +13,7 @@ export type { Finding } from './check/rules';
 export interface CheckedFile {
   /** The entry, relative to the project (`invoices/acme/workflow.ts`). */
   file: string;
-  /** The workflow's slug (its folder's name). */
+  /** The workflow's name (its folder's). */
   id: string;
   findings: Finding[];
 }
@@ -21,7 +21,7 @@ export interface ProjectCheck {
   files: CheckedFile[];
   /** How many findings are errors (the run of such a workflow is refused). */
   errors: number;
-  /** What discovery refused: an entry at the root, two entries in one folder, one slug twice. */
+  /** What discovery refused: an entry at the root, two entries in one folder, one name twice. */
   discovery: { message: string; paths: string[] }[];
 }
 

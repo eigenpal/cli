@@ -121,9 +121,24 @@ export function isDynamicWorkflowRef(ref: string): boolean {
   return ref.includes('{{') || ref.includes('{%');
 }
 
-/** Whether a invoke target reference is a workflow id (`wf_…`). */
+/**
+ * Whether an invoke target is an id the server minted for a workflow, told by its exact form: `wf_` and the
+ * 21 characters of a minted id, or the 40 hex digits of a draft's. A folder may be called `wf_notes`, so a name
+ * that only starts with `wf_` is a name. Every place that tells an id from a name uses this one function (the
+ * SDK's engine and the CLI mirror it; `isAutomationIdRef` is the union).
+ */
 export function isWorkflowIdRef(ref: string): boolean {
-  return ref.startsWith('wf_');
+  return /^wf_(?:[A-Za-z0-9_-]{21}|[0-9a-f]{40})$/.test(ref);
+}
+
+/** Whether an invoke target is an agent id, by its exact form: `agent_` and 21 letters and digits, or `awf_` and 21 characters (an agent made before 1.1). */
+export function isAgentIdRef(ref: string): boolean {
+  return /^(?:agent_[A-Za-z0-9]{21}|awf_[A-Za-z0-9_-]{21})$/.test(ref);
+}
+
+/** Whether `ref` is the id of a workflow or an agent, never a name. */
+export function isAutomationIdRef(ref: string): boolean {
+  return isWorkflowIdRef(ref) || isAgentIdRef(ref);
 }
 
 /** Resolve `execution` from step `with` config: agents always run as a child; workflows default to `inline`. */

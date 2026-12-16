@@ -111,15 +111,13 @@ describe('local automations', () => {
     ).toBe('changed');
   });
 
-  test('resolves bare names and qualified targets, but not versions', async () => {
+  test('resolves names, but not versions', async () => {
     const context = await repo();
     expect(resolveLocalAutomation(context, 'edited')?.kind).toBe('workflow');
-    expect(resolveLocalAutomation(context, 'workflows.edited')?.name).toBe('edited');
-    expect(resolveLocalAutomation(context, 'agents.edited')).toBeUndefined();
     expect(resolveLocalAutomation(context, 'edited@1.0.0')).toBeUndefined();
   });
 
-  test('a nested layout resolves by name, by folder path and qualified', async () => {
+  test('a nested layout resolves by name and by folder path', async () => {
     const root = mkdtempSync(join(tmpdir(), 'eigenpal-nested-'));
     dirs.push(root);
     write(root, 'eigenpal.config.ts', 'export default {}');
@@ -131,8 +129,6 @@ describe('local automations', () => {
     const at = (target: string) => resolveLocalAutomation(local, target)?.entry;
     expect(at('acme')).toBe('invoices/acme/workflow.ts');
     expect(at('invoices/acme')).toBe('invoices/acme/workflow.ts');
-    expect(at('workflows.acme')).toBe('invoices/acme/workflow.ts');
-    expect(at('agents.acme')).toBeUndefined();
     expect(at('triage')).toBe('ops/emea/triage/agent.ts');
     expect(at('ops/emea/triage')).toBe('ops/emea/triage/agent.ts');
     // `agents/` is a folder like any other: the agent is `invoice`.
@@ -143,12 +139,17 @@ describe('local automations', () => {
 
 describe('ensureAgentDraftRunnable', () => {
   const source = { commit: 'c'.repeat(40), branch: 'eigenpal-dev/dev' };
-  const fake = (get: () => Promise<unknown>) => {
+  const fake = (first?: Error) => {
     const posts: Array<{ path: string; body: unknown }> = [];
+    let registered = !first;
     const client = {
-      get,
+      get: async () => {
+        if (!registered) throw first;
+        return { id: 'agent_risk' };
+      },
       post: async (path: string, body: unknown) => {
         posts.push({ path, body });
+        registered = true;
         return {};
       },
     } as unknown as Parameters<typeof ensureAgentDraftRunnable>[0];
@@ -156,23 +157,19 @@ describe('ensureAgentDraftRunnable', () => {
   };
 
   test('an agent the project never had is registered from the draft build, not refused', async () => {
-    const { client, posts } = fake(async () => {
-      throw new ApiError(404, { error: 'Not found' });
-    });
-    await ensureAgentDraftRunnable(client, 'vendor-risk', source);
+    const { client, posts } = fake(new ApiError(404, { error: 'Not found' }));
+    expect(await ensureAgentDraftRunnable(client, 'vendor-risk', source)).toBe('agent_risk');
     expect(posts).toEqual([{ path: '/api/agent-drafts', body: { source } }]);
   });
 
   test('an agent the project has (live or registered by a preview) needs nothing', async () => {
-    const { client, posts } = fake(async () => ({}));
-    await ensureAgentDraftRunnable(client, 'vendor-risk', source);
+    const { client, posts } = fake();
+    expect(await ensureAgentDraftRunnable(client, 'vendor-risk', source)).toBe('agent_risk');
     expect(posts).toEqual([]);
   });
 
   test('a failure other than not found is not taken for a new agent', async () => {
-    const { client, posts } = fake(async () => {
-      throw new ApiError(403, { error: 'Forbidden' });
-    });
+    const { client, posts } = fake(new ApiError(403, { error: 'Forbidden' }));
     await expect(ensureAgentDraftRunnable(client, 'vendor-risk', source)).rejects.toThrow();
     expect(posts).toEqual([]);
   });
@@ -206,6 +203,36 @@ export default createWorkflow({
   expect(details.digest).toMatch(/^[a-f0-9]{64}$/);
 });
 
+test("an agent's run flags come from its local compile, and a broken one says where", async () => {
+  const root = mkdtempSync(join(tmpdir(), 'eigenpal-agent-inputs-'));
+  dirs.push(root);
+  const agent = (options: string) =>
+    `import { createAgent, file } from '@eigenpal/automations';
+import { z } from 'zod';
+export default createAgent({
+  inputSchema: z.object({ contract: file(), strict: z.boolean().optional() }),
+  ${options}
+});
+`;
+  write(root, 'eigenpal.config.ts', 'export default {}');
+  write(root, 'legal/reviewer/agent.ts', agent("description: 'Reviews contracts.',"));
+  write(root, 'legal/broken/agent.ts', agent('maxTurns: 0,'));
+  const local = (await loadRepo(root))!;
+  const details = await localDetails(local, resolveLocalAutomation(local, 'reviewer')!);
+  expect(details).toMatchObject({
+    description: 'Reviews contracts.',
+    inputs: [
+      { name: 'contract', type: 'file', required: true },
+      { name: 'strict', type: 'boolean', required: false },
+    ],
+    // Without an output schema, the answer is text.
+    outputSchema: { properties: { text: { type: 'string' } } },
+  });
+  const broken = await localDetails(local, resolveLocalAutomation(local, 'broken')!);
+  expect(broken.inputs).toBeUndefined();
+  expect(broken.error).toMatch(/^legal\/broken\/agent\.ts:\d+: .*maxTurns/s);
+});
+
 test('a workflow dev run does not ask whether the local agents it invokes are live', async () => {
   const root = mkdtempSync(join(tmpdir(), 'eigenpal-new-agent-'));
   dirs.push(root);
@@ -225,7 +252,7 @@ test('a workflow dev run does not ask whether the local agents it invokes are li
     automation: resolveLocalAutomation(local, 'vendor')!,
     manifest: {
       inputSchema: { type: 'object' },
-      outline: [{ id: 'risk', kind: 'invoke', target: 'agents.vendor-risk' }],
+      outline: [{ id: 'risk', kind: 'invoke', target: 'vendor-risk' }],
     },
   } as Parameters<typeof prepareDevRun>[1];
   // The folder is no Git clone, so the upload fails; nothing refused the never-live agent first.

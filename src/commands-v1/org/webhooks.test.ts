@@ -10,7 +10,14 @@ const ISSUED = `t${Math.random().toString(36).slice(2)}${Date.now()}`;
 const PROJECT = { EIGENPAL_PROJECT: 'support' };
 const LIST = {
   'GET /v1/automations': () => ({
-    data: [{ id: 'wf_1', name: 'slack-events', kind: 'workflow', projectId: 'prj_1' }],
+    data: [
+      {
+        id: 'wf_1xxxxxxxxxxxxxxxxxxxx',
+        name: 'slack-events',
+        kind: 'workflow',
+        project: { id: 'prj_1', slug: 'finance-ops' },
+      },
+    ],
     nextCursor: null,
   }),
 };
@@ -27,10 +34,26 @@ let server: FakeServer;
 afterEach(() => server?.close());
 
 describe('webhooks get', () => {
+  test('an id shows the real name and links to its project, not the id', async () => {
+    server = fakeServer({
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx': () => ({
+        id: 'wf_1xxxxxxxxxxxxxxxxxxxx',
+        name: 'slack-events',
+        project: { id: 'prj_1', slug: 'finance-ops' },
+      }),
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => ({ ...NONE, url: true }),
+    });
+    const r = await server.run(['webhooks', 'get', 'wf_1xxxxxxxxxxxxxxxxxxxx']);
+    expect(r.exitCode).toBe(0);
+    const doc = r.json() as { id: string; automation: string; url: string | null };
+    expect(doc).toMatchObject({ id: 'wf_1xxxxxxxxxxxxxxxxxxxx', automation: 'slack-events' });
+    expect(doc.url).toContain('/finance-ops/automations/slack-events');
+  });
+
   test('shows which credentials exist, never a value', async () => {
     server = fakeServer({
       ...LIST,
-      'GET /v1/automations/wf_1/webhook': () => ({
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => ({
         ...NONE,
         url: true,
         signingSecret: true,
@@ -41,7 +64,7 @@ describe('webhooks get', () => {
     const r = await server.run(['webhooks', 'get', 'slack-events'], { env: PROJECT });
     expect(r.exitCode).toBe(0);
     expect(r.json()).toMatchObject({
-      id: 'wf_1',
+      id: 'wf_1xxxxxxxxxxxxxxxxxxxx',
       automation: 'slack-events',
       secretUrl: true,
       bearer: false,
@@ -54,7 +77,7 @@ describe('webhooks get', () => {
   test('a workflow you do not manage exits 5', async () => {
     server = fakeServer({
       ...LIST,
-      'GET /v1/automations/wf_1/webhook': () =>
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () =>
         Response.json(
           { code: 'not_found', message: 'Automation not found', issues: [] },
           { status: 404 }
@@ -69,8 +92,8 @@ describe('webhooks rotate', () => {
   test('creates a secret URL and prints it once', async () => {
     server = fakeServer({
       ...LIST,
-      'GET /v1/automations/wf_1/webhook': () => NONE,
-      'POST /v1/automations/wf_1/webhook': () => ({
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => NONE,
+      'POST /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => ({
         kind: 'url',
         token: `ephk_${ISSUED}`,
         path: `/api/hooks/ephk_${ISSUED}`,
@@ -88,7 +111,7 @@ describe('webhooks rotate', () => {
   test('replacing an existing one needs --yes without a terminal (exit 2), and nothing changes', async () => {
     server = fakeServer({
       ...LIST,
-      'GET /v1/automations/wf_1/webhook': () => ({ ...NONE, bearer: true }),
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => ({ ...NONE, bearer: true }),
     });
     const r = await server.run(['webhooks', 'rotate', 'slack-events', '--kind', 'bearer'], {
       env: PROJECT,
@@ -102,8 +125,8 @@ describe('webhooks rotate', () => {
       'Twilio signs the public URL it calls, and this installation has no public base URL. Set SERVER_BASE_URL.';
     server = fakeServer({
       ...LIST,
-      'GET /v1/automations/wf_1/webhook': () => NONE,
-      'POST /v1/automations/wf_1/webhook': () =>
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => NONE,
+      'POST /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () =>
         Response.json({ code: 'conflict', message, issues: [] }, { status: 409 }),
     });
     const r = await server.run(['webhooks', 'rotate', 'slack-events'], { env: PROJECT });
@@ -116,15 +139,15 @@ describe('webhooks revoke', () => {
   test('revokes only what exists, with --yes', async () => {
     server = fakeServer({
       ...LIST,
-      'GET /v1/automations/wf_1/webhook': () => ({ ...NONE, url: true }),
-      'DELETE /v1/automations/wf_1/webhook': () => NONE,
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => ({ ...NONE, url: true }),
+      'DELETE /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => NONE,
     });
     const r = await server.run(['webhooks', 'revoke', 'slack-events', '--yes'], {
       env: PROJECT,
     });
     expect(r.exitCode).toBe(0);
     expect(r.json()).toMatchObject({ secretUrl: false, changed: true });
-    expect(server.calls.at(-1)!.path).toBe('/v1/automations/wf_1/webhook');
+    expect(server.calls.at(-1)!.path).toBe('/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook');
   });
 });
 
@@ -132,7 +155,7 @@ describe('webhooks signing-secret', () => {
   test('a secret from @file is sent but never printed', async () => {
     server = fakeServer({
       ...LIST,
-      'PUT /v1/automations/wf_1/webhook/signing-secret': () => ({
+      'PUT /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook/signing-secret': () => ({
         ...NONE,
         signingSecret: true,
       }),
@@ -162,9 +185,15 @@ describe('webhooks verify-token', () => {
   test('sets the token from @file and clears it with --yes', async () => {
     server = fakeServer({
       ...LIST,
-      'PUT /v1/automations/wf_1/webhook/verify-token': () => ({ ...NONE, verifyToken: true }),
-      'GET /v1/automations/wf_1/webhook': () => ({ ...NONE, verifyToken: true }),
-      'DELETE /v1/automations/wf_1/webhook/verify-token': () => NONE,
+      'PUT /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook/verify-token': () => ({
+        ...NONE,
+        verifyToken: true,
+      }),
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => ({
+        ...NONE,
+        verifyToken: true,
+      }),
+      'DELETE /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook/verify-token': () => NONE,
     });
     const file = join(server.cwd, 'token.txt');
     writeFileSync(file, SECRET);

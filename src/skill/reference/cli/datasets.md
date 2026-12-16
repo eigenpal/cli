@@ -135,7 +135,7 @@ eigenpal datasets reviews list --status open
 
 | Flag                      | Meaning                                   |
 | ------------------------- | ----------------------------------------- |
-| `--automation <name>`     | Only this automation                      |
+| `--automation <name\|id>` | Only this automation, by name or id       |
 | `--status <open\|closed>` | Only open or closed requests              |
 | `--limit <n>`             | How many items (default 30, at most 100)  |
 | `--cursor <token>`        | Continue a list where the last page ended |

@@ -8,6 +8,7 @@ import { init, startersList } from './init';
 import { link } from './link';
 import { setup } from './setup';
 import { status } from './status';
+import { upgrade } from './upgrade';
 
 export const projectCommands = [
   init,
@@ -21,4 +22,5 @@ export const projectCommands = [
   dev,
   automationsList,
   automationsGet,
+  upgrade,
 ];

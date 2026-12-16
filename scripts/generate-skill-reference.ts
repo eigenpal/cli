@@ -73,7 +73,7 @@ function settingType(setting: CatalogSetting): string {
 }
 
 /**
- * The SDK 1.0.0 step catalog (spec A.3), from the catalog the SDK's gen-registry.ts writes from the same schemas
+ * The SDK step catalog (spec A.3), from the catalog the SDK's gen-registry.ts writes from the same schemas
  * as the SDK's types. `code` takes no settings and has its own line.
  */
 function renderSdkStepCatalog(): string {
@@ -89,7 +89,7 @@ function renderSdkStepCatalog(): string {
       .replace(/\s*\n+\s*/g, ' ')
       .trim();
   const lines = [
-    '## SDK 1.0.0 catalog',
+    '## SDK step catalog',
     '',
     '<!-- Generated from packages/automations/scripts/step-catalog.generated.json (the SDK registry). Do not hand-edit between the GENERATED fences: run `bun run --cwd packages/cli generate:skill`. -->',
     '',
@@ -128,7 +128,7 @@ interface Generation {
 const GENERATIONS: Generation[] = [
   {
     file: 'step-types.md',
-    // The SDK 1.0.0 catalog only: YAML workflows were converted at the 1.0 upgrade, and an agent reading
+    // The SDK catalog only: YAML workflows were converted at the 1.0 upgrade, and an agent reading
     // the old YAML catalog would write YAML (dogfood, 3 Dec: 8-9k lines, mostly legacy).
     blocks: { STEP_CATALOG: renderSdkStepCatalog() },
   },

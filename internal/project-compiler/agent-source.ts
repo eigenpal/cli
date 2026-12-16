@@ -21,6 +21,8 @@ import {
 } from '@eigenpal/types';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { declarationLine } from './compile';
+import { WorkflowSourceError } from './errors';
 
 /** The most files an agent's source may hold: its code, AGENT.md, imported files and skill folders. */
 export const AGENT_SOURCE_MAX_FILES = 128;
@@ -174,7 +176,16 @@ export function captureAgentSourceFiles(
       const candidates = definitionImportCandidates(importer, specifier);
       if (!candidates.length) continue;
       const selected = candidates.find((candidate) => existsSync(path.join(project, candidate)));
-      if (!selected) throw new Error('Definition import not found');
+      if (!selected) {
+        const message = `Could not resolve "${specifier}"`;
+        throw new WorkflowSourceError(`${importer}: ${message}`, [
+          {
+            message,
+            file: path.join(project, importer),
+            line: declarationLine(text, specifier),
+          },
+        ]);
+      }
       const assetMode = assetImports.get(specifier);
       const plain = plainImports.has(specifier);
       // An imported project file (`import style from './style.md'`) is data, its bytes as they are; a skill's

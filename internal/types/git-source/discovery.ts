@@ -31,15 +31,13 @@ import {
 } from './project-config';
 
 /**
- * Every kind of automation a project can hold, one row each: the entry file
- * that makes a folder one, and `root`, the run target's namespace
- * (`workflows.<name>`). A new kind
- * (a parser, an extractor) is a new row.
+ * Every kind of automation a project can hold, one row each: the entry file that makes a folder one. A new
+ * kind (a parser, an extractor) is a new row.
  */
 export const AUTOMATION_KINDS = {
-  workflow: { file: 'workflow.ts', root: 'workflows' },
-  agent: { file: 'agent.ts', root: 'agents' },
-} as const satisfies Record<string, { file: string; root: string }>;
+  workflow: { file: 'workflow.ts' },
+  agent: { file: 'agent.ts' },
+} as const satisfies Record<string, { file: string }>;
 
 export type AutomationKind = keyof typeof AUTOMATION_KINDS;
 
@@ -83,11 +81,6 @@ export default {} satisfies EigenPalConfig;
 export const LEGACY_SOURCE_DIR = 'legacy';
 
 export const AUTOMATION_NAME_PATTERN = SOURCE_PACKAGE_SEGMENT_PATTERN;
-
-/** The run target: `workflows.<name>` or `agents.<name>`. */
-export function automationTarget(automation: Pick<DiscoveredAutomation, 'kind' | 'name'>): string {
-  return `${AUTOMATION_KINDS[automation.kind].root}.${automation.name}`;
-}
 
 /** The kind whose entry file is `file` (`workflow.ts`), if any. */
 export function automationKindOfFile(file: string): AutomationKind | undefined {

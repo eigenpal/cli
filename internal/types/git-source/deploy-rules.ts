@@ -22,7 +22,6 @@ export const DEPLOY_RULES_SETTINGS_KEY = 'deployRules' as const;
 /** Everything that makes a workflow or agent live, in the order the matrix shows. */
 export const DEPLOY_RULE_ACTIONS = [
   'previews',
-  'development',
   'trackedBranch',
   'anyCommit',
   'promote',
@@ -33,7 +32,6 @@ export type DeployRuleAction = (typeof DEPLOY_RULE_ACTIONS)[number];
 /** The actions an organization can turn off for the Member role. */
 export const EDITABLE_DEPLOY_RULE_ACTIONS = [
   'previews',
-  'development',
   'trackedBranch',
   'promote',
   'rollback',
@@ -46,7 +44,6 @@ export type DeployRuleSubject = (typeof DEPLOY_RULE_SUBJECTS)[number];
 
 const DeployRuleRowSchema = z.strictObject({
   previews: z.boolean(),
-  development: z.boolean(),
   trackedBranch: z.boolean(),
   promote: z.boolean(),
   rollback: z.boolean(),
@@ -62,7 +59,6 @@ export type DeployRules = z.infer<typeof DeployRulesSchema>;
 
 const ALL_ALLOWED: DeployRuleRow = {
   previews: true,
-  development: true,
   trackedBranch: true,
   promote: true,
   rollback: true,
@@ -132,11 +128,6 @@ export const DEPLOY_RULE_COPY: Record<DeployRuleAction, { label: string; descrip
     label: 'Previews',
     description: 'Upload previews of their own (eigenpal dev). Nothing live changes.',
   },
-  development: {
-    label: 'Edit in Studio and the API',
-    description:
-      'Save, activate and restore workflow versions, and change how agents run (models, triggers, templates, email), directly without a repository deploy.',
-  },
   trackedBranch: {
     label: 'Deploy main',
     description:
@@ -165,7 +156,6 @@ export const DEPLOY_RULE_SUBJECT_COPY: Record<DeployRuleSubject, string> = {
 export const DeployRightsSchema = z
   .object({
     previews: z.boolean(),
-    development: z.boolean(),
     trackedBranch: z.boolean(),
     anyCommit: z.boolean(),
     promote: z.boolean(),

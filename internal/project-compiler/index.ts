@@ -53,6 +53,7 @@ export {
   bundleSource,
   compileWorkflowFolder,
   compilerEnv,
+  declarationLine,
   displayPath,
   evaluateDefaultExport,
   formatBuildMessages,
@@ -68,6 +69,7 @@ export {
   type CompiledFolder,
   type SourceBundle,
 } from './compile';
+export { compileAgentsLocally, type LocalAgent } from './compile-agents';
 export {
   automationFiles,
   discoverProject,
@@ -88,8 +90,9 @@ export {
   projectFilePathProblem,
   projectFileProblems,
   readProjectText,
-  withAgentFolderId,
+  withAgentName,
   workflowSkillProblems,
+  type PlatformCompiledAgent,
   type ProjectBuildOptions,
   type ProjectBuildResult,
 } from './project-build';
@@ -116,8 +119,26 @@ export {
 } from './typecheck';
 export { ENV_TYPES_FILE, projectEnvTypes, writeProjectEnvTypes } from './types';
 export {
+  addressesOf,
+  readAgentValues,
+  writeAgentSettings,
+  type AgentAddress,
+  type AgentField,
+  type AgentSettingsEdit,
+  type AgentValues,
+} from './upgrade-agent-settings';
+export {
   upgradeInstructionsAndFiles,
   upgradeProjectInstructionsAndFiles,
   type InstructionsFilesUpgrade,
 } from './upgrade-instructions-files';
+export {
+  SDK_1_1,
+  upgradeOneShape,
+  upgradePackageJson,
+  upgradeProjectOneShape,
+  type OneShapeUpgrade,
+  type ProjectOneShapeUpgrade,
+} from './upgrade-one-shape';
+export { gitFiles, upgradeProject, type ProjectUpgrade } from './upgrade-project';
 export { COMPILER_VERSION } from './version';

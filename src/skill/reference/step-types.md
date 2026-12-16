@@ -1,10 +1,11 @@
 # Step types
 
-SDK 1.0.0 workflows (`<name>/workflow.ts`: the folder's name is the workflow's name) have **24 step types**. Names follow one rule: what the
-engine does itself is one word (`code`, `review`, `wait`, `fail`); a platform service is `family.verb` in
-camelCase (`ai.extract`, `file.fillTemplate`, `http.request`). A setting that takes a file is `file` (or
-`files`, `archive`), one that takes the output of `ai.parse` is `document`, one that takes a string is `text`.
-No setting is called `input`.
+The `@eigenpal/automations` SDK offers **24 step types**. Built-in steps have one-word names
+(`code`, `review`, `wait`, `fail`). Platform services use `family.verb` in camelCase
+(`ai.extract`, `file.fillTemplate`, `http.request`).
+
+Set the options for each step in its `input` callback. Use `file`, `files` or `archive` for files,
+`document` for the output of `ai.parse` and `text` for a string.
 
 ```ts
 .step({
@@ -24,7 +25,7 @@ a type does not have is a type error on that setting. Flow control is not a step
 `chunkText` and `regexExtract` from `@eigenpal/automations/helpers` replace the chunker and regex steps inside
 a `code` step.
 
-## When to reach for what (SDK 1.0.0)
+## Choose a step
 
 | Use case | Step |
 | --- | --- |
@@ -48,7 +49,7 @@ a `code` step.
 | Another workflow or an agent | `.invoke({ id, workflow \| agent, input })`; a workflow gives `{ output, files }` |
 
 <!-- GENERATED:STEP_CATALOG START -->
-## SDK 1.0.0 catalog
+## SDK step catalog
 
 <!-- Generated from packages/automations/scripts/step-catalog.generated.json (the SDK registry). Do not hand-edit between the GENERATED fences: run `bun run --cwd packages/cli generate:skill`. -->
 

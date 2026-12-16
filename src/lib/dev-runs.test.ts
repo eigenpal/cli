@@ -24,8 +24,8 @@ describe('eigenpal dev run follower', () => {
       },
     };
     const sessions = [
-      automation('loan-intake', 'workflows.wf_abc@0.0.1794400000000'),
-      automation('triage', 'agents.triage@abc123', 'agent'),
+      automation('loan-intake', 'wf_abcxxxxxxxxxxxxxxxxxx@0.0.1794400000000'),
+      automation('triage', 'agent_triage@abc123', 'agent'),
       automation('broken', null),
     ];
     const follower = createDevRunFollower(client as never, () => sessions, '2026-01-01T00:00:00Z');

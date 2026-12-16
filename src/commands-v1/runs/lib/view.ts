@@ -11,7 +11,7 @@ import {
   type RunState,
   type StepWait,
 } from '@eigenpal/types';
-import { studioUrl } from '../../../lib/studio-url';
+import { automationUrl, studioUrl } from '../../../lib/studio-url';
 
 export type { RunState };
 
@@ -814,20 +814,23 @@ export interface ExperimentContext {
   baseUrl: string;
   project: string | null;
   automation: string | null;
-  /** Studio path segment: `workflows/<workflow id>` or `agents/<slug>`, when known. */
-  studioPath?: string | null;
+  /** Studio has a page for the automation: false for a workflow that only ever ran as a draft. */
+  hasPage?: boolean;
   /** The file an evaluator goes in (`workflow.ts` or `agent.ts`), relative to here, in a clone. */
   evaluatorFile?: string | null;
 }
 
 export function experimentUrl(ctx: ExperimentContext, id: string): string {
-  return ctx.studioPath
-    ? studioUrl(
-        ctx.baseUrl,
-        ctx.project,
-        `/${ctx.studioPath}/evals/experiments/${encodeURIComponent(id)}`
-      )
-    : studioUrl(ctx.baseUrl, ctx.project, `/runs?experiment=${encodeURIComponent(id)}`);
+  const page =
+    ctx.hasPage && ctx.automation
+      ? automationUrl(
+          ctx.baseUrl,
+          ctx.project,
+          ctx.automation,
+          `/evals/experiments/${encodeURIComponent(id)}`
+        )
+      : null;
+  return page ?? studioUrl(ctx.baseUrl, ctx.project, `/runs?experiment=${encodeURIComponent(id)}`);
 }
 
 /** Counts of an experiment: passed, failed (failed and errored examples), total. */
@@ -867,18 +870,9 @@ function versionLabel(version: string | null): string | null {
   return version && isDevDraftVersion(version) ? 'draft' : version;
 }
 
-/** An example's name as people know it: a suite case by its id (its folder name), a dataset example by its folder. */
-export function exampleName(ref: string | null): string | null {
-  if (!ref) return null;
-  let name = ref;
-  if (ref.startsWith('name:')) {
-    try {
-      name = decodeURIComponent(ref.slice('name:'.length));
-    } catch {
-      name = ref.slice('name:'.length);
-    }
-  }
-  return caseIdOfExample(name) ?? name;
+/** An example's name as people know it: its folder, without the digest a draft's copy carries in front. */
+export function exampleName(name: string | null): string | null {
+  return name && (caseIdOfExample(name) ?? name);
 }
 
 interface EvaluatorResult {
@@ -1038,7 +1032,7 @@ export function experimentExamples(
     // not an error. Older servers answer `errored` for it.
     const outcome = runStatus === 'cancelled' && reported !== 'passed' ? 'cancelled' : reported;
     return {
-      name: exampleName(str(run.exampleName) ?? str(run.exampleId)),
+      name: exampleName(str(run.example)),
       outcome,
       runId: id,
       runStatus,

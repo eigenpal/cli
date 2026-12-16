@@ -10,7 +10,7 @@ function fakeClient(existingId?: string) {
       post: async (path: string, body?: unknown) => {
         posts.push({ path, body: body as Record<string, unknown> });
         return {
-          id: 'wf_private',
+          id: 'wf_privatexxxxxxxxxxxxxx',
           version: (body as { version: string }).version,
           created: !existingId,
           buildWaitMs: 41_000,
@@ -25,7 +25,7 @@ const source = { commit: 'c'.repeat(40), branch: 'eigenpal-dev/ann-0123456789ab'
 
 describe('workflow dev drafts', () => {
   test('an existing live workflow is never looked up or mutated when syncing its private preview', async () => {
-    const { client, posts } = fakeClient('wf_live');
+    const { client, posts } = fakeClient('wf_livexxxxxxxxxxxxxxxxx');
     const draft = await uploadWorkflowDraft(client, 'loan-intake', source, 1793780067123);
 
     expect(posts).toHaveLength(1);
@@ -36,9 +36,8 @@ describe('workflow dev drafts', () => {
     expect(posts[0]!.body.source).toEqual(source);
     expect(posts[0]!.body.yaml).toBeUndefined();
     expect(draft).toEqual({
-      workflowId: 'wf_private',
       version: '0.0.1793780067123',
-      target: 'workflows.wf_private@0.0.1793780067123',
+      target: 'wf_privatexxxxxxxxxxxxxx@0.0.1793780067123',
       created: false,
       reused: false,
       // The build's wait for a worker and a sandbox, which the run record counts as queued.
@@ -51,23 +50,27 @@ describe('workflow dev drafts', () => {
     const draft = await uploadWorkflowDraft(client, 'kyc-check', source, 1793780067123);
     expect(posts[0]!.path).toBe('/api/workflow-drafts?reuse=1');
     expect(draft.created).toBe(true);
-    expect(draft.target).toBe('workflows.wf_private@0.0.1793780067123');
+    expect(draft.target).toBe('wf_privatexxxxxxxxxxxxxx@0.0.1793780067123');
   });
 
   test('unchanged source reuses the draft the server answers with', async () => {
     const client = {
       get: async () => ({ data: [] }),
-      post: async () => ({ id: 'wf_private', version: '0.0.1793780000000', reused: true }),
+      post: async () => ({
+        id: 'wf_privatexxxxxxxxxxxxxx',
+        version: '0.0.1793780000000',
+        reused: true,
+      }),
     };
     const draft = await uploadWorkflowDraft(client, 'kyc-check', source, 1793780067123);
     expect(draft.version).toBe('0.0.1793780000000');
-    expect(draft.target).toBe('workflows.wf_private@0.0.1793780000000');
+    expect(draft.target).toBe('wf_privatexxxxxxxxxxxxxx@0.0.1793780000000');
   });
 
   test('a different version without reuse is refused', async () => {
     const client = {
       get: async () => ({ data: [] }),
-      post: async () => ({ id: 'wf_private', version: '0.0.1793780000000' }),
+      post: async () => ({ id: 'wf_privatexxxxxxxxxxxxxx', version: '0.0.1793780000000' }),
     };
     await expect(uploadWorkflowDraft(client, 'kyc-check', source, 1793780067123)).rejects.toThrow(
       'matching version'

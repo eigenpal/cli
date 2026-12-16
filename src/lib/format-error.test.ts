@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { toCliError } from '../kernel/errors';
 import { ApiClient, ApiError } from './client';
 import { isConnectionFailure, UnreachableError } from './format-error';
+import { WorkflowSourceError } from './workflow-source';
 
 describe('isConnectionFailure', () => {
   const refused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9999'), {
@@ -18,6 +19,15 @@ describe('isConnectionFailure', () => {
   ])('%s: %p', (_, err, expected) => {
     expect(isConnectionFailure(err)).toBe(expected);
   });
+});
+
+test("a failed install is the project's, whatever npm's output says about a registry", () => {
+  const error = new WorkflowSourceError(
+    '`npm ci` failed in the project.\nnpm error code ECONNREFUSED\nnpm error connect ECONNREFUSED 127.0.0.1:4873'
+  );
+  const cli = toCliError(error);
+  expect(cli.code).toBe('check_failed');
+  expect(cli.message).toBe(error.message);
 });
 
 describe('a request that gets no answer names the URL it tried', () => {

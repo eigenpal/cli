@@ -70,12 +70,11 @@ export const createEvalTest = <D extends EvalDefinition>(
     throw new Error('Evals require a workflow or agent');
   const cwd = options.cwd ?? process.cwd();
   const timeout = positive(options.timeout ?? 120_000, 'timeout');
-  const target = `${definition.kind === 'workflow' ? 'workflows' : 'agents'}.${name}`;
   // One immutable draft per test file, including local agent dependencies.
   let prepared: Promise<string> | undefined;
   return base.extend({
     run: async ({ task, signal }, use) => {
-      prepared ??= cliJson(sibling('./eval-prepare.js'), [target], cwd, timeout).then(
+      prepared ??= cliJson(sibling('./eval-prepare.js'), [name], cwd, timeout).then(
         (value) => (value as { target: string }).target
       );
       const pinned = await prepared;

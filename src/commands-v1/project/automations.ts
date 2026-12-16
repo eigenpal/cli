@@ -1,5 +1,4 @@
 import type { DiscoveredAutomation } from '@eigenpal/types';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pc from 'picocolors';
 import {
@@ -15,6 +14,8 @@ import {
   type HandlerContext,
   type ResolvedContext,
 } from '../../kernel';
+import { agentErrorText, buildLocalAgents } from '../../lib/agent-build';
+import { isAutomationId } from '../../lib/automation-id';
 import { fieldsFromJsonSchema, inputTypeLabel, type InputField } from '../../lib/automation-inputs';
 import { ApiError, type ApiClient } from '../../lib/client';
 import {
@@ -26,12 +27,9 @@ import {
   resolveLocalAutomation,
   type RepoContext,
 } from '../../lib/local-automations';
-import { studioUrl } from '../../lib/studio-url';
-import {
-  buildLocalWorkflows,
-  invokedWorkflows,
-  type WorkflowManifest,
-} from '../../lib/workflow-build';
+import { automationUrl } from '../../lib/studio-url';
+import { buildLocalWorkflows, invokedNames, type WorkflowManifest } from '../../lib/workflow-build';
+import { nameOfAutomationRef } from '../runs/lib/start';
 import { datasetExamples } from './lib/local';
 
 /** State against what is live (the tracked branch): CLI_SPEC 2.2. */
@@ -145,12 +143,17 @@ async function listLocal(ctx: HandlerContext, repo: RepoContext): Promise<void> 
   const slug = await linkedSlug(repo);
   progress(`Building ${repo.automations.length} automations...`);
   const build = await buildLocalWorkflows(repo);
+  const agents = await buildLocalAgents(repo);
   const items: ListedAutomation[] = [];
   for (const automation of repo.automations) {
-    const error =
-      automation.kind === 'workflow' && !build.manifests.has(automation.name)
-        ? (build.errors.get(automation.name) ?? `${automation.name} did not build`)
-        : null;
+    const agent = agents.get(automation.name);
+    const error = agent
+      ? agent.ok
+        ? null
+        : agentErrorText(agent)
+      : build.manifests.has(automation.name)
+        ? null
+        : (build.errors.get(automation.name) ?? `${automation.name} did not build`);
     items.push({
       name: automation.name,
       kind: automation.kind,
@@ -160,7 +163,11 @@ async function listLocal(ctx: HandlerContext, repo: RepoContext): Promise<void> 
         ? 'does_not_build'
         : localState(repo, automation, [
             automation.dir,
-            ...(automation.kind === 'workflow' ? (build.filesOf.get(automation.name) ?? []) : []),
+            ...(agent
+              ? agent.ok
+                ? agent.projectFiles
+                : []
+              : (build.filesOf.get(automation.name) ?? [])),
           ]),
       examples: datasetExamples(repo.root, automation).length,
       error: error ? error.split('\n')[0]! : null,
@@ -205,7 +212,6 @@ type LiveRow = {
   kind?: string;
   /** The folder name. */
   name?: string;
-  title?: string | null;
   /** `archived`: the live build no longer contains it (its folder was removed), so it does not run. */
   status?: string;
 };
@@ -217,8 +223,8 @@ const LIVE_MAX = 2000;
 async function listLive(ctx: HandlerContext): Promise<void> {
   const resolved = await resolveContext(ctx, { needProject: true });
   const project = resolved.project!;
-  // A row without a name of its own is a branch preview's placeholder, nothing a user runs:
-  // read every page, keep the named rows, then page through those.
+  // A row named by its id is a branch preview's placeholder, nothing a user runs: read every page,
+  // keep the named rows, then page through those.
   const named: ListedAutomation[] = [];
   let cursor: string | null = null;
   for (let read = 0; read < LIVE_MAX; read += LIVE_PAGE) {
@@ -229,7 +235,7 @@ async function listLive(ctx: HandlerContext): Promise<void> {
     })) as { data?: LiveRow[]; nextCursor?: string | null };
     const rows = body.data ?? [];
     for (const row of rows)
-      if (row.name && row.status !== 'archived' && (row.title || row.name !== row.id))
+      if (row.name && row.status !== 'archived' && row.name !== row.id)
         named.push({
           name: row.name,
           kind: row.kind === 'agent' ? 'agent' : 'workflow',
@@ -257,10 +263,7 @@ async function listLive(ctx: HandlerContext): Promise<void> {
 
 function liveUrl(resolved: ResolvedContext, row: LiveRow): string | null {
   const project = resolved.project?.slug ?? resolved.project?.ref ?? null;
-  if (row.kind === 'agent' && row.name)
-    return studioUrl(resolved.baseUrl, project, `/agents/${row.name}`);
-  if (row.id) return studioUrl(resolved.baseUrl, project, `/workflows/${row.id}`);
-  return null;
+  return row.name ? automationUrl(resolved.baseUrl, project, row.name) : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -295,7 +298,7 @@ export const automationsGet = defineCommand({
   args: [
     {
       name: 'automation',
-      summary: 'Name or path of the automation; @live for what is live, not the local source',
+      summary: 'Name, path or id of the automation; @live for what is live, not the local source',
       required: true,
     },
   ],
@@ -330,8 +333,18 @@ export const automationsGet = defineCommand({
   handler: async (ctx) => {
     const text = String(ctx.args.automation);
     const at = text.indexOf('@');
-    const name = at > 0 ? text.slice(0, at) : text;
+    const given = at > 0 ? text.slice(0, at) : text;
     const version = at > 0 ? text.slice(at + 1) : null;
+    // An id of a live automation of this project is its name, so a clone shows its local source; any other id
+    // goes to the server as it is.
+    let name = given;
+    if (isAutomationId(given)) {
+      const named = await nameOfAutomationRef(
+        await resolveContext(ctx, { preferProject: true }),
+        given
+      );
+      name = named;
+    }
     if (version !== null && version !== 'live')
       throw new CliError(
         'invalid_value',
@@ -547,14 +560,7 @@ async function getLocal(
       hint: 'See the automations with `eigenpal automations list`, or the live ones with `eigenpal automations list --live`.',
       next: ['eigenpal automations list'],
     });
-  let config;
-  if (automation.kind === 'agent')
-    config = await resolveContext(ctx)
-      .then((r) => r.config)
-      .catch(() => undefined);
-  const detail = await localDetails(repo, automation, config);
-  // The server failed or cannot be reached: its own error (code, hint), not a build error.
-  if (detail.unavailable) throw detail.unavailable;
+  const detail = await localDetails(repo, automation);
   if (detail.error)
     throw new CliError(
       'build_failed',
@@ -566,7 +572,7 @@ async function getLocal(
     );
   const variables = await variableUses(
     ctx,
-    detail.manifest ? await variablesWithSubWorkflows(repo, detail.manifest) : []
+    detail.manifest ? await variablesWithSubWorkflows(repo, detail.manifest) : (detail.env ?? [])
   );
   const examples = datasetExamples(repo.root, automation);
   return {
@@ -576,12 +582,12 @@ async function getLocal(
     // The folder on disk: its files (workflow.ts, what it imports, dataset/) are there (T2 Sonnet R8).
     dir: join(repo.root, automation.dir),
     source: 'local',
-    description: detail.manifest?.description ?? detail.description ?? null,
-    inputs: detail.inputs === undefined ? null : toInputs(detail.inputSchema),
+    description: detail.description ?? null,
+    inputs: toInputs(detail.inputSchema),
     outputSchema: detail.outputSchema ?? null,
     variables,
     dataset: { examples: examples.length, names: examples },
-    evaluator: localEvaluator(repo.root, automation, detail.manifest),
+    evaluator: detail.evaluation !== undefined,
     example: exampleRun(automation.name, detail.inputSchema),
     exampleJson: exampleRunJson(automation.name, detail.inputSchema),
     url: null,
@@ -598,7 +604,7 @@ async function variablesWithSubWorkflows(
 ): Promise<string[]> {
   const names = new Set(manifest.env ?? []);
   const seen = new Set<string>();
-  let next = invokedWorkflows(manifest);
+  let next = invokedNames(manifest);
   while (next.length) {
     const local = next.filter(
       (name) =>
@@ -610,7 +616,7 @@ async function variablesWithSubWorkflows(
     next = [];
     for (const child of built.manifests.values()) {
       for (const variable of child.env ?? []) names.add(variable);
-      next.push(...invokedWorkflows(child));
+      next.push(...invokedNames(child));
     }
   }
   return [...names];
@@ -633,15 +639,29 @@ async function getLive(
   name: string,
   live: boolean
 ): Promise<Record<string, unknown>> {
-  const resolved = await resolveContext(ctx, { needProject: true });
   const slug = name.split('@')[0]!.split('/').pop()!;
-  const row = await fetchLive(resolved.client, slug, resolved.project!.ref);
+  // An id says its project.
+  const byId = isAutomationId(slug);
+  const resolved = await resolveContext(
+    ctx,
+    byId ? { preferProject: true } : { needProject: true }
+  );
+  const row = await fetchLive(resolved.client, slug, byId ? undefined : resolved.project!.ref);
+  const home =
+    resolved.project?.slug ??
+    resolved.project?.ref ??
+    (row as { project?: { slug?: string } } | null)?.project?.slug ??
+    '<project>';
   // An archived automation keeps its row, but the live build no longer contains it.
   if (!row || row.status === 'archived')
-    throw new CliError('not_found', `No live automation named ${slug} in this project.`, {
-      hint: 'See the live automations with `eigenpal automations list --live`.',
-      next: ['eigenpal automations list --live'],
-    });
+    throw new CliError(
+      'not_found',
+      `No live automation named ${slug}${byId ? '' : ' in this project'}.`,
+      {
+        hint: 'See the live automations with `eigenpal automations list --live`.',
+        next: ['eigenpal automations list --live'],
+      }
+    );
   const kind = row.kind === 'agent' ? 'agent' : 'workflow';
   const shown = row.name ?? slug;
   // @live from a clone of this project: its examples are counted there (b-sonnet R8 #12 said "- examples"
@@ -656,8 +676,8 @@ async function getLive(
     live
       ? `What is live${where} (@live), not the source in this folder.`
       : resolved.root
-        ? `What is live${where}: this folder is a clone of another project, so its source is not shown. To change ${shown}, work in a clone of ${resolved.project!.slug ?? resolved.project!.ref}.`
-        : `What is live${where}, not a draft: there is no project folder here. To change ${shown}, run \`eigenpal clone ${resolved.project!.slug ?? resolved.project!.ref}\`, cd into its path and edit there; \`eigenpal run ${shown}\` in that folder runs your change as a draft.`
+        ? `What is live${where}: this folder is a clone of another project, so its source is not shown. To change ${shown}, work in a clone of ${home}.`
+        : `What is live${where}, not a draft: there is no project folder here. To change ${shown}, run \`eigenpal clone ${home}\`, cd into its path and edit there; \`eigenpal run ${shown}\` in that folder runs your change as a draft.`
   } ${cloneExamples ? 'Dataset examples are counted in this clone; what is live may hold others.' : COUNTS_RULE_LIVE}`;
   return {
     name: shown,
@@ -681,28 +701,6 @@ async function getLive(
   };
 }
 
-/**
- * Whether the local automation has an evaluator (F12): its manifest's evaluation plan, else (an agent, whose
- * manifest the server compiles) a `.defineEvaluator(` call in its file.
- */
-function localEvaluator(
-  root: string,
-  automation: { dir: string; kind: string },
-  manifest: { evaluation?: unknown } | undefined
-): boolean {
-  if (manifest && automation.kind === 'workflow') return manifest.evaluation != null;
-  try {
-    const file = join(
-      root,
-      automation.dir,
-      automation.kind === 'agent' ? 'agent.ts' : 'workflow.ts'
-    );
-    return /\.defineEvaluator\s*\(/.test(readFileSync(file, 'utf8'));
-  } catch {
-    return false;
-  }
-}
-
 /** Whether what is live has an evaluator: its evaluation plan or evaluator YAML; null when it cannot say. */
 async function liveEvaluator(client: ApiClient, id: string | undefined): Promise<boolean | null> {
   if (!id) return null;
@@ -720,12 +718,13 @@ async function liveEvaluator(client: ApiClient, id: string | undefined): Promise
 async function fetchLive(
   client: ApiClient,
   slug: string,
-  project: string
+  project: string | undefined
 ): Promise<LiveAutomation | null> {
   try {
-    return (await client.get(`/v1/automations/${encodeURIComponent(slug)}`, {
-      project,
-    })) as LiveAutomation;
+    return (await client.get(
+      `/v1/automations/${encodeURIComponent(slug)}`,
+      project ? { project } : undefined
+    )) as LiveAutomation;
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) return null;
     throw err;
@@ -740,16 +739,7 @@ function renderAutomation(r: Record<string, unknown>): string {
   if (r.description) lines.push(String(r.description));
   const inputs = r.inputs as AutomationInput[] | null;
   lines.push('', pc.bold('Inputs'));
-  if (inputs === null)
-    lines.push(
-      pc.dim(
-        r.kind === 'agent'
-          ? r.source === 'live'
-            ? `  not known: this server does not say. The fields are the inputSchema of agents/${String(r.name)}/agent.ts; pass them as one JSON document: eigenpal run ${String(r.name)}@live --input '<json>'`
-            : '  unknown: sign in to compile agents (eigenpal auth login)'
-          : '  not known: this server does not say'
-      )
-    );
+  if (inputs === null) lines.push(pc.dim('  not known: this server does not say'));
   else if (inputs.length === 0) lines.push(pc.dim('  none'));
   for (const input of inputs ?? [])
     lines.push(

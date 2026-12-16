@@ -17,8 +17,7 @@ describe('experiment output comparison', () => {
       rowsA: [
         {
           executionId: 'run_a1',
-          exampleId: 'evx_1',
-          exampleName: 'invoice',
+          example: 'invoice',
           status: 'succeeded',
           error: null,
           output: { subjects: [{ name: 'A', score: 1 }], nullable: null },
@@ -27,8 +26,7 @@ describe('experiment output comparison', () => {
       rowsB: [
         {
           executionId: 'run_b1',
-          exampleId: 'evx_1',
-          exampleName: 'invoice',
+          example: 'invoice',
           status: 'succeeded',
           error: null,
           output: { subjects: [{ name: 'B', score: 1 }], nullable: 'now-set' },
@@ -48,7 +46,7 @@ describe('experiment output comparison', () => {
       async get(path: string) {
         if (path === '/v1/experiments/evb_a') return { automationId: 'auto_1' };
         if (path === '/v1/automations/auto_1/experiments/evb_a') {
-          return { runs: [{ id: 'run_a1', exampleName: 'invoice' }] };
+          return { runs: [{ id: 'run_a1', example: 'invoice' }] };
         }
         if (path === '/v1/runs/run_a1') {
           return {
@@ -64,8 +62,7 @@ describe('experiment output comparison', () => {
     expect(result.rows).toEqual([
       {
         executionId: 'run_a1',
-        exampleId: null,
-        exampleName: 'invoice',
+        example: 'invoice',
         status: 'failed',
         error: { message: 'unable to fetch document' },
         output: undefined,
@@ -77,8 +74,7 @@ describe('experiment output comparison', () => {
   test('two runs that failed the same way are identical, a different failure is not', () => {
     const failed = (executionId: string, message: string) => ({
       executionId,
-      exampleId: 'evx_1',
-      exampleName: 'not-a-contract',
+      example: 'not-a-contract',
       status: 'failed',
       error: { code: 'workflow_rejected', message, statusCode: 422, retryable: false },
       output: undefined,
@@ -106,8 +102,7 @@ describe('experiment output comparison', () => {
       rowsA: [
         {
           executionId: 'run_a1',
-          exampleId: 'evx_1',
-          exampleName: 'invoice',
+          example: 'invoice',
           status: 'failed',
           error: 'unable to fetch document',
           output: undefined,
@@ -116,8 +111,7 @@ describe('experiment output comparison', () => {
       rowsB: [
         {
           executionId: 'run_b1',
-          exampleId: 'evx_1',
-          exampleName: 'invoice',
+          example: 'invoice',
           status: 'succeeded',
           error: null,
           output: undefined,
@@ -150,13 +144,8 @@ describe('experiment output comparison', () => {
   });
 });
 
-function row(
-  example: string,
-  evaluator: string,
-  score: number | null,
-  exampleId: string | null = example
-): CompareInputRow {
-  return { exampleId, exampleName: example, evaluatorName: evaluator, score };
+function row(example: string, evaluator: string, score: number | null): CompareInputRow {
+  return { example, evaluatorName: evaluator, score };
 }
 
 describe('buildBatchDiff', () => {
@@ -366,22 +355,20 @@ describe('buildBatchDiff', () => {
     ]);
   });
 
-  test('falls back to exampleId when name is missing, "(unknown)" when both are null', () => {
+  test('a row without an example is "(unknown)"', () => {
+    const rows = [
+      { example: 'ex-1', evaluatorName: 'ev', score: 0.5 },
+      { example: null, evaluatorName: 'ev', score: 0.3 },
+    ];
     const diff = buildBatchDiff({
       batchIdA: 'evb_a',
       batchIdB: 'evb_b',
-      rowsA: [
-        { exampleId: 'evx_111', exampleName: null, evaluatorName: 'ev', score: 0.5 },
-        { exampleId: null, exampleName: null, evaluatorName: 'ev', score: 0.3 },
-      ],
-      rowsB: [
-        { exampleId: 'evx_111', exampleName: null, evaluatorName: 'ev', score: 0.5 },
-        { exampleId: null, exampleName: null, evaluatorName: 'ev', score: 0.3 },
-      ],
+      rowsA: rows,
+      rowsB: rows,
       sort: 'name',
       regressionThreshold: 0.05,
     });
-    expect(diff.rows.map((r) => r.example).sort()).toEqual(['(unknown)', 'evx_111']);
+    expect(diff.rows.map((r) => r.example).sort()).toEqual(['(unknown)', 'ex-1']);
   });
 });
 

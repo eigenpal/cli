@@ -89,10 +89,7 @@ export const WebhookRunNamesSchema = z.object({
   project: z.string().min(1),
   /** The automation's name within the project. */
   automation: z.string().min(1),
-  /**
-   * The release number the run used (`X.Y.Z`). With no release: an agent run
-   * carries what it asked for (`live`, a commit), a workflow run null.
-   */
+  /** The release number the run used (`X.Y.Z`), or null when what ran has no release. */
   version: z.string().nullable(),
 });
 

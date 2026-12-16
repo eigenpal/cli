@@ -7,7 +7,7 @@ import { fieldPointer } from './lib/reviews';
 const SUMMARY = {
   id: 'hrt_1',
   runId: 'run_1',
-  automationId: 'wf_1',
+  automationId: 'wf_1xxxxxxxxxxxxxxxxxxxx',
   automationName: 'payment-review',
   project: { id: 'prj_1', slug: 'finance-ops' },
   sourceKind: 'workflow_step',
@@ -67,7 +67,9 @@ afterEach(() => server?.close());
 describe('reviews list', () => {
   test('pages the queue with an opaque cursor and filters by automation and age', async () => {
     server = fakeServer({
-      'GET /v1/automations': () => ({ data: [{ id: 'wf_1', name: 'payment-review' }] }),
+      'GET /v1/automations': () => ({
+        data: [{ id: 'wf_1xxxxxxxxxxxxxxxxxxxx', name: 'payment-review' }],
+      }),
       'GET /v1/reviews': () => ({ data: [SUMMARY], nextCursor: 'srv_2' }),
     });
     const r = await server.run([
@@ -84,13 +86,27 @@ describe('reviews list', () => {
     const doc = r.doc() as { items: unknown[]; nextCursor: string };
     expect(doc).toMatchSnapshot();
     const call = server.calls.find((s) => s.path === '/v1/reviews')!;
-    expect(call.query.automationId).toBe('wf_1');
+    expect(call.query.automation).toBe('wf_1xxxxxxxxxxxxxxxxxxxx');
     expect(call.query.limit).toBe('5');
     expect(Date.parse(call.query.waitingBefore!)).toBeLessThan(Date.now() - 86_000_000);
 
     const next = await server.run(['reviews', 'list', '--cursor', doc.nextCursor]);
     expect(next.exitCode).toBe(0);
     expect(server.calls.at(-1)!.query.cursor).toBe('srv_2');
+  });
+
+  test.each([
+    ['an agent of 1.0', 'awf_Wq3nB8sT1xYz0LmKp7RcD'],
+    ['an agent', 'agent_Wq3nB8sT1xYz0LmKp7RcD'],
+    ['a workflow', 'wf_AH9soXr2Aq4firaYWGkS_'],
+  ])('--automation takes the id of %s as it is', async (_kind, id) => {
+    server = fakeServer({
+      'GET /v1/automations': () => ({ data: [] }),
+      'GET /v1/reviews': () => ({ data: [SUMMARY], nextCursor: null }),
+    });
+    const r = await server.run(['reviews', 'list', '--automation', id]);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(server.calls.find((s) => s.path === '/v1/reviews')!.query.automation).toBe(id);
   });
 
   test('a draft run is marked in the CASE column and tasks carry their run start', async () => {

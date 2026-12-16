@@ -9,12 +9,13 @@
  * locked  : the file runs; Studio shows that part read-only ("Defined in code").
  */
 import {
-  AUTOMATION_KINDS,
   FILE_TEMPLATE_HOW,
   instructionsFileProblem,
+  isAgentIdRef,
   isProjectFileImport,
   isSkillEntry,
   isVersionRowId,
+  isWorkflowIdRef,
   parseFileTemplateReference,
   parseWorkflowVersionSelector,
   TEMPLATE_FILE,
@@ -22,8 +23,8 @@ import {
   versionSelectorProblem,
   type AutomationKind,
 } from '@eigenpal/types';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import ts from 'typescript-api';
 import { findProjectRoot } from '../boundary';
 import { automationFiles } from '../discover';
@@ -69,28 +70,15 @@ const discovered = new Map<string, { at: number; files: Record<string, string> }
 /**
  * The automations of one kind in the project a workflow file is in, name to file: every one of the project
  * (the folder above with `eigenpal.config.ts`), wherever its folder is. A file outside a project (the
- * migration's virtual paths) sees only the old layout around it, `<root>/workflows/<id>/workflow.ts`, so a
- * check never walks an unrelated folder.
+ * migration's virtual paths) has none to compare with, so a check never walks an unrelated folder.
  */
 function automationsOf(file: string, kind: AutomationKind): Record<string, string> {
   const project = findProjectRoot(file);
-  const key = `${kind}:${project ?? ''}:${project ? '' : resolve(file)}`;
+  if (!project) return {};
+  const key = `${kind}:${project}`;
   const hit = discovered.get(key);
   if (hit && Date.now() - hit.at < DISCOVERY_TTL_MS) return hit.files;
-  let files: Record<string, string>;
-  if (project) files = automationFiles(project, kind);
-  else {
-    const dir = join(dirname(dirname(dirname(resolve(file)))), AUTOMATION_KINDS[kind].root);
-    const entry = AUTOMATION_KINDS[kind].file;
-    files = existsSync(dir)
-      ? Object.fromEntries(
-          readdirSync(dir)
-            .filter((name) => existsSync(join(dir, name, entry)))
-            .sort()
-            .map((name) => [name, join(dir, name, entry)])
-        )
-      : {};
-  }
+  const files = automationFiles(project, kind);
   discovered.set(key, { at: Date.now(), files });
   return files;
 }
@@ -473,7 +461,7 @@ export function check(source: string, file = 'workflow.ts'): Finding[] {
   };
 
   /**
-   * `file.fillTemplate` takes a .docx or .xlsx file of the project, imported. A string is no reference (slugs
+   * `file.fillTemplate` takes a .docx or .xlsx file of the project, imported. A string is no reference (names
    * and paths are gone); an id of the old templates table still runs and is reported.
    */
   function fileTemplate(id: string, given: ts.ObjectLiteralExpression | undefined): void {
@@ -959,21 +947,25 @@ export function check(source: string, file = 'workflow.ts'): Finding[] {
     const agentNode = prop(o, 'agent');
     if (u.version !== undefined) {
       const at: ts.Node | number = versionNode ?? agentNode ?? w ?? o ?? 0;
-      const otherProject = !agentNode && !!x && !ts.isIdentifier(x) && !!u.target?.includes('/');
-      const slug = u.target?.replace(/^agents\./, '');
-      // Also `agent: 'reviewer@3'`, what the 0.25 converter wrote: old agents.<name>@ tags are not
-      // versions since project releases, so such a pin finds nothing.
+      // A workflow named by its id also runs as a child run: its code is not part of this build.
+      const otherProject =
+        !agentNode &&
+        !!x &&
+        !ts.isIdentifier(x) &&
+        !!u.target &&
+        (u.target.includes('/') ||
+          (isWorkflowIdRef(u.target) && !(u.target in automationsOf(file, 'workflow'))));
       if (agentNode)
         add(
           at,
           'invoke-pin',
-          `"${u.id}" runs the agent "${slug}" at version ${u.version}. An agent of this project always runs this commit's version: the project is built and versioned as a whole. Remove the version.`
+          `"${u.id}" runs the agent "${u.target}" at version ${u.version}. An agent of this project always runs this commit's version: the project is built and versioned as a whole. Remove the version.`
         );
       else if (!otherProject)
         add(
           at,
           'invoke-pin',
-          `"${u.id}" pins ${x && ts.isIdentifier(x) ? `the imported workflow ${x.text}` : `the workflow "${u.target}"`} to ${u.version}. A workflow of this project always runs this commit's version: the project is built and versioned as a whole. Remove the version; only a workflow of another project ('other-project/billing@^2') can be pinned.`
+          `"${u.id}" pins ${x && ts.isIdentifier(x) ? `the imported workflow ${x.text}` : `the workflow "${u.target}"`} to ${u.version}. A workflow of this project always runs this commit's version: the project is built and versioned as a whole. Remove the version; only a workflow of another project ('other-project/billing@^2') or one named by its id ('wf_...@^2') can be pinned.`
         );
       else if (isVersionRowId(u.version))
         add(
@@ -997,13 +989,17 @@ export function check(source: string, file = 'workflow.ts'): Finding[] {
         );
     }
     if (agentNode) {
-      const slug = u.target?.replace(/^agents\./, '').replace(/@.*$/, '');
-      const have = slug && !slug.startsWith('(') ? Object.keys(automationsOf(file, 'agent')) : [];
-      if (have.length && !have.includes(slug!))
+      const name = u.target;
+      // An id is checked when the project is built: the project's agents are known by name here.
+      const have =
+        name && !name.startsWith('(') && !isAgentIdRef(name)
+          ? Object.keys(automationsOf(file, 'agent'))
+          : [];
+      if (have.length && !have.includes(name!))
         add(
           agentNode,
           'invoke',
-          `"${u.id}" runs the agent "${slug}", and this project has no agent.ts in a folder named ${slug}. Its agents are: ${have.join(', ')}.`
+          `"${u.id}" runs the agent "${name}", and this project has no agent.ts in a folder named ${name}. Its agents are: ${have.join(', ')}.`
         );
       return;
     }
@@ -1025,13 +1021,16 @@ export function check(source: string, file = 'workflow.ts'): Finding[] {
       );
     const ids = Object.keys(workflows);
     const id = textOf(x) === undefined ? undefined : u.target;
-    if (id !== undefined && id.includes('/') && !child)
+    // A workflow of this project with that name wins over an id of the same form.
+    const elsewhere =
+      id !== undefined && (id.includes('/') || (isWorkflowIdRef(id) && !ids.includes(id)));
+    if (elsewhere && !child)
       add(
         x,
         'invoke',
-        `"${u.id}" runs "${id}", a workflow of another project. Its code is not part of this project, so it cannot run inline. Add mode: 'child'.`
+        `"${u.id}" runs "${id}", a workflow of another project or named by its id. Its code is not part of this build, so it cannot run inline. Add mode: 'child'.`
       );
-    else if (id !== undefined && !id.includes('/') && ids.length && !ids.includes(id))
+    else if (id !== undefined && !elsewhere && ids.length && !ids.includes(id))
       add(
         x,
         'invoke',

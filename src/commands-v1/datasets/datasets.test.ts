@@ -363,7 +363,7 @@ function runExample(name = 'run-exec_1'): Obj {
   return {
     run: {
       id: 'exec_1',
-      automation: { id: 'wf_1', name: 'payment-review', kind: 'workflow' },
+      automation: { id: 'wf_1xxxxxxxxxxxxxxxxxxxx', name: 'payment-review', kind: 'workflow' },
       state: 'succeeded',
     },
     name,
@@ -471,21 +471,6 @@ describe('eigenpal datasets add --from-run', () => {
     expect(outside.json<{ error: Obj }>().error.code).toBe('not_a_project');
   });
 
-  test("an agent's run named by its title finds the agent's folder by its name", async () => {
-    const { root } = project();
-    const run = runExample();
-    (run.run as Obj).automation = { id: 'awf_1', name: 'Payment review', kind: 'agent' };
-    run.files = [];
-    on('GET', '/v1/runs/exec_1/example', run);
-    on('GET', '/v1/automations/awf_1', { id: 'awf_1', kind: 'agent', name: 'payment-review' });
-    const r = await cli(['datasets', 'add', '--from-run', 'exec_1'], root);
-    expect(r.exitCode, r.stderr).toBe(0);
-    expect(r.json<Obj>()).toMatchObject({
-      automation: 'payment-review',
-      path: 'payments/payment-review/dataset/run-exec_1',
-    });
-  });
-
   test('refuses a file path from the server that leaves the example folder', async () => {
     const { root } = project();
     const evil = runExample();
@@ -501,7 +486,7 @@ describe('eigenpal datasets add --from-run', () => {
 function reviewDetail(extra: Obj = {}): Obj {
   return {
     id: 'dsr_1',
-    automationId: 'wf_1',
+    automationId: 'wf_1xxxxxxxxxxxxxxxxxxxx',
     title: 'Review the dataset of payment-review',
     instructions: null,
     focusFields: [{ path: 'total', reason: 'OCR misread' }],
@@ -572,14 +557,21 @@ function reviewDetail(extra: Obj = {}): Obj {
 }
 
 function reviewRoutes() {
-  on('GET', '/v1/automations/payment-review', { id: 'wf_1', name: 'payment-review' });
+  on('GET', '/v1/automations/payment-review', {
+    id: 'wf_1xxxxxxxxxxxxxxxxxxxx',
+    name: 'payment-review',
+  });
   on('GET', '/v1/dataset-review-requests', {
     data: [
       { ...reviewDetail(), items: undefined, events: undefined, automationName: 'payment-review' },
     ],
     total: 1,
   });
-  on('GET', '/v1/automations/wf_1/dataset-review-requests/dsr_1', reviewDetail());
+  on(
+    'GET',
+    '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset-review-requests/dsr_1',
+    reviewDetail()
+  );
 }
 
 describe('eigenpal datasets reviews', () => {
@@ -623,11 +615,11 @@ describe('eigenpal datasets reviews', () => {
   test('create sends the request with every example by default; a bad --note is exit 2', async () => {
     const { root } = project();
     reviewRoutes();
-    on('GET', '/v1/automations/payment-review/examples', {
+    on('GET', '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/examples', {
       data: [{ name: 'eur' }, { name: 'usd' }],
       total: 2,
     });
-    on('POST', '/v1/automations/payment-review/dataset-review-requests', (req) => ({
+    on('POST', '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset-review-requests', (req) => ({
       status: 201,
       body: reviewDetail({ exampleNames: (req.body as Obj).exampleNames }),
     }));
@@ -729,8 +721,12 @@ describe('eigenpal datasets reviews', () => {
       expect.objectContaining({ field: 'total', text: 'The run said 12.50' }),
     ]);
 
-    on('PATCH', '/v1/automations/wf_1/dataset-review-requests/dsr_1/items/dri_2', { item: {} });
-    on('GET', '/v1/automations/wf_1/dataset-review-requests/dsr_1/events', {
+    on(
+      'PATCH',
+      '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset-review-requests/dsr_1/items/dri_2',
+      { item: {} }
+    );
+    on('GET', '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset-review-requests/dsr_1/events', {
       data: [
         {
           id: 'dre_9',
@@ -781,7 +777,7 @@ describe('eigenpal datasets reviews', () => {
     reviewRoutes();
     on(
       'PATCH',
-      '/v1/automations/wf_1/dataset-review-requests/dsr_1',
+      '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset-review-requests/dsr_1',
       reviewDetail({ status: 'closed' })
     );
     const refused = await cli(['datasets', 'reviews', 'close', 'dsr_1'], root);
@@ -819,14 +815,14 @@ describe('the local dataset of eval (S7 draft dataset)', () => {
       'input/document/b.pdf': pointer('already on the server'),
     });
     let stored = false;
-    on('POST', '/v1/automations/wf_1/dataset/draft', () => ({
+    on('POST', '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset/draft', () => ({
       body: stored
         ? {
             ready: true,
             missing: [],
             examples: [
-              { name: 'eur', ref: 'id:ex_1' },
-              { name: 'usd', ref: 'id:ex_2' },
+              { name: 'eur', example: '0123456789ab-eur' },
+              { name: 'usd', example: '0123456789ab-usd' },
             ],
           }
         : {
@@ -840,7 +836,9 @@ describe('the local dataset of eval (S7 draft dataset)', () => {
                     href: `${baseUrl()}/lfs/objects/${sha(pdf)}`,
                     header: { 'x-signed': 'yes' },
                   },
-                  verify: { href: '/api/v1/automations/wf_1/dataset/draft/verify' },
+                  verify: {
+                    href: '/api/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset/draft/verify',
+                  },
                 },
               },
             ],
@@ -851,19 +849,20 @@ describe('the local dataset of eval (S7 draft dataset)', () => {
       stored = true;
       return { body: {} };
     });
-    on('POST', '/v1/automations/wf_1/dataset/draft/verify', { ok: true });
-    const refs = await localDatasetForEval({
+    on('POST', '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset/draft/verify', { ok: true });
+    const names = await localDatasetForEval({
       client: client(),
       resolved: {} as never,
       root,
       automation,
-      automationId: 'wf_1',
+      automationId: 'wf_1xxxxxxxxxxxxxxxxxxxx',
       sourceRef: 'draft-1',
       examples: ['eur', 'usd'],
     });
-    expect(refs).toEqual(['id:ex_1', 'id:ex_2']);
-    const manifest = calls().find((c) => c.path === '/v1/automations/wf_1/dataset/draft')!
-      .body as Obj;
+    expect(names).toEqual(['0123456789ab-eur', '0123456789ab-usd']);
+    const manifest = calls().find(
+      (c) => c.path === '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset/draft'
+    )!.body as Obj;
     expect(manifest.version).toBe('draft-1');
     expect((manifest.examples as Obj[]).map((e) => e.files)).toEqual([
       [{ role: 'input', path: 'document/a.pdf', oid: sha(pdf), size: pdf.length }],
@@ -877,7 +876,9 @@ describe('the local dataset of eval (S7 draft dataset)', () => {
       oid: sha(pdf),
       size: pdf.length,
     });
-    expect(calls().filter((c) => c.path === '/v1/automations/wf_1/dataset/draft')).toHaveLength(2);
+    expect(
+      calls().filter((c) => c.path === '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset/draft')
+    ).toHaveLength(2);
   });
 
   test('a pointer the server lacks is exit 5 with git lfs pull; a broken example fails; no route warns', async () => {
@@ -886,7 +887,7 @@ describe('the local dataset of eval (S7 draft dataset)', () => {
       'input.json': '{"amount":2,"document":{"$file":"input/document/b.pdf"}}\n',
       'input/document/b.pdf': pointer('not here'),
     });
-    on('POST', '/v1/automations/wf_1/dataset/draft', {
+    on('POST', '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset/draft', {
       ready: false,
       missing: [{ oid: sha('not here'), size: 8, actions: { upload: { href: '/x' } } }],
       examples: [],
@@ -896,7 +897,7 @@ describe('the local dataset of eval (S7 draft dataset)', () => {
       resolved: {} as never,
       root,
       automation,
-      automationId: 'wf_1',
+      automationId: 'wf_1xxxxxxxxxxxxxxxxxxxx',
       sourceRef: 'draft-1',
       examples: ['usd'],
     };
@@ -919,10 +920,10 @@ describe('the local dataset of eval (S7 draft dataset)', () => {
       'input/document/a.pdf': pdf,
     });
     let verified = false;
-    const verifyPath = '/api/v1/automations/wf_1/dataset/draft/objects';
-    on('POST', '/v1/automations/wf_1/dataset/draft', () => ({
+    const verifyPath = '/api/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset/draft/objects';
+    on('POST', '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset/draft', () => ({
       body: verified
-        ? { ready: true, missing: [], examples: [{ name: 'eur', ref: 'name:abc-eur' }] }
+        ? { ready: true, missing: [], examples: [{ name: 'eur', example: 'abc-eur' }] }
         : {
             ready: false,
             missing: [
@@ -942,34 +943,36 @@ describe('the local dataset of eval (S7 draft dataset)', () => {
       maxFileSizeBytes: 1024 * 1024,
     });
     on('POST', '/v1/files', { id: 'file_1', filename: 'a.pdf' });
-    on('POST', '/v1/automations/wf_1/dataset/draft/objects', () => {
+    on('POST', '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset/draft/objects', () => {
       verified = true;
       return { body: { oid: sha(pdf), size: pdf.length, stored: true } };
     });
-    const refs = await localDatasetForEval({
+    const names = await localDatasetForEval({
       client: client(),
       resolved: {} as never,
       root,
       automation,
-      automationId: 'wf_1',
+      automationId: 'wf_1xxxxxxxxxxxxxxxxxxxx',
       sourceRef: 'draft-1',
       examples: ['eur'],
     });
-    expect(refs).toEqual(['name:abc-eur']);
+    expect(names).toEqual(['abc-eur']);
     expect(calls().find((c) => c.path === '/v1/files/uploads')!.body).toMatchObject({
       filename: 'a.pdf',
       size: pdf.length,
       purpose: 'run_input',
     });
     expect(
-      calls().find((c) => c.path === '/v1/automations/wf_1/dataset/draft/objects')!.body
+      calls().find(
+        (c) => c.path === '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset/draft/objects'
+      )!.body
     ).toEqual({ oid: sha(pdf), size: pdf.length, fileId: 'file_1' });
   });
 
   test("the route's own 404 is an error, not an older server", async () => {
     const { root, automation } = project();
     example(root, 'usd', { 'input.json': '{"amount":2}\n' });
-    on('POST', '/v1/automations/wf_1/dataset/draft', () => ({
+    on('POST', '/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/dataset/draft', () => ({
       status: 404,
       body: {
         code: 'not_found',
@@ -983,7 +986,7 @@ describe('the local dataset of eval (S7 draft dataset)', () => {
         resolved: {} as never,
         root,
         automation,
-        automationId: 'wf_1',
+        automationId: 'wf_1xxxxxxxxxxxxxxxxxxxx',
         sourceRef: 'draft-1',
         examples: ['usd'],
       })

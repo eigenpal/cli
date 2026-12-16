@@ -96,6 +96,17 @@ function link(root: string, baseUrl: string) {
   );
 }
 
+const agentSource = (definition: string) =>
+  `import { createAgent } from '@eigenpal/automations';\nimport { z } from 'zod';\nvoid z;\nexport default ${definition};\n`;
+
+/** An agent beside the workflow, `contract-reviewer`. Returns its file. */
+function writeAgent(root: string, definition: string): string {
+  const file = join(root, 'contracts/contract-reviewer/agent.ts');
+  mkdirSync(join(root, 'contracts/contract-reviewer'), { recursive: true });
+  writeFileSync(file, agentSource(definition));
+  return file;
+}
+
 const signedOut = { EIGENPAL_API_KEY: undefined, EIGENPAL_BASE_URL: undefined };
 
 describe('eigenpal check', () => {
@@ -273,56 +284,6 @@ describe('eigenpal check', () => {
     ]);
   });
 
-  test('the load balancer answering 502 while an agent compiles: server_unavailable, never a compile error', async () => {
-    const { root } = project();
-    mkdirSync(join(root, 'contracts/contract-reviewer'), { recursive: true });
-    writeFileSync(
-      join(root, 'contracts/contract-reviewer/agent.ts'),
-      "import { createAgent } from '@eigenpal/automations';\n\nexport default createAgent({ title: 'Reviewer', instructions: 'Review.' });\n"
-    );
-    const s = Bun.serve({
-      hostname: '127.0.0.1',
-      port: 0,
-      fetch(request): Response {
-        const url = new URL(request.url);
-        if (url.pathname.endsWith('/v1/source/agent-definition'))
-          return new Response('<html><body>502 Bad Gateway</body></html>', {
-            status: 502,
-            headers: { 'content-type': 'text/html' },
-          });
-        if (url.pathname.endsWith('/v1/auth/check'))
-          return Response.json({
-            ok: true,
-            keyId: 'key_1',
-            organizationSlug: 'finance',
-            project: null,
-          });
-        return Response.json({ data: [] });
-      },
-    });
-    servers.push(s);
-    link(root, s.url.origin);
-    const r = await runInProcess(['check', '--no-json'], {
-      cwd: root,
-      env: { EIGENPAL_API_KEY: KEY, EIGENPAL_BASE_URL: s.url.origin, NO_COLOR: '1' },
-    });
-    expect(r.exitCode).toBe(1);
-    expect(r.stdout).toContain('(server_unavailable)');
-    expect(r.stdout).not.toContain('(compile)');
-    expect(r.stdout).toContain(
-      '1 of the 2 automations of the project. Not checked: contract-reviewer'
-    );
-    const doc = (
-      await runInProcess(['check'], {
-        cwd: root,
-        env: { EIGENPAL_API_KEY: KEY, EIGENPAL_BASE_URL: s.url.origin },
-      })
-    ).json<{ notChecked: string[]; diagnostics: Array<{ code: string; next: string[] }> }>();
-    expect(doc.notChecked).toEqual(['contract-reviewer']);
-    expect(doc.diagnostics.map((d) => d.code)).toEqual(['server_unavailable']);
-    expect(doc.diagnostics[0]!.next).toEqual(['eigenpal check']);
-  });
-
   test('--tests reports what the test script did', async () => {
     const { root } = project();
     writeFileSync(
@@ -361,87 +322,37 @@ describe('eigenpal check', () => {
     });
   });
 
-  test('an agent that could not be compiled: no tick on the headline, and why in plain words', async () => {
+  test('agents are compiled and checked signed out, and a broken one is an error at its line', async () => {
     const { root } = project();
-    mkdirSync(join(root, 'contracts/contract-reviewer'), { recursive: true });
-    writeFileSync(
-      join(root, 'contracts/contract-reviewer/agent.ts'),
-      "import { createAgent } from '@eigenpal/automations';\n\nexport default createAgent({ title: 'Reviewer', instructions: 'Review.' });\n"
-    );
-    const r = await runInProcess(['check', '--no-json'], {
-      cwd: root,
-      env: { ...signedOut, NO_COLOR: '1' },
+    const agent = writeAgent(root, "createAgent({ instructions: 'Review.' })");
+    const ok = await runInProcess(['check'], { cwd: root, env: signedOut });
+    expect(ok.exitCode, ok.stdout).toBe(0);
+    expect(ok.json()).toMatchObject({
+      automations: ['contract-reviewer', 'payment-review'],
+      diagnostics: [],
+      notChecked: [],
     });
-    expect(r.exitCode).toBe(0);
-    expect(r.stdout).not.toContain('✓ No errors');
-    expect(r.stdout).toContain(
-      '! Check incomplete: contract-reviewer was not checked (see above). No errors in the other 1 automation and the project-wide checks'
-    );
-    expect(r.stdout).toContain(
-      'agents compile on the EigenPal server, and this CLI is not signed in'
-    );
-    expect(r.stdout).not.toContain('Sign in to compile agents');
-  });
 
-  test('an agent in a folder linked to no project is compiled in the organization and checked', async () => {
-    // Dogfood R6 #10: before `projects create`, check skipped the agent (agent_not_linked) and said
-    // "No errors in 2 of the 3 automations"; creating the project then put the unchecked agent live.
-    const { root } = project();
-    mkdirSync(join(root, 'contracts/contract-reviewer'), { recursive: true });
-    writeFileSync(
-      join(root, 'contracts/contract-reviewer/agent.ts'),
-      "import { createAgent } from '@eigenpal/automations';\n\nexport default createAgent({ title: 'Reviewer', instructions: 'Review.' });\n"
-    );
-    let compileQuery = null as string | null;
-    let olderServer = false;
-    const s = Bun.serve({
-      hostname: '127.0.0.1',
-      port: 0,
-      fetch(request): Response {
-        const url = new URL(request.url);
-        if (url.pathname.endsWith('/v1/source/agent-definition')) {
-          compileQuery = url.search;
-          if (olderServer)
-            return Response.json(
-              { code: 'bad_request', message: 'Name a project. Pass project=<slug>.' },
-              { status: 400 }
-            );
-          return Response.json({
-            definition: {
-              schemaVersion: 1,
-              kind: 'agent',
-              manifest: { schemaVersion: 1, name: 'contract-reviewer' },
-              instructions: 'Review.',
-            },
-            sourceSha256: 'a'.repeat(64),
-          });
-        }
-        if (url.pathname.endsWith('/v1/auth/check'))
-          return Response.json({
-            ok: true,
-            keyId: 'key_1',
-            organizationSlug: 'finance',
-            project: null,
-          });
-        return Response.json({ data: [] });
-      },
-    });
-    servers.push(s);
-    const env = { EIGENPAL_API_KEY: KEY, EIGENPAL_BASE_URL: s.url.origin, NO_COLOR: '1' };
-    const r = await runInProcess(['check'], { cwd: root, env });
-    expect(r.exitCode, r.stdout).toBe(0);
-    const doc = r.json<{ notChecked: string[]; diagnostics: Array<{ code: string }> }>();
-    expect(compileQuery).toBe('');
-    expect(doc.notChecked).toEqual([]);
-    expect(doc.diagnostics.map((d) => d.code)).not.toContain('agent_not_linked');
+    writeFileSync(agent, agentSource('createAgent({\n  timeout: -1,\n})'));
+    const bad = await runInProcess(['check'], { cwd: root, env: signedOut });
+    expect(bad.exitCode).toBe(1);
+    expect(bad.json<{ diagnostics: unknown[] }>().diagnostics).toEqual([
+      expect.objectContaining({
+        severity: 'error',
+        automation: 'contract-reviewer',
+        file: 'contracts/contract-reviewer/agent.ts',
+        line: 4,
+        message: expect.stringContaining('timeout'),
+      }),
+    ]);
 
-    // A server that compiles agents only inside a project: the summary leads with what was skipped.
-    olderServer = true;
-    const older = await runInProcess(['check', '--no-json'], { cwd: root, env });
-    expect(older.exitCode).toBe(0);
-    expect(older.stdout).toContain('(agent_not_linked)');
-    expect(older.stdout).toContain('! Check incomplete: contract-reviewer was not checked');
-    expect(older.stdout).not.toMatch(/^. No errors in/m);
+    const list = await runInProcess(['automations', 'list'], { cwd: root, env: signedOut });
+    expect(list.exitCode, list.stderr).toBe(0);
+    expect(
+      list
+        .json<{ items: Array<{ name: string; state: string }> }>()
+        .items.map(({ name, state }) => [name, state])
+    ).toContainEqual(['contract-reviewer', 'does_not_build']);
   });
 
   // A broken resource no agent imports passed check, then the server build only warned and
@@ -892,7 +803,7 @@ describe('eigenpal automations', () => {
         const url = new URL(request.url);
         if (url.pathname.endsWith('/v1/automations/payment-review'))
           return Response.json({
-            id: 'wf_old',
+            id: 'wf_oldxxxxxxxxxxxxxxxxxx',
             kind: 'workflow',
             name: 'payment-review',
             status: 'archived',
@@ -901,17 +812,15 @@ describe('eigenpal automations', () => {
           return Response.json({
             data: [
               {
-                id: 'wf_new',
+                id: 'wf_newxxxxxxxxxxxxxxxxxx',
                 kind: 'workflow',
                 name: 'expense-audit',
-                title: 'Expense audit',
                 status: 'active',
               },
               {
-                id: 'wf_old',
+                id: 'wf_oldxxxxxxxxxxxxxxxxxx',
                 kind: 'workflow',
                 name: 'payment-review',
-                title: 'Payment review',
                 status: 'archived',
               },
             ],
@@ -947,7 +856,7 @@ describe('eigenpal automations', () => {
         const url = new URL(request.url);
         if (url.pathname.endsWith('/v1/automations/payment-review'))
           return Response.json({
-            id: 'wf_1',
+            id: 'wf_1xxxxxxxxxxxxxxxxxxxx',
             kind: 'workflow',
             name: 'payment-review',
             status: 'active',
@@ -986,15 +895,15 @@ describe('eigenpal automations', () => {
         const url = new URL(request.url);
         if (url.pathname.endsWith('/v1/automations/vendor-onboarding'))
           return Response.json({
-            id: 'wf_1',
+            id: 'wf_1xxxxxxxxxxxxxxxxxxxx',
             kind: 'workflow',
             name: 'vendor-onboarding',
             inputSchema: { type: 'object', properties: {} },
             ...(variables ? { variables } : {}),
           });
-        if (url.pathname.endsWith('/v1/automations/wf_1/evaluators'))
+        if (url.pathname.endsWith('/v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/evaluators'))
           return Response.json({
-            automationId: 'wf_1',
+            automationId: 'wf_1xxxxxxxxxxxxxxxxxxxx',
             automationType: 'workflow',
             yaml: '',
             evaluation: null,
@@ -1081,31 +990,19 @@ describe('eigenpal automations', () => {
     expect(human.stdout).toContain('run this in a clone');
   });
 
-  test('get of an agent while the server cannot compile it: the server error, never build_failed', async () => {
+  test('get of a local agent shows what its source declares, without asking the server to compile it', async () => {
     const { root } = project();
-    mkdirSync(join(root, 'contracts/contract-reviewer'), { recursive: true });
-    writeFileSync(
-      join(root, 'contracts/contract-reviewer/agent.ts'),
-      "import { agent } from '@eigenpal/automations';\n\nexport default agent({ instructions: 'Review.' });\n"
+    writeAgent(
+      root,
+      "createAgent({\n  description: 'Reviews contracts.',\n  instructions: 'Review.',\n  inputSchema: z.object({ text: z.string() }),\n})"
     );
-    const message = "EigenPal's Git server cannot be reached (connection refused).";
-    const hint = 'Ask the people who run this EigenPal installation to check its Git server.';
+    const paths: string[] = [];
     const s = Bun.serve({
       hostname: '127.0.0.1',
       port: 0,
       fetch(request): Response {
         const url = new URL(request.url);
-        if (url.pathname.endsWith('/v1/source/agent-definition'))
-          return Response.json(
-            {
-              code: 'git_provider_unavailable',
-              message,
-              hint,
-              issues: [{ field: '<root>', message, code: 'git_provider_unavailable' }],
-              requestId: 'req_1',
-            },
-            { status: 503 }
-          );
+        paths.push(url.pathname);
         if (url.pathname.endsWith('/v1/auth/check'))
           return Response.json({
             ok: true,
@@ -1113,56 +1010,6 @@ describe('eigenpal automations', () => {
             organizationSlug: 'finance',
             project: null,
           });
-        return new Response('unexpected', { status: 500 });
-      },
-    });
-    servers.push(s);
-    link(root, s.url.origin);
-    const r = await runInProcess(['automations', 'get', 'contract-reviewer'], {
-      cwd: root,
-      env: { EIGENPAL_API_KEY: KEY, EIGENPAL_BASE_URL: s.url.origin },
-    });
-    expect(r.exitCode).toBe(1);
-    const { error } = r.json<{ error: Record<string, unknown> }>();
-    expect(error).toMatchObject({ code: 'server_unavailable', message, hint, requestId: 'req_1' });
-    expect(JSON.stringify(error)).not.toMatch(/does not build|temporar/i);
-  });
-
-  test('get of a local agent shows the description its source declares', async () => {
-    // Terra T1 (R7): description was null although agent.ts declares one.
-    const { root } = project();
-    mkdirSync(join(root, 'contracts/contract-reviewer'), { recursive: true });
-    writeFileSync(
-      join(root, 'contracts/contract-reviewer/agent.ts'),
-      "import { agent } from '@eigenpal/automations';\n\nexport default agent({ description: 'Reviews contracts.', instructions: 'Review.' });\n"
-    );
-    const s = Bun.serve({
-      hostname: '127.0.0.1',
-      port: 0,
-      fetch(request): Response {
-        const url = new URL(request.url);
-        if (url.pathname.endsWith('/v1/source/agent-definition'))
-          return Response.json({
-            definition: {
-              schemaVersion: 1,
-              kind: 'agent',
-              manifest: {
-                schemaVersion: 1,
-                name: 'contract-reviewer',
-                description: 'Reviews contracts.',
-              },
-              instructions: 'Review.',
-            },
-            sourceSha256: 'a'.repeat(64),
-          });
-        if (url.pathname.endsWith('/v1/auth/check'))
-          return Response.json({
-            ok: true,
-            keyId: 'key_1',
-            organizationSlug: 'finance',
-            project: null,
-          });
-        if (url.pathname.endsWith('/v1/variables')) return Response.json({ data: [] });
         return Response.json({ data: [] });
       },
     });
@@ -1173,7 +1020,12 @@ describe('eigenpal automations', () => {
       env: { EIGENPAL_API_KEY: KEY, EIGENPAL_BASE_URL: s.url.origin },
     });
     expect(r.exitCode, r.stderr).toBe(0);
-    expect(r.json()).toMatchObject({ kind: 'agent', description: 'Reviews contracts.' });
+    expect(r.json()).toMatchObject({
+      kind: 'agent',
+      description: 'Reviews contracts.',
+      inputs: [expect.objectContaining({ name: 'text', required: true })],
+    });
+    expect(paths.filter((path) => path.includes('agent-definition'))).toEqual([]);
   });
 
   test('outside a project and signed out: not_signed_in (exit 4)', async () => {
@@ -1265,7 +1117,7 @@ function server(
         });
       if (url.pathname.endsWith('/v1/automations'))
         return Response.json({
-          data: [{ id: 'wf_1', kind: 'workflow', name: 'payment-review', title: 'Payment review' }],
+          data: [{ id: 'wf_1xxxxxxxxxxxxxxxxxxxx', kind: 'workflow', name: 'payment-review' }],
         });
       if (url.pathname.endsWith('/v1/projects'))
         return Response.json({
@@ -1577,7 +1429,7 @@ describe('eigenpal status', () => {
       problem: null,
       problemQuotesError: false,
       updatedAt: '2026-12-03T22:00:00Z',
-      workflows: [{ id: 'wf_p1', name: 'payment-review' }],
+      workflows: [{ id: 'wf_p1xxxxxxxxxxxxxxxxxxx', name: 'payment-review' }],
       agents: ['letter-writer'],
     });
     const s = server([], {

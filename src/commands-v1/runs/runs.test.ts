@@ -35,7 +35,6 @@ const automation = {
   id: 'aut_1',
   kind: 'workflow',
   name: 'payment-review',
-  title: 'payment-review',
   inputSchema: {
     type: 'object',
     properties: {
@@ -536,7 +535,7 @@ describe('run', () => {
       // Only the preview knows the name: nothing is live (the plain lookup is not_found).
       on('GET', '/v1/automations/payment-review', (req: { query: Record<string, string> }) =>
         req.query.version
-          ? { ...automation, id: 'wf_preview' }
+          ? { ...automation, id: 'wf_previewxxxxxxxxxxxxxx' }
           : { status: 404, body: { error: { message: 'Automation not found' } } }
       );
       on('POST', '/v1/runs', { id: 'exec_1' });
@@ -625,11 +624,69 @@ describe('run', () => {
     });
   });
 
+  test("an id of this clone's own live automation runs as its name; any other id goes to the server as an id", async () => {
+    const id = 'wf_AH9soXr2Aq4firaYWGkS_';
+    on('GET', `/v1/automations/${id}`, {
+      ...automation,
+      id,
+      status: 'active',
+      project: { id: 'prj_other', slug: 'other' },
+    });
+    on('GET', '/v1/automations/payment-review', automation);
+    on('POST', '/v1/runs', { id: 'exec_1' });
+    on('GET', '/v1/runs/exec_1', run('succeeded'));
+    on('GET', /events/, { data: [], nextCursor: null });
+    // The command line is on finance-ops: an id of another project is sent as the id it is, never a name.
+    const r = await cli(['run', `${id}@^1`, '--input', 'amount=3']);
+    expect(r.exitCode, r.stderr).toBe(0);
+    const sent = calls().find((c) => c.method === 'POST')!.body as Record<string, unknown>;
+    expect(sent).toMatchObject({ automation: id, version: '^1' });
+    expect(sent.project).toBeUndefined();
+    // One of the project the command line is on, and live, is that project's own name.
+    server.reset();
+    on('GET', '/v1/automations/payment-review', automation);
+    on('POST', '/v1/runs', { id: 'exec_1' });
+    on('GET', '/v1/runs/exec_1', run('succeeded'));
+    on('GET', /events/, { data: [], nextCursor: null });
+    on('GET', `/v1/automations/${id}`, {
+      ...automation,
+      id,
+      status: 'active',
+      project: { id: 'prj_fin', slug: 'finance-ops' },
+    });
+    const same = await cli(['run', id, '--input', 'amount=3']);
+    expect(same.exitCode, same.stderr).toBe(0);
+    expect(
+      calls()
+        .filter((c) => c.method === 'POST')
+        .at(-1)!.body
+    ).toMatchObject({
+      project: 'finance-ops',
+      automation: 'payment-review',
+    });
+    // An archived automation of this project is not its name any more: the id goes to the server.
+    server.reset();
+    on('POST', '/v1/runs', { id: 'exec_1' });
+    on('GET', '/v1/runs/exec_1', run('succeeded'));
+    on('GET', /events/, { data: [], nextCursor: null });
+    on('GET', `/v1/automations/${id}`, {
+      ...automation,
+      id,
+      status: 'archived',
+      project: { id: 'prj_fin', slug: 'finance-ops' },
+    });
+    await cli(['run', id, '--input', 'amount=3']);
+    expect(
+      calls()
+        .filter((c) => c.method === 'POST')
+        .at(-1)!.body
+    ).toMatchObject({ automation: id });
+  });
+
   test.each([
     ['payment-review@latest', 'Use live'],
     ['payment-review@wfv_1', 'version row id'],
     ['workflows.payment-review', 'Name the automation alone'],
-    ['wf_AH9soXr2Aq4firaYWGkS_', 'is an id'],
   ])('refuses the removed spelling %s and names the new form', async (text, hint) => {
     const r = await cli(['run', text, '--input', 'amount=1']);
     expect(r.exitCode).toBe(2);
@@ -980,18 +1037,16 @@ describe('run', () => {
 function twoProjects() {
   const rows = [
     {
-      id: 'wf_fin',
+      id: 'wf_finxxxxxxxxxxxxxxxxxx',
       kind: 'workflow',
       name: 'invoice-extraction',
-      title: 'invoice-extraction',
-      projectId: 'prj_1',
+      project: { id: 'prj_1', slug: 'finance-ops' },
     },
     {
-      id: 'wf_r1',
+      id: 'wf_r1xxxxxxxxxxxxxxxxxxx',
       kind: 'workflow',
       name: 'invoice-extraction',
-      title: 'invoice-extraction',
-      projectId: 'prj_r1',
+      project: { id: 'prj_r1', slug: 'finance-ops-r1' },
     },
   ];
   on('GET', '/v1/automations', (req) => ({
@@ -999,7 +1054,7 @@ function twoProjects() {
       data: rows.filter(
         (row) =>
           !req.query.project ||
-          (req.query.project === 'finance-ops' ? 'prj_1' : req.query.project) === row.projectId
+          (req.query.project === 'finance-ops' ? 'prj_1' : req.query.project) === row.project.id
       ),
     },
   }));
@@ -1045,7 +1100,14 @@ describe('runs list --automation and draft runs', () => {
     ]) {
       server.reset();
       on('GET', '/v1/automations', {
-        data: [{ id: 'wf_live', kind: 'workflow', name: 'payment-review', projectId: 'prj_1' }],
+        data: [
+          {
+            id: 'wf_livexxxxxxxxxxxxxxxxx',
+            kind: 'workflow',
+            name: 'payment-review',
+            project: { id: 'prj_1', slug: 'finance-ops' },
+          },
+        ],
       });
       on('GET', '/v1/runs', (req) => ({
         body: {
@@ -1204,7 +1266,7 @@ describe('an automation name several projects use', () => {
     });
   });
 
-  test('with no project, runs list is ambiguous_automation (exit 2) naming the candidates', async () => {
+  test('with no project, runs list is ambiguous_project (exit 2) naming the candidates', async () => {
     twoProjects();
     const r = await server.run(['runs', 'list', '--automation', 'invoice-extraction'], {
       env: { NO_COLOR: '1' },
@@ -1212,7 +1274,7 @@ describe('an automation name several projects use', () => {
     expect(r.exitCode).toBe(2);
     expect(r.json()).toMatchObject({
       error: {
-        code: 'ambiguous_automation',
+        code: 'ambiguous_project',
         exitCode: 2,
         candidates: ['finance-ops/invoice-extraction', 'finance-ops-r1/invoice-extraction'],
         next: [
@@ -1230,7 +1292,7 @@ describe('an automation name several projects use', () => {
       status: 409,
       body: {
         message:
-          'workflows.invoice-extraction is ambiguous: it exists in the projects finance-ops, finance-ops-r1. Pass the project with --project <slug>.',
+          'invoice-extraction is ambiguous: it exists in the projects finance-ops, finance-ops-r1. Pass the project with --project <slug>.',
         code: 'ambiguous_project',
         projects: ['finance-ops', 'finance-ops-r1'],
       },
@@ -1244,7 +1306,7 @@ describe('an automation name several projects use', () => {
     expect(r.exitCode).toBe(2);
     expect(r.json()).toMatchObject({
       error: {
-        code: 'ambiguous_automation',
+        code: 'ambiguous_project',
         candidates: ['finance-ops/invoice-extraction', 'finance-ops-r1/invoice-extraction'],
         next: [
           'eigenpal datasets reviews list --automation invoice-extraction --project finance-ops',
@@ -1271,11 +1333,10 @@ describe('an automation name several projects use', () => {
           req.query.project === 'finance-ops'
             ? [
                 {
-                  id: 'wf_fin',
+                  id: 'wf_finxxxxxxxxxxxxxxxxxx',
                   kind: 'workflow',
                   name: 'invoice-extraction',
-                  title: 'invoice-extraction',
-                  projectId: 'prj_1',
+                  project: { id: 'prj_1', slug: 'finance-ops' },
                   version: '1.8.0',
                 },
               ]
@@ -1312,11 +1373,10 @@ describe('runs', () => {
     on('GET', '/v1/automations', {
       data: [
         {
-          id: 'wf_1',
+          id: 'wf_1xxxxxxxxxxxxxxxxxxxx',
           kind: 'workflow',
           name: 'payment-review',
-          title: 'payment-review',
-          projectId: 'prj_1',
+          project: { id: 'prj_1', slug: 'finance-ops' },
         },
       ],
     });
@@ -1674,8 +1734,7 @@ const experiment = {
       status: 'completed',
       state: 'succeeded',
       outcome: 'passed',
-      exampleId: 'name:eur-ok',
-      exampleName: null,
+      example: 'eur-ok',
       evalScore: 1,
       evalPassed: true,
     },
@@ -1684,8 +1743,7 @@ const experiment = {
       status: 'completed',
       state: 'succeeded',
       outcome: 'failed',
-      exampleId: 'name:over-limit',
-      exampleName: null,
+      example: 'over-limit',
       evalScore: 0,
       evalPassed: false,
     },
@@ -1718,12 +1776,15 @@ function experimentRoutes() {
 describe('experiments of a draft', () => {
   test("links name the project of the experiment's runs, not the project this command runs in", async () => {
     // Terra T4 (R7): finance-ops-r4's experiment linked to /finance-ops-r3/.
-    on('GET', '/v1/experiments/exp_41', { id: 'exp_41', automationId: 'wf_draft' });
-    on('GET', '/v1/automations/wf_draft/experiments/exp_41', {
+    on('GET', '/v1/experiments/exp_41', { id: 'exp_41', automationId: 'wf_draftxxxxxxxxxxxxxxxx' });
+    on('GET', '/v1/automations/wf_draftxxxxxxxxxxxxxxxx/experiments/exp_41', {
       ...experiment,
-      automationId: 'wf_draft',
+      automationId: 'wf_draftxxxxxxxxxxxxxxxx',
     });
-    on('GET', '/v1/automations/wf_draft', { status: 404, body: { code: 'not_found' } });
+    on('GET', '/v1/automations/wf_draftxxxxxxxxxxxxxxxx', {
+      status: 404,
+      body: { code: 'not_found' },
+    });
     on(
       'GET',
       '/v1/runs/exec_a',
@@ -1774,7 +1835,7 @@ describe('experiments of a draft', () => {
     const cleanup = cloneWith('credit-note-extraction');
     try {
       // Never released: nothing live by that name; its draft runs name the draft automation.
-      on('GET', /^\/v1\/automations\/(workflows|agents)\./, {
+      on('GET', '/v1/automations/credit-note-extraction', {
         status: 404,
         body: { code: 'not_found' },
       });
@@ -1794,13 +1855,16 @@ describe('experiments of a draft', () => {
         },
       }));
       // The draft's automation is read from the experiment its runs belong to.
-      on('GET', '/v1/experiments/exp_pending', { id: 'exp_pending', automationId: 'wf_draft' });
-      on('GET', '/v1/automations/wf_draft/experiments', {
+      on('GET', '/v1/experiments/exp_pending', {
+        id: 'exp_pending',
+        automationId: 'wf_draftxxxxxxxxxxxxxxxx',
+      });
+      on('GET', '/v1/automations/wf_draftxxxxxxxxxxxxxxxx/experiments', {
         data: [
           {
             ...experiment,
             id: 'exp_pending',
-            automationId: 'wf_draft',
+            automationId: 'wf_draftxxxxxxxxxxxxxxxx',
             status: 'running',
             state: 'running',
           },
@@ -1823,8 +1887,7 @@ describe('experiments', () => {
   test('compare: the same keys with and without --outputs; before is the other experiment', async () => {
     const scores = (rows: Array<[string, number]>) => ({
       results: rows.map(([example, score]) => ({
-        exampleId: null,
-        exampleName: example,
+        example,
         evaluatorName: 'exact',
         score,
       })),
@@ -1849,14 +1912,14 @@ describe('experiments', () => {
     );
     on('GET', '/v1/automations/aut_1/experiments/exp_41', {
       runs: [
-        { id: 'exec_a41', exampleName: 'a' },
-        { id: 'exec_b41', exampleName: 'b' },
+        { id: 'exec_a41', example: 'a' },
+        { id: 'exec_b41', example: 'b' },
       ],
     });
     on('GET', '/v1/automations/aut_1/experiments/exp_40', {
       runs: [
-        { id: 'exec_a40', exampleName: 'a' },
-        { id: 'exec_b40', exampleName: 'b' },
+        { id: 'exec_a40', example: 'a' },
+        { id: 'exec_b40', example: 'b' },
       ],
     });
     for (const [id, total] of [
@@ -1911,17 +1974,19 @@ describe('experiments', () => {
     // both sides and `--exit-code` exited 0 with same: true after comparing nothing.
     const rows = (pairs: Array<[string, number]>) => ({
       results: pairs.map(([example, score]) => ({
-        exampleId: null,
-        exampleName: example,
+        example,
         evaluatorName: 'exact',
         score,
       })),
     });
-    on('GET', '/v1/experiments/exp_draft', { id: 'exp_draft', automationId: 'wf_draft' });
+    on('GET', '/v1/experiments/exp_draft', {
+      id: 'exp_draft',
+      automationId: 'wf_draftxxxxxxxxxxxxxxxx',
+    });
     on('GET', '/v1/experiments/exp_live', { id: 'exp_live', automationId: 'aut_1' });
     on(
       'GET',
-      '/v1/automations/wf_draft/experiments/exp_draft/export',
+      '/v1/automations/wf_draftxxxxxxxxxxxxxxxx/experiments/exp_draft/export',
       rows([['6c3c5df1749c-ctr-01', 1]])
     );
     on(
@@ -1932,12 +1997,12 @@ describe('experiments', () => {
         ['ctr-02', 1],
       ])
     );
-    on('GET', '/v1/automations/wf_draft/experiments/exp_draft', {
+    on('GET', '/v1/automations/wf_draftxxxxxxxxxxxxxxxx/experiments/exp_draft', {
       runs: [
-        { id: 'exec_d1', exampleName: '6c3c5df1749c-ctr-01', outcome: 'passed' },
+        { id: 'exec_d1', example: '6c3c5df1749c-ctr-01', outcome: 'passed' },
         {
           id: 'exec_d2',
-          exampleName: '6c3c5df1749c-ctr-02',
+          example: '6c3c5df1749c-ctr-02',
           outcome: 'errored',
           error: 'Agent turn limit reached',
         },
@@ -1945,8 +2010,8 @@ describe('experiments', () => {
     });
     on('GET', '/v1/automations/aut_1/experiments/exp_live', {
       runs: [
-        { id: 'exec_l1', exampleName: 'ctr-01', outcome: 'passed' },
-        { id: 'exec_l2', exampleName: 'ctr-02', outcome: 'passed' },
+        { id: 'exec_l1', example: 'ctr-01', outcome: 'passed' },
+        { id: 'exec_l2', example: 'ctr-02', outcome: 'passed' },
       ],
     });
     const r = await cli(['experiments', 'compare', 'exp_draft', 'exp_live', '--exit-code']);
@@ -1972,10 +2037,10 @@ describe('experiments', () => {
     on('GET', '/v1/automations/aut_1/experiments/exp_a/export', { results: [] });
     on('GET', '/v1/automations/aut_1/experiments/exp_b/export', { results: [] });
     on('GET', '/v1/automations/aut_1/experiments/exp_a', {
-      runs: [{ id: 'exec_a', exampleName: 'one', outcome: 'passed' }],
+      runs: [{ id: 'exec_a', example: 'one', outcome: 'passed' }],
     });
     on('GET', '/v1/automations/aut_1/experiments/exp_b', {
-      runs: [{ id: 'exec_b', exampleName: 'two', outcome: 'passed' }],
+      runs: [{ id: 'exec_b', example: 'two', outcome: 'passed' }],
     });
     const r = await cli(['experiments', 'compare', 'exp_a', 'exp_b', '--exit-code']);
     expect(r.exitCode).toBe(4);
@@ -2037,7 +2102,7 @@ describe('experiments', () => {
       passed: 1,
       failed: 1,
       total: 2,
-      url: `${server.url}/finance-ops/workflows/aut_1/evals/experiments/exp_41`,
+      url: `${server.url}/finance-ops/automations/payment-review/evals/experiments/exp_41`,
       next: ['eigenpal experiments get exp_41 --failed --project finance-ops'],
     });
     // Dogfood, 3 Dec: a passed example listed its scoring-only judge as `passed: false`.
@@ -2177,8 +2242,7 @@ describe('experiments', () => {
       status: 'completed',
       state: 'succeeded',
       outcome,
-      exampleId: `name:${name}`,
-      exampleName: null,
+      example: name,
       evalScore: score,
       evalPassed: outcome === 'passed',
     });
@@ -2298,7 +2362,7 @@ describe('experiments', () => {
       score: 0.5,
       source: null,
       startedAt: '2026-11-28T09:00:00.000Z',
-      url: `${server.url}/finance-ops/runs?experiment=exp_41`,
+      url: `${server.url}/finance-ops/automations/payment-review/evals/experiments/exp_41`,
     });
     expect(doc.nextCursor).not.toBeNull();
   });
@@ -2435,7 +2499,7 @@ describe('eval', () => {
     const r = await cli(['eval', 'payment-review@live', '--example', 'over-limit']);
     expect(r.exitCode).toBe(1);
     const created = calls().find((c) => c.method === 'POST')!;
-    expect(created.body).toEqual({ examples: ['name:over-limit'], concurrency: 5 });
+    expect(created.body).toEqual({ examples: ['over-limit'], concurrency: 5 });
     expect(r.json()).toMatchObject({
       id: 'exp_41',
       status: 'succeeded',
@@ -2443,6 +2507,28 @@ describe('eval', () => {
       baseline: { id: 'exp_40', worse: ['over-limit'], better: [] },
       next: ['eigenpal experiments get exp_41 --failed --project finance-ops'],
     });
+  });
+
+  test('an id evaluates the automation it names, as its name does', async () => {
+    liveAutomation();
+    const id = 'wf_AH9soXr2Aq4firaYWGkS_';
+    on('GET', `/v1/automations/${id}`, {
+      ...automation,
+      id,
+      status: 'active',
+      project: { id: 'prj_fin', slug: 'finance-ops' },
+    });
+    on('POST', '/v1/automations/aut_1/experiments', { id: 'exp_41', automationId: 'aut_1' });
+    on('GET', '/v1/automations/aut_1/experiments/exp_41', experiment);
+    on('GET', '/v1/automations/aut_1/experiments', { data: [experiment], total: 1 });
+    on('GET', '/v1/automations/aut_1', automation);
+    on('GET', /\/v1\/runs\/exec_/, run('succeeded'));
+    const r = await cli(['eval', `${id}@live`, '--example', 'over-limit']);
+    expect(r.exitCode, r.stderr).toBe(1);
+    expect(calls().find((c) => c.method === 'POST')!.path).toBe(
+      '/v1/automations/aut_1/experiments'
+    );
+    expect(r.json()).toMatchObject({ id: 'exp_41', status: 'succeeded' });
   });
 
   // a-haiku and c-haiku, 4 Dec 2026: `waiting:` text lines mixed into the JSON an agent redirected, and an
@@ -2556,24 +2642,24 @@ describe('eval', () => {
   test('@<branch> evaluates the preview of a pushed branch: the experiment runs on the preview, at that branch', async () => {
     on('GET', '/v1/automations/payment-review', (req: { query: Record<string, string> }) =>
       req.query.version === 'feature/new-vendor'
-        ? { ...automation, id: 'wf_preview' }
+        ? { ...automation, id: 'wf_previewxxxxxxxxxxxxxx' }
         : { status: 404, body: { error: { message: 'Automation not found' } } }
     );
-    on('POST', '/v1/automations/wf_preview/experiments', {
+    on('POST', '/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments', {
       id: 'exp_41',
-      automationId: 'wf_preview',
+      automationId: 'wf_previewxxxxxxxxxxxxxx',
     });
-    on('GET', '/v1/automations/wf_preview/experiments/exp_41', {
+    on('GET', '/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments/exp_41', {
       ...experiment,
-      automationId: 'wf_preview',
+      automationId: 'wf_previewxxxxxxxxxxxxxx',
     });
-    on('GET', '/v1/automations/wf_preview/experiments', { data: [], total: 0 });
+    on('GET', '/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments', { data: [], total: 0 });
     on('GET', /\/v1\/runs\/exec_/, run('succeeded'));
     const r = await cli(['eval', 'payment-review@feature/new-vendor', '--example', 'over-limit']);
     const created = calls().find((c) => c.method === 'POST')!;
-    expect(created.path).toBe('/v1/automations/wf_preview/experiments');
+    expect(created.path).toBe('/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments');
     expect(created.body).toEqual({
-      examples: ['name:over-limit'],
+      examples: ['over-limit'],
       version: 'feature/new-vendor',
       concurrency: 5,
     });
@@ -2604,26 +2690,26 @@ describe('eval', () => {
     on('GET', '/v1/projects/finance-ops/status', () => ({
       body: { previews: [preview(++polls < 2 ? 'stale' : 'ready')] },
     }));
-    on('GET', '/v1/automations/payment-review', { ...automation, id: 'wf_preview' });
-    on('POST', '/v1/automations/wf_preview/experiments', {
+    on('GET', '/v1/automations/payment-review', { ...automation, id: 'wf_previewxxxxxxxxxxxxxx' });
+    on('POST', '/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments', {
       id: 'exp_41',
-      automationId: 'wf_preview',
+      automationId: 'wf_previewxxxxxxxxxxxxxx',
     });
-    on('GET', '/v1/automations/wf_preview/experiments/exp_41', {
+    on('GET', '/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments/exp_41', {
       ...experiment,
-      automationId: 'wf_preview',
+      automationId: 'wf_previewxxxxxxxxxxxxxx',
       source: 'preview',
       preview: { branch: 'feature/new-vendor', pullRequest: null, commit: 'b'.repeat(40) },
     });
-    on('GET', '/v1/automations/wf_preview/experiments', { data: [], total: 0 });
+    on('GET', '/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments', { data: [], total: 0 });
     on('GET', /\/v1\/runs\/exec_/, run('succeeded'));
     const r = await cli(['eval', 'payment-review@feature/new-vendor', '--example', 'over-limit']);
     expect(polls).toBeGreaterThanOrEqual(2);
     const order = calls().map((c) => `${c.method} ${c.path}`);
     const lastStatus = order.lastIndexOf('GET /v1/projects/finance-ops/status');
-    expect(order.indexOf('POST /v1/automations/wf_preview/experiments')).toBeGreaterThan(
-      lastStatus
-    );
+    expect(
+      order.indexOf('POST /v1/automations/wf_previewxxxxxxxxxxxxxx/experiments')
+    ).toBeGreaterThan(lastStatus);
     // The result names the branch and commit it scored.
     expect(r.json()).toMatchObject({
       id: 'exp_41',
@@ -2676,18 +2762,21 @@ describe('eval', () => {
           },
         };
       });
-      on('GET', '/v1/automations/payment-review', { ...automation, id: 'wf_preview' });
-      on('POST', '/v1/automations/wf_preview/experiments', {
-        id: 'exp_42',
-        automationId: 'wf_preview',
+      on('GET', '/v1/automations/payment-review', {
+        ...automation,
+        id: 'wf_previewxxxxxxxxxxxxxx',
       });
-      on('GET', '/v1/automations/wf_preview/experiments/exp_42', {
+      on('POST', '/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments', {
+        id: 'exp_42',
+        automationId: 'wf_previewxxxxxxxxxxxxxx',
+      });
+      on('GET', '/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments/exp_42', {
         ...experiment,
-        automationId: 'wf_preview',
+        automationId: 'wf_previewxxxxxxxxxxxxxx',
         source: 'preview',
         preview: { branch: 'feature/new-vendor', pullRequest: null, commit: head },
       });
-      on('GET', '/v1/automations/wf_preview/experiments', { data: [], total: 0 });
+      on('GET', '/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments', { data: [], total: 0 });
       on('GET', /\/v1\/runs\/exec_/, run('succeeded'));
       const r = await cli([
         'eval',
@@ -2702,7 +2791,8 @@ describe('eval', () => {
       expect(polls).toBeGreaterThanOrEqual(3);
       expect(
         calls().some(
-          (c) => c.method === 'POST' && c.path === '/v1/automations/wf_preview/experiments'
+          (c) =>
+            c.method === 'POST' && c.path === '/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments'
         )
       ).toBe(true);
       expect(r.json()).toMatchObject({ source: 'preview', preview: { commit: head } });
@@ -2813,7 +2903,7 @@ describe('eval', () => {
         },
       ],
     });
-    on('GET', '/v1/automations/payment-review', { ...automation, id: 'wf_preview' });
+    on('GET', '/v1/automations/payment-review', { ...automation, id: 'wf_previewxxxxxxxxxxxxxx' });
     const r = await cli(['eval', 'payment-review@feature/new-vendor', '--timeout', '300ms']);
     expect(r.exitCode).toBe(3);
     expect(r.json()).toMatchObject({
@@ -3026,10 +3116,13 @@ describe('eval', () => {
     try {
       mkdirSync(join(dir, 'finance/payment-review/dataset/over-limit'), { recursive: true });
       writeFileSync(join(dir, 'finance/payment-review/dataset/over-limit/input.json'), '{}\n');
-      on('GET', '/v1/automations/payment-review', { ...automation, id: 'wf_preview' });
+      on('GET', '/v1/automations/payment-review', {
+        ...automation,
+        id: 'wf_previewxxxxxxxxxxxxxx',
+      });
       let answer = 'No examples to run';
       // As the experiments route answers a validation error.
-      on('POST', '/v1/automations/wf_preview/experiments', () => ({
+      on('POST', '/v1/automations/wf_previewxxxxxxxxxxxxxx/experiments', () => ({
         status: 400,
         body: {
           message: 'Validation failed',

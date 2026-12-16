@@ -2,7 +2,7 @@
  * Dev drafts of local source: the working tree (uncommitted and untracked
  * files, `.gitignore` respected) committed without touching the developer's
  * index or branch, and pushed to a process-specific draft ref (`refs/eigenpal/drafts/...`) on
- * EigenPal Git. A run of `agents.<name>@<sha>` then uses exactly that source; the live
+ * EigenPal Git. A run of the agent at that commit then uses exactly that source; the live
  * agent is unchanged. A workflow draft is the server's build of such a commit
  * (`uploadWorkflowDraft`), and the agents it invokes run at the same commit,
  * so a workflow dev run uses the local agents too.

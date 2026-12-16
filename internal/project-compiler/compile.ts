@@ -110,7 +110,16 @@ export interface BundleOptions extends CompileOptions {
   sourceRoot?: string;
   /** Largest bundle the map may grow it to; past that the map is left out, with a warning. */
   maxBytes?: number;
+  /**
+   * For code the server loads in the agents' sandbox: no `require`, no top-level await, no `import.meta`, and no
+   * import() or require() of a path that is computed. The bundler refuses each at its line.
+   */
+  agentSandbox?: boolean;
+  /** The module an imported project file becomes (by project-relative path). By default, its reference. */
+  projectFileModule?: (path: string) => string;
 }
+
+type EvaluationMode = 'workflow' | 'data' | 'project' | 'agents';
 
 /**
  * One evaluation of a bundle: run `evaluator` (an ES module) with Node as
@@ -123,7 +132,7 @@ export interface BundleOptions extends CompileOptions {
 export type BundleEvaluator = (input: {
   evaluator: string;
   bundle: string;
-  mode: 'workflow' | 'data' | 'project';
+  mode: EvaluationMode;
   sha256: string;
   name: string;
   timeoutMs: number;
@@ -521,14 +530,25 @@ export async function bundleSource(
       ...(options.sourceRoot !== undefined
         ? { sourcemap: 'inline' as const, sourcesContent: false, sourceRoot: options.sourceRoot }
         : {}),
-      // CommonJS packages inside an ES module bundle still call require().
-      banner: {
-        js: "import { createRequire as __eigenpalCreateRequire } from 'node:module'; const require = __eigenpalCreateRequire(import.meta.url);",
-      },
+      ...(options.agentSandbox
+        ? {
+            supported: { 'top-level-await': false, 'import-meta': false },
+            logOverride: {
+              'unsupported-dynamic-import': 'error' as const,
+              'unsupported-require-call': 'error' as const,
+              'empty-import-meta': 'error' as const,
+            },
+          }
+        : {
+            // CommonJS packages inside an ES module bundle still call require().
+            banner: {
+              js: "import { createRequire as __eigenpalCreateRequire } from 'node:module'; const require = __eigenpalCreateRequire(import.meta.url);",
+            },
+          }),
       plugins: [
         ...(projectRoot
           ? [
-              projectFilePlugin(projectRoot),
+              projectFilePlugin(projectRoot, options.projectFileModule),
               devDependencyImportPlugin(projectRoot),
               projectBoundaryPlugin(projectRoot, SDK_FALLBACK),
             ]
@@ -706,9 +726,7 @@ export function formatBuildMessages(messages: readonly unknown[]): string {
 /**
  * In a workflow bundle, any `<path>/agent.ts` of the same project becomes a
  * reference named as discovery names it (its folder's name): the workflow
- * compiles to `action.invoke` with `target: agents.<slug>` and carries none
- * of the agent's code. Types still
- * come from the real module.
+ * carries none of the agent's code. Types still come from the real module.
  */
 export function agentReferencePlugin(repoRoot: string): BundlePlugin {
   const root = resolve(repoRoot);
@@ -727,7 +745,6 @@ export function agentReferencePlugin(repoRoot: string): BundlePlugin {
         const dir = args.path.slice(base.length).replace(/\/?agent\.[a-z]+$/, '');
         if (!dir || dir.split('/').some((part) => part === 'node_modules' || part.startsWith('.')))
           return undefined;
-        if (dir === 'agents') return undefined;
         const name = automationName(dir);
         replaced.add(args.path);
         return {
@@ -747,7 +764,11 @@ export function agentReferencePlugin(repoRoot: string): BundlePlugin {
  * import graph reaches it (the build stores it and a change to it is a change to the workflow). An import with
  * `with { type: 'text' }` or `'bytes'` keeps its own meaning.
  */
-export function projectFilePlugin(projectRoot: string): Plugin {
+export function projectFilePlugin(
+  projectRoot: string,
+  moduleOf: NonNullable<BundleOptions['projectFileModule']> = (path) =>
+    `export default Object.freeze(${JSON.stringify(projectFileReferenceOf(path))});`
+): Plugin {
   const root = resolve(projectRoot);
   const roots = [...new Set([root, existsSync(root) ? realpathSync(root) : root])].map(
     (dir) => `${dir}${sep}`
@@ -762,10 +783,7 @@ export function projectFilePlugin(projectRoot: string): Plugin {
         const path = args.path.slice(base.length).split(sep).join('/');
         if (!isProjectFileImport(path) || path.split('/').includes('node_modules'))
           return undefined;
-        return {
-          contents: `export default Object.freeze(${JSON.stringify(projectFileReferenceOf(path))});`,
-          loader: 'js',
-        };
+        return { contents: moduleOf(path), loader: 'js', resolveDir: projectRoot };
       });
     },
   };
@@ -794,10 +812,14 @@ const ACCESS_DENIED =
 const EVALUATOR = `
 const ACCESS_DENIED = ${JSON.stringify(ACCESS_DENIED)};
 import { readFile, writeFile } from 'node:fs/promises';
+// Imported, not the global: the agents' mode takes Node's globals away.
+import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 const [mode, bundlePath, resultPath, sha256, name] = process.argv.slice(2);
 const report = (value) => writeFile(resultPath, JSON.stringify(value));
 try {
+  // Error stacks then name the author's file and line.
+  if (mode === 'agents') process.setSourceMapsEnabled?.(true);
   const mod = await import(pathToFileURL(bundlePath).href);
   const wf = mod.default;
   if (mode === 'data') {
@@ -805,6 +827,8 @@ try {
   } else if (mode === 'project') {
     // An SDK 1.0.0 project bundle: the manifest of every workflow it holds.
     await report({ ok: true, value: mod.describeProject(mod.workflows) });
+  } else if (mode === 'agents') {
+    await report({ ok: true, value: await mod.compileAgents() });
   } else if (wf && wf.kind === 'workflow' && typeof wf.compile !== 'function') {
     await report({ ok: false, message: 'This workflow is written for SDK 1.0.0, which is not compiled to a definition: check it with eigenpal check; the server builds it when you push.' });
   } else if (!wf || wf.kind !== 'workflow') {
@@ -907,7 +931,7 @@ type Evaluation =
  */
 async function evaluateBundle(
   options: CompileOptions,
-  mode: 'workflow' | 'data' | 'project',
+  mode: EvaluationMode,
   code: string,
   sha256 = '',
   name = ''
@@ -921,15 +945,19 @@ async function evaluateBundle(
     name,
     timeoutMs: EVALUATE_TIMEOUT_MS,
   });
-  const what =
-    mode === 'data' ? 'the file' : mode === 'project' ? 'the project bundle' : 'the workflow';
+  const what = {
+    data: 'the file',
+    project: 'the project bundle',
+    agents: 'the agents',
+    workflow: 'the workflow',
+  }[mode];
   if (run.timedOut)
     throw new WorkflowSourceError(
-      `Evaluating ${what} took longer than ${EVALUATE_TIMEOUT_MS / 1000} seconds. Move slow work (network calls, large files) out of module top level and into a step.`
+      `Evaluating ${what} took longer than ${EVALUATE_TIMEOUT_MS / 1000} seconds. Move slow work (network calls, large files) out of module top level${mode === 'agents' ? '' : ' and into a step'}.`
     );
   if (run.result === null && /ERR_ACCESS_DENIED/.test(run.output))
     throw new WorkflowSourceError(
-      `${mode === 'data' ? 'The file' : 'The workflow'} ${ACCESS_DENIED}.\n${run.output}`
+      `${what[0]!.toUpperCase()}${what.slice(1)} ${ACCESS_DENIED}.\n${run.output}`
     );
   if (run.result === null)
     throw new WorkflowSourceError(`Evaluating ${what} failed:\n${run.output}`);
@@ -985,10 +1013,16 @@ function evaluateLocally(options: CompileOptions): BundleEvaluator {
   };
 }
 
-/**
- * The default export of a configuration file,
- * evaluated like a workflow (isolated, no environment).
- */
+/** Run the `compileAgents` a generated bundle exports (compile-agents.ts), as a workflow module is loaded. */
+export async function evaluateAgentsBundle(
+  code: string,
+  options: CompileOptions = {}
+): Promise<unknown> {
+  const evaluated = await evaluateBundle(options, 'agents', code);
+  if (!evaluated.ok) throw new WorkflowSourceError(evaluated.message);
+  return evaluated.value;
+}
+
 /**
  * The manifests of an SDK 1.0.0 project bundle, by workflow id: the bundle is loaded the way a workflow module
  * is (a separate process with no environment, under Node's permission model, or `options.evaluate`).
@@ -1002,6 +1036,7 @@ export async function describeProjectBundle(
   return (evaluated.value ?? {}) as Record<string, unknown>;
 }
 
+/** The default export of a configuration file, evaluated like a workflow (isolated, no environment). */
 export async function evaluateDefaultExport(
   entry: string,
   options: CompileOptions = {},
@@ -1021,7 +1056,7 @@ export async function compileWorkflowFolder(
   const entry = join(dir, 'workflow.ts');
   if (!existsSync(entry)) throw new WorkflowSourceError(`No workflow.ts in ${dir}`);
   const projectRoot = options.projectRoot ?? findProjectRoot(entry);
-  // The identity is the folder's name (`sales/scoring` is `scoring`); discovery refuses one slug twice.
+  // The identity is the folder's name (`sales/scoring` is `scoring`); discovery refuses one name twice.
   const id = basename(dir);
   if (projectRoot)
     await assertNoNestedProjects(projectRoot, {

@@ -10,23 +10,19 @@
  * points at the same bundle.
  */
 import { z } from 'zod';
-import type { EvalConfigYaml, EvaluatorConfig } from '../eval/evaluator-config';
-import { CompiledEvaluationSchema } from '../git-source/agent-definition';
-import {
-  manifestPropertyOrder,
-  orderedPropertyNames,
-  propertyOrderOf,
-  withPropertyOrder,
-} from './schema-order';
-import { engineWebhookOptions } from './webhook-trigger';
+import { AutomationTriggersSchema } from '../automation/trigger-schema';
+import { orderedPropertyNames, withPropertyOrder } from './schema-order';
 import type { WorkflowInputDef, WorkflowInputProperty } from './workflow';
 
 export const SDK_ENGINE = 'sdk' as const;
 
-export const SdkWorkflowManifestSchema = z
+const RetrySchema = z.union([
+  z.enum(['never', 'automatic']),
+  z.strictObject({ maxAttempts: z.number().int().min(1).max(10) }),
+]);
+
+const manifestSchema = z
   .object({
-    /** The manifest's format (SDK `Manifest.schemaVersion`). */
-    schemaVersion: z.literal(1),
     /** The workflow's name: its folder's name. */
     name: z.string().min(1),
     description: z.string().optional(),
@@ -34,13 +30,23 @@ export const SdkWorkflowManifestSchema = z
     outputSchema: z.record(z.string(), z.unknown()).optional(),
     /** The provider id for ai steps that pick none (`createWorkflow({ model })`). */
     model: z.string().optional(),
-    triggers: z.record(z.string(), z.unknown()).optional(),
+    triggers: AutomationTriggersSchema.partial({ manual: true, api: true }).optional(),
+    /** The whole run's limit, in milliseconds. Absent: none. */
+    timeout: z.number().int().positive().optional(),
+    /** The timeout of every step that declares none, in milliseconds. */
+    stepTimeout: z.number().int().positive().optional(),
+    /** Retries of the whole run. */
+    retry: RetrySchema.optional(),
+    /** The retry of every step that declares none. */
+    stepRetry: RetrySchema.optional(),
+    enabled: z.boolean().optional(),
     env: z.array(z.string()).optional(),
     outline: z.array(z.unknown()).optional(),
     /** What `.output()` returns, each field with what it reads; for display (SDK `Manifest.outputFields`). */
     outputFields: z.record(z.string(), z.string()).optional(),
   })
   .passthrough();
+export const SdkWorkflowManifestSchema = manifestSchema;
 export type SdkWorkflowManifest = z.infer<typeof SdkWorkflowManifestSchema>;
 
 export const SdkWorkflowDefinitionSchema = z
@@ -74,118 +80,6 @@ export const SdkWorkflowDefinitionSchema = z
   })
   .passthrough();
 export type SdkWorkflowDefinition = z.infer<typeof SdkWorkflowDefinitionSchema>;
-
-/**
- * Today's trigger methods of an SDK workflow, projected from its manifest at the edge, so every reader of
- * `triggerMethods` (trigger rows, the webhook endpoint, the email router) treats it as it treats a YAML
- * workflow. API and dashboard runs carry the input schema.
- */
-export function sdkTriggerMethods(manifest: SdkWorkflowManifest): Array<Record<string, unknown>> {
-  const t = (manifest.triggers ?? {}) as {
-    manual?: boolean;
-    api?: boolean;
-    email?: true | { allowlist?: { domains?: string[]; emails?: string[] } };
-    webhook?: Record<string, unknown>;
-  };
-  const inputSchema = manifest.inputSchema ? { inputSchema: manifest.inputSchema } : {};
-  return [
-    ...(t.api !== false ? [{ type: 'api', ...inputSchema }] : []),
-    { type: 'manual', ...(t.manual === false ? { enabled: false } : {}), ...inputSchema },
-    ...(t.email
-      ? [{ type: 'email', ...(t.email === true ? {} : { whitelist: t.email.allowlist }) }]
-      : []),
-    ...(t.webhook ? [{ ...engineWebhookOptions(t.webhook), type: 'webhook' }] : []),
-  ];
-}
-
-/** Stands where the stored shape wants a script: a custom evaluator's code stays in the workflow's bundle. */
-const CODE_EVALUATOR_SCRIPT = `function scoreScript(expected: unknown, actual: unknown): number {
-  // This evaluator is written in the workflow code (.defineEvaluator in workflow.ts) and runs from there.
-  throw new Error('This evaluator runs from the workflow code');
-}
-`;
-
-/**
- * The manifest's evaluator plan in the shape of the stored `evaluation`, which Studio, the public evaluators
- * read and the dashboards use: names, types, weights, the pass mark and what a built-in evaluator declares.
- * Left out, because the plan does not hold it: descriptions, the code of selectors and custom scores, and a
- * callback pass rule (every evaluator then weighs 1 and there is no pass mark). A projection for readers
- * only: the worker scores `manifest.evaluation`. Undefined without a plan.
- */
-export function sdkStoredEvaluation(manifest: SdkWorkflowManifest): EvalConfigYaml | undefined {
-  const plan = CompiledEvaluationSchema.safeParse(manifest.evaluation);
-  if (!plan.success) return undefined;
-  const { evaluators, pass } = plan.data;
-  return {
-    evaluators: Object.entries(evaluators).map(([name, evaluator]) => {
-      const base = { name, weight: pass.kind === 'weighted' ? (pass.weights[name] ?? 0) : 1 };
-      return (
-        evaluator.kind === 'exact_diff'
-          ? { ...base, type: 'exact-diff', config: evaluator.options ?? {} }
-          : evaluator.kind === 'llm_judge'
-            ? {
-                ...base,
-                type: 'llm-judge',
-                config: {
-                  promptExtension: evaluator.prompt,
-                  ...(evaluator.model ? { model: evaluator.model } : {}),
-                },
-              }
-            : { ...base, type: 'custom-script', config: { function: CODE_EVALUATOR_SCRIPT } }
-      ) as EvaluatorConfig;
-    }),
-    ...(pass.kind === 'weighted' ? { passThreshold: pass.threshold } : {}),
-  };
-}
-
-/** The stored definition of one workflow of a build: its manifest, the project bundle, the triggers. */
-export function sdkWorkflowDefinition(input: {
-  manifest: SdkWorkflowManifest;
-  sdkVersion: string;
-  bundle: { sha256: string; code?: string };
-  projectBuildId?: string;
-  projectModels?: { default?: string; judge?: string; ocr?: string } | null;
-}): SdkWorkflowDefinition {
-  const { manifest } = input;
-  const evaluation = sdkStoredEvaluation(manifest);
-  // Stored as jsonb, which sorts object keys by length: keep the declared order of the inputs and outputs
-  // beside the manifest (which stays exactly what the build described).
-  // A build records the declared order in the manifest, whose own keys canonical JSON sorted.
-  const inputOrder =
-    manifestPropertyOrder(manifest, 'inputSchema') ?? propertyOrderOf(manifest.inputSchema);
-  const outputOrder =
-    manifestPropertyOrder(manifest, 'outputSchema') ?? propertyOrderOf(manifest.outputSchema);
-  return {
-    engine: SDK_ENGINE,
-    sdkVersion: input.sdkVersion,
-    name: manifest.name,
-    ...(manifest.description ? { description: manifest.description } : {}),
-    // Readers of today's definitions: the version label, enabled, triggers, evaluators. The evaluator plan
-    // that scores is the manifest's (`manifest.evaluation`, the shape agents compile to).
-    ...(evaluation ? { evaluation } : {}),
-    version: '1.0.0',
-    enabled: (manifest as { enabled?: boolean }).enabled !== false,
-    triggerMethods: sdkTriggerMethods(manifest),
-    steps: [],
-    manifest,
-    ...(inputOrder || outputOrder
-      ? {
-          propertyOrder: {
-            ...(inputOrder ? { inputSchema: inputOrder } : {}),
-            ...(outputOrder ? { outputSchema: outputOrder } : {}),
-          },
-        }
-      : {}),
-    bundle: input.bundle.sha256,
-    ...(input.bundle.code !== undefined
-      ? { bundles: { [input.bundle.sha256]: input.bundle.code } }
-      : {}),
-    ...(input.projectBuildId ? { projectBuildId: input.projectBuildId } : {}),
-    ...(input.projectModels && Object.keys(input.projectModels).length
-      ? { projectModels: input.projectModels }
-      : {}),
-  };
-}
 
 /**
  * An SDK workflow's input or output schema with its declared property order on every object schema
@@ -274,16 +168,13 @@ function manifestInputProperties(schema: JsonSchemaNode) {
 }
 
 /**
- * The inputs of a stored definition, for readers that build a form or document a workflow: the one place
- * that knows where they are. A YAML definition lists them in `inputs`. An SDK workflow declares them as
- * JSON Schema in `manifest.inputSchema`, which stays what runs are validated against; this is a projection of it
- * for display, never to be stored or validated with (it drops limits and unions). A `file({ source })` reads
- * as a plain file: nothing resolves a source for an SDK run, so an upload is what works.
+ * The inputs a JSON Schema declares (a workflow's or an agent's `inputSchema`), to build a form from. A
+ * projection for display, never to be stored or validated with (it drops limits and unions). A
+ * `file({ source })` reads as a plain file: nothing resolves a source for an SDK run, so an upload is what
+ * works.
  */
-export function workflowInputsOf(definition: unknown): WorkflowInputDef[] {
-  const stored = (definition as { inputs?: WorkflowInputDef[] } | null | undefined)?.inputs;
-  if (stored?.length || !isSdkWorkflowDefinition(definition)) return stored ?? [];
-  const schema = (sdkOrderedSchema(definition, 'inputSchema') ?? {}) as JsonSchemaNode;
+export function schemaInputsOf(inputSchema: Record<string, unknown>): WorkflowInputDef[] {
+  const schema = inputSchema as JsonSchemaNode;
   return manifestInputProperties(schema).map((input) => {
     const node = schema.properties![input.name]!;
     return {
@@ -291,6 +182,17 @@ export function workflowInputsOf(definition: unknown): WorkflowInputDef[] {
       ...(node.default !== undefined ? { default: node.default } : {}),
     };
   });
+}
+
+/**
+ * The inputs of a stored definition, for readers that build a form or document a workflow: the one place
+ * that knows where they are. A YAML definition lists them in `inputs`. An SDK workflow declares them as
+ * JSON Schema in `manifest.inputSchema`, which stays what runs are validated against ({@link schemaInputsOf}).
+ */
+export function workflowInputsOf(definition: unknown): WorkflowInputDef[] {
+  const stored = (definition as { inputs?: WorkflowInputDef[] } | null | undefined)?.inputs;
+  if (stored?.length || !isSdkWorkflowDefinition(definition)) return stored ?? [];
+  return schemaInputsOf(sdkOrderedSchema(definition, 'inputSchema') ?? {});
 }
 
 /** The variable names an SDK workflow's steps declare (`env: [...]`), from its manifest. */

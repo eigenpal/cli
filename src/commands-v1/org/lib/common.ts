@@ -5,7 +5,8 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { ambiguousAutomation, CliError, terminal } from '../../../kernel';
+import { ambiguousProject, CliError, terminal } from '../../../kernel';
+import { isAutomationId } from '../../../lib/automation-id';
 import type { ApiClient } from '../../../lib/client';
 
 /**
@@ -102,22 +103,21 @@ export interface AutomationRow {
   id: string;
   /** The folder name. */
   name?: string;
-  title?: string | null;
-  projectId?: string | null;
+  project?: { id: string; slug: string } | null;
 }
 
 /**
  * The ids of an automation named by its name, path or id (for list filters),
  * in the resolved project. Without a project the name must be in one project
- * only: in several it is `ambiguous_automation` (exit 2) naming them, never a
- * silent pick. A workflow and an agent of one name in one project are both.
+ * only: in several it is `ambiguous_project` (exit 2) naming them, never a
+ * silent pick.
  */
 export async function automationIdsByName(
   client: ApiClient,
   name: string,
   project: string | null
 ): Promise<string[]> {
-  if (/^(wf|awf|auto)_/.test(name)) return [name];
+  if (isAutomationId(name)) return [name];
   return (await automationRowsByName(client, name, project)).map((a) => a.id);
 }
 
@@ -127,16 +127,14 @@ export async function automationRowsByName(
   name: string,
   project: string | null
 ): Promise<AutomationRow[]> {
-  if (/^(wf|awf|auto)_/.test(name)) return [{ id: name }];
+  if (isAutomationId(name)) return [{ id: name }];
   const slug = name.split('/').at(-1)!;
   const body = (await client.get('/v1/automations', {
     search: slug,
     limit: '100',
     ...(project ? { project } : {}),
   })) as { data?: AutomationRow[] };
-  const rows = (body.data ?? []).filter(
-    (a) => a.name === name || a.id === name || a.title === name
-  );
+  const rows = (body.data ?? []).filter((a) => a.name === slug);
   if (!rows.length) {
     // Projects are named by slug in messages, never by id.
     const label =
@@ -152,10 +150,10 @@ export async function automationRowsByName(
       }
     );
   }
-  const projects = [...new Set(rows.map((a) => a.projectId ?? null))];
+  const projects = [...new Set(rows.map((a) => a.project?.id ?? null))];
   if (!project && projects.length > 1) {
     const slugs = await projectSlugs(client);
-    throw ambiguousAutomation(
+    throw ambiguousProject(
       name,
       projects.map((id) => (id ? (slugs.get(id) ?? id) : 'none')).sort()
     );

@@ -34,10 +34,9 @@ import {
   experimentPath,
   followExperiment,
   loadExperiment,
-  studioPathOf,
   withPendingRuns,
 } from './experiments';
-import { evaluatorFileOf, projectRepo, resolveLiveTarget } from './start';
+import { evaluatorFileOf, liveAutomation, projectRepo } from './start';
 import {
   addEvaluatorNext,
   evaluatorAverages,
@@ -149,16 +148,16 @@ async function list(ctx: HandlerContext): Promise<void> {
     // In a clone, `eval` of the local source made experiments of your draft of it: list those too.
     const repo = await projectRepo(resolved).catch(() => undefined);
     const local = repo ? resolveLocalAutomation(repo, name) : undefined;
-    const live = await resolveLiveTarget(client, name, b.project).catch((err: unknown) => {
+    const live = await liveAutomation(client, name, b.project).catch((err: unknown) => {
       if (local && err instanceof CliError && err.code === 'not_found') return null;
       throw err;
     });
-    automations = live ? [live.detail] : [];
+    automations = live ? [live] : [];
     // A live automation's list already holds its drafts and previews (labelled by `source`); a
     // workflow that was never live is reached through its drafts.
     if (local && !live)
       for (const id of await draftAutomationIds(client, local.name, resolved.project!.ref))
-        automations.push({ id, type: 'workflow', name: local.name });
+        automations.push({ id, name: local.name, onlyDrafts: true });
   } else {
     const body = (await client.get('/v1/automations', {
       project: resolved.project!.ref,
@@ -172,12 +171,16 @@ async function list(ctx: HandlerContext): Promise<void> {
     for (const local of repo?.automations ?? []) {
       if (local.kind !== 'workflow' || live.has(local.name)) continue;
       for (const id of await draftAutomationIds(client, local.name, resolved.project!.ref))
-        automations.push({ id, type: 'workflow', name: local.name });
+        automations.push({ id, name: local.name, onlyDrafts: true });
     }
   }
   const contexts = automations.map((automation) => ({
     automation,
-    ctx: { ...b, automation: automationName(automation), studioPath: studioPathOf(automation) },
+    ctx: {
+      ...b,
+      automation: automationName(automation),
+      hasPage: automation.onlyDrafts !== true,
+    },
   }));
   const one = contexts.length === 1 ? contexts[0]! : null;
   // --all lists everything, also the pull request check evals a merge stopped (hidden by default).

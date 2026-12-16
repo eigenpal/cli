@@ -18,7 +18,8 @@ export const SourceLockPackageSchema: z.ZodType<SourceLockPackage> = z.lazy(() =
     commit: z.string().regex(SOURCE_COMMIT_SHA_PATTERN),
     dependencies: z.array(SourceLockPackageSchema),
     compiledAgent: CompiledAgentSnapshotSchema.optional(),
-    agentRuntimeConfig: z.record(z.string(), z.unknown()).optional(),
+    /** The lower turn limit of the invoke step that started this agent run. */
+    maxTurns: z.number().int().positive().optional(),
   })
 );
 
@@ -30,7 +31,7 @@ export type SourceLockPackage = {
   commit: string;
   dependencies: SourceLockPackage[];
   compiledAgent?: CompiledAgentSnapshot;
-  agentRuntimeConfig?: Record<string, unknown>;
+  maxTurns?: number;
 };
 
 export const SourceLockfileSchema = z.object({

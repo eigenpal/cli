@@ -14,6 +14,7 @@ eigenpal status
 eigenpal check [automation...]
 eigenpal setup
 eigenpal dev
+eigenpal upgrade
 eigenpal run [<project>/]<automation>[@<version|range|live|branch|commit>] [file]
 eigenpal eval <automation>[@<version|range|live|branch|commit>]
 eigenpal release <patch|minor|major|X.Y.Z>

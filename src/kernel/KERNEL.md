@@ -262,17 +262,17 @@ Tests for one lane live in that lane's folder.
 
 ## Library code handlers share
 
-| Need                                         | Where                                                                                                      |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| HTTP client, 429 retry, project scoping      | `src/lib/client.ts`                                                                                        |
-| Credentials and profiles                     | `src/lib/credentials.ts`, `src/lib/config.ts` (the sign-in and project come from `resolveContext`)         |
-| Link file, project root, origin              | `src/lib/project.ts`, `src/lib/link.ts`, `src/lib/git.ts`                                                  |
-| Project check, typecheck, local automations  | `src/lib/check-project.ts`, `src/lib/typecheck.ts`, `src/lib/local-automations.ts`                         |
-| Automation inputs, run form data, run events | `src/lib/automation-inputs.ts`, `src/commands-v1/runs/lib/run-form-data.ts`, `src/lib/run-events.ts`       |
-| Dev session and drafts                       | `src/lib/dev-session.ts`, `src/lib/dev-draft.ts`                                                           |
-| Reviews, email servers                       | `src/lib/reviews-cli.ts`                                                                                   |
-| init, git sign-in, agent definitions         | `src/commands-v1/project/lib/{scaffold,remote}.ts`, `src/lib/source-git.ts`, `src/lib/agent-definition.ts` |
-| auth, skill, docs                            | `src/commands-v1/org/lib/{auth,skill-tools,docs}.ts`                                                       |
+| Need                                         | Where                                                                                                 |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| HTTP client, 429 retry, project scoping      | `src/lib/client.ts`                                                                                   |
+| Credentials and profiles                     | `src/lib/credentials.ts`, `src/lib/config.ts` (the sign-in and project come from `resolveContext`)    |
+| Link file, project root, origin              | `src/lib/project.ts`, `src/lib/link.ts`, `src/lib/git.ts`                                             |
+| Project check, typecheck, local automations  | `src/lib/check-project.ts`, `src/lib/typecheck.ts`, `src/lib/local-automations.ts`                    |
+| Automation inputs, run form data, run events | `src/lib/automation-inputs.ts`, `src/commands-v1/runs/lib/run-form-data.ts`, `src/lib/run-events.ts`  |
+| Dev session and drafts                       | `src/lib/dev-session.ts`, `src/lib/dev-draft.ts`                                                      |
+| Reviews, email servers                       | `src/lib/reviews-cli.ts`                                                                              |
+| init, git sign-in, agent definitions         | `src/commands-v1/project/lib/{scaffold,remote}.ts`, `src/lib/source-git.ts`, `src/lib/agent-build.ts` |
+| auth, skill, docs                            | `src/commands-v1/org/lib/{auth,skill-tools,docs}.ts`                                                  |
 
 The 0.x command modules are deleted (07e7876bf); `git show 07e7876bf^:<path>`
 brings one back for reference. Import functions, never `register*` commander code.

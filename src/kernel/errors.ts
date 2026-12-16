@@ -42,7 +42,7 @@ export const ERROR_CATALOG = {
     hint: 'Run the command with --help to see what it needs.',
     when: 'A required argument or flag is missing.',
   },
-  ambiguous_automation: {
+  ambiguous_project: {
     exitCode: 2,
     hint: 'Name the project with --project <slug>, or run the command in its clone.',
     when: 'An automation name exists in several projects and no project was named.',
@@ -251,7 +251,7 @@ export const ERROR_CATALOG = {
   check_failed: {
     exitCode: 1,
     hint: 'Fix the errors listed, then run `eigenpal check` again.',
-    when: '`check` found errors.',
+    when: '`check` found errors, or the project does not install or build on this machine.',
   },
   git_failed: {
     exitCode: 1,
@@ -472,20 +472,20 @@ export function fromApiError(err: ApiError): CliError {
  * the candidates as `<project>/<automation>`. The kernel fills `next` with
  * the command again, once per project, with `--project <slug>`.
  */
-export function ambiguousAutomation(
+export function ambiguousProject(
   name: string,
   projects: string[],
   options: Pick<CliErrorOptions, 'status' | 'requestId' | 'cause'> = {}
 ): CliError {
   const candidates = projects.map((project) => `${project}/${name}`);
   return new CliError(
-    'ambiguous_automation',
+    'ambiguous_project',
     `${name} exists in several projects: ${candidates.join(', ')}. Name the project.`,
     { ...options, data: { candidates, projects } }
   );
 }
 
-/** The server's 409 `ambiguous_project` (`workflows.x is ambiguous: it exists in the projects a, b. ...`). */
+/** The server's 409 `ambiguous_project` (`x is ambiguous: it exists in the projects a, b. ...`). */
 function ambiguousFromServer(body: Record<string, unknown>, err: ApiError): CliError {
   const message = typeof body.message === 'string' ? body.message : '';
   const listed = Array.isArray(body.projects)
@@ -497,9 +497,8 @@ function ambiguousFromServer(body: Record<string, unknown>, err: ApiError): CliE
         .split(',')
         .map((p) => p.trim())
         .filter(Boolean);
-  const named = /^(\S+) is ambiguous/.exec(message)?.[1] ?? 'The automation';
-  const name = named.replace(/^(workflows|agents)\./, '').replaceAll('.', '/');
-  return ambiguousAutomation(name, projects, {
+  const name = /^(\S+) is ambiguous/.exec(message)?.[1] ?? 'The automation';
+  return ambiguousProject(name, projects, {
     status: err.status,
     requestId: typeof body.requestId === 'string' ? body.requestId : null,
     cause: err,
@@ -526,6 +525,10 @@ export function toCliError(err: unknown): CliError {
   }
   if (err instanceof UnreachableError)
     return new CliError('network', err.message, { hint: err.hint, cause: err });
+  // The project does not build or install. Its message may quote npm's output (`ECONNREFUSED` of a package
+  // registry), which is not about the EigenPal server. Told by its name, so the compiler is not loaded here.
+  if (err instanceof Error && err.name === 'WorkflowSourceError')
+    return new CliError('check_failed', err.message, { cause: err });
   if (isConnectionFailure(err))
     return new CliError(
       'network',

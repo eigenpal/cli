@@ -152,8 +152,8 @@ export type EvalResultsExportQuery = ExperimentExportQuery;
  */
 export const EvalResultExportRowSchema = z.object({
   executionId: z.string().min(1),
-  exampleId: z.string().min(1).nullable(),
-  exampleName: z.string().nullable(),
+  /** The dataset example, by name. */
+  example: z.string().min(1).nullable(),
   batchId: z.string().min(1).nullable(),
   evaluatorName: z.string().min(1),
   evaluatorType: z.enum(['exact_diff', 'llm_judge', 'custom_script', 'human_review']),
@@ -183,7 +183,7 @@ export type EvalResultExportRow = z.infer<typeof EvalResultExportRowSchema>;
  * (header row matches the field order of `EvalResultExportRowSchema`).
  */
 export const EvalResultsExportJsonSchema = z.object({
-  workflowId: z.string().min(1),
+  automationId: z.string().min(1),
   exportedAt: z.string().datetime({ offset: true }),
   results: z.array(EvalResultExportRowSchema),
 });

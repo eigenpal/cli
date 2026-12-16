@@ -6,7 +6,7 @@
  * 2. Send its manifest (JSON, and per file the LFS object id and size) to the draft's dataset.
  * 3. The server answers which objects it lacks; upload only those (bytes from the folder).
  * 4. Send the manifest again; the server builds the draft's working copy and names the example
- *    refs the experiment runs. Unchanged files cost nothing on the next eval.
+ *    names the experiment runs them by. Unchanged files cost nothing on the next eval.
  *
  * Server route (CLI_SPEC 12, S7; `packages/app/src/lib/datasets/draft.ts`):
  *
@@ -17,7 +17,7 @@
  *   200 { "ready": false, "missing": [ { "oid", "size", "transfer": "direct" | "files",
  *           "actions": { "upload"?: { "href", "header"? }, "verify": { "href", "header"? } } } ],
  *         "examples": [] }
- *   200 { "ready": true, "missing": [], "examples": [ { "name", "ref", "example", "written" } ] }
+ *   200 { "ready": true, "missing": [], "examples": [ { "name", "example", "written" } ] }
  *
  * `direct`: PUT the bytes to `upload.href` (an absolute, signed bucket URL gets only the action's
  * headers, never the CLI's API key; a relative one goes through the API client), then POST
@@ -54,7 +54,7 @@ export const MANIFEST_BYTES = 3 * 1024 * 1024;
 interface DraftAnswer {
   ready: boolean;
   missing: Missing[];
-  examples: Array<{ name: string; ref: string | null }>;
+  examples: Array<{ name: string; example: string }>;
 }
 
 export const draftDatasetPath = (automationId: string) =>
@@ -79,7 +79,7 @@ function answerOf(body: unknown): DraftAnswer {
     examples: Array.isArray(b.examples)
       ? (b.examples as Obj[]).map((e) => ({
           name: String(e.name ?? ''),
-          ref: typeof e.ref === 'string' ? e.ref : null,
+          example: String(e.example ?? ''),
         }))
       : [],
   };
@@ -161,8 +161,8 @@ export interface StagedDataset {
   examples: LocalExample[];
   /** The folder's digest (`readLocalDataset`). */
   digest: string;
-  /** Per example folder name: the ref an experiment runs it by. */
-  refs: Map<string, string | null>;
+  /** Per example folder name: the name of the copy an experiment runs. */
+  draftNames: Map<string, string>;
 }
 
 /**
@@ -205,7 +205,7 @@ export async function stageLocalDataset(
   const byOid = new Map<string, LocalDatasetFile>();
   const pointers = new Map<string, LocalDatasetFile>();
   for (const f of examples.flatMap((e) => e.files)) (f.local ? byOid : pointers).set(f.oid, f);
-  const refs = new Map<string, string | null>();
+  const draftNames = new Map<string, string>();
   const parts = manifestParts(manifestOf(examples));
   for (const [index, part] of parts.entries()) {
     const body = { version: args.sourceRef, digest, examples: part };
@@ -257,14 +257,14 @@ export async function stageLocalDataset(
           }
         );
     }
-    for (const e of answer.examples) refs.set(e.name, e.ref);
+    for (const e of answer.examples) draftNames.set(e.name, e.example);
   }
-  return { examples, digest, refs };
+  return { examples, digest, draftNames };
 }
 
 /**
- * `evalHooks.localDataset`: put the local examples into the draft's dataset and return the example
- * refs for the experiment. Returns [] (with a warning) when the server has no such route yet.
+ * `evalHooks.localDataset`: put the local examples into the draft's dataset and return the names
+ * the experiment runs them by. Returns [] (with a warning) when the server has no such route yet.
  */
 export async function localDatasetForEval(
   args: LocalDatasetArgs,
@@ -291,9 +291,7 @@ export async function localDatasetForEval(
     );
     return [];
   }
-  return staged.examples.map(
-    (e) => staged.refs.get(e.name) ?? `name:${encodeURIComponent(e.name)}`
-  );
+  return staged.examples.map((e) => staged.draftNames.get(e.name) ?? e.name);
 }
 
 const ROUTE_MISSING = new Error('route missing');

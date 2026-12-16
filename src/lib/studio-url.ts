@@ -42,6 +42,21 @@ export function studioUrl(
   );
 }
 
+/**
+ * The Studio page of an automation, workflow or agent, or a page under it (`/evals/experiments/<id>`).
+ * Null without a project: an automation's name is its name in one project.
+ */
+export function automationUrl(
+  baseUrl: string,
+  project: string | null | undefined,
+  name: string,
+  path = ''
+): string | null {
+  return project
+    ? studioUrl(baseUrl, project, `/automations/${encodeURIComponent(name)}${path}`)
+    : null;
+}
+
 /** The project Studio links name: the linked or key project's name when it is the target, else `--project` as given. */
 export function studioProject(
   config: Pick<CliConfig, 'project' | 'linkedProject' | 'keyProject'>

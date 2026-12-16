@@ -49,10 +49,11 @@ import {
 import {
   checkRunText,
   evaluatorFileOf,
+  liveAutomation,
+  nameOfAutomationRef,
   namesPreview,
   prepareDraft,
   projectRepo,
-  resolveLiveTarget,
   resolveRunTarget,
   splitVersion,
   type PreviewWait,
@@ -73,7 +74,7 @@ export interface LocalDatasetArgs {
   resolved: ResolvedContext;
   root: string;
   automation: DiscoveredAutomation;
-  /** The experiment's automation (`wf_...` or `agents.<name>`) and the draft it runs. */
+  /** The experiment's automation (see `isAutomationId`) and the draft it runs. */
   automationId: string;
   sourceRef: string;
   /** Example folder names under `<automation>/dataset/` to include. */
@@ -82,7 +83,7 @@ export interface LocalDatasetArgs {
 
 /**
  * Hooks other lanes fill. `localDataset` uploads the local dataset examples
- * for a draft experiment (S7) and returns the example refs to run.
+ * for a draft experiment (S7) and returns the names to run them by.
  */
 export const evalHooks: {
   localDataset: ((args: LocalDatasetArgs) => Promise<string[]>) | null;
@@ -103,7 +104,6 @@ interface Planned {
   sourceRef: string | undefined;
   examples: string[] | undefined;
   automation: string;
-  studioPath: string | null;
   automationRecord: Obj | null;
 }
 
@@ -125,13 +125,13 @@ async function planDraft(
   const { repo, automation } = target;
   const { target: pinned } = await prepareDraft(resolved, target, clock);
   const { automationId, sourceRef } = pinnedTarget(pinned);
-  const refs: string[] = [];
+  const staged: string[] = [];
   const dataset = localDatasetExamples(repo.root, automation.dir).filter(
     (n) => selected.length === 0 || selected.includes(n)
   );
   if (dataset.length) {
     if (evalHooks.localDataset)
-      refs.push(
+      staged.push(
         ...(await withPipedWait(
           evalHooks.localDataset({
             client: resolved.client,
@@ -163,12 +163,8 @@ async function planDraft(
   return {
     automationId,
     sourceRef,
-    examples: refs,
+    examples: staged,
     automation: automation.name,
-    studioPath:
-      automation.kind === 'agent'
-        ? `agents/${encodeURIComponent(automation.name)}`
-        : `workflows/${encodeURIComponent(automationId)}`,
     automationRecord: null,
   };
 }
@@ -180,7 +176,7 @@ async function planLive(
   selected: string[],
   wait: PreviewWait
 ): Promise<Planned> {
-  const { detail } = await resolveLiveTarget(
+  const detail = await liveAutomation(
     resolved.client,
     name,
     resolved.project?.slug ?? resolved.project?.ref ?? null,
@@ -192,9 +188,8 @@ async function planLive(
   return {
     automationId: String(detail.id),
     sourceRef: version && version !== 'live' ? version : undefined,
-    examples: selected.length ? selected.map((n) => `name:${encodeURIComponent(n)}`) : undefined,
-    automation: String(detail.name ?? detail.slug ?? name),
-    studioPath: null,
+    examples: selected.length ? selected : undefined,
+    automation: String(detail.name ?? name),
     automationRecord: detail,
   };
 }
@@ -211,8 +206,10 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
   // Piped (an agent's tool), one `waiting:` line 10s in and every 30s after, across every phase.
   const clock = newPipedClock();
   const client = resolved.client;
-  const text = String(ctx.args.automation);
-  const { name, version } = splitVersion(text);
+  const split = splitVersion(String(ctx.args.automation));
+  const { version } = split;
+  const name = await nameOfAutomationRef(resolved, split.name);
+  const text = version === null ? name : `${name}@${version}`;
   checkRunText(name, version);
   const selected = (ctx.flags.example as string[]) ?? [];
   const repo = await projectRepo(resolved);
@@ -230,7 +227,7 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
     plan = await rideOutOutage(
       () =>
         live
-          ? planLive(resolved, name, version, selected, {
+          ? planLive(resolved, local?.name ?? name, version, selected, {
               timeoutMs: Math.max(0, deadline - Date.now()),
               root: repo?.root ?? null,
               again: evalAgain,
@@ -314,23 +311,23 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
     baseUrl: resolved.baseUrl,
     project: resolved.project?.slug ?? resolved.project?.ref ?? null,
   };
-  // A draft's experiment is listed with its live automation: link there, not to the draft's own page.
-  let studioPath = plan.studioPath;
-  // An agent's experiment stays on its agent page (`agents/<name>`): an agent has no workflow page.
-  if (!live && !plan.studioPath?.startsWith('agents/')) {
+  // A draft's or preview's experiment is listed with its live automation. A workflow that was never live
+  // has no page yet; an agent has one from its first draft.
+  let hasPage =
+    (live && !namesPreview(version)) || (local?.kind ?? plan.automationRecord?.kind) === 'agent';
+  if (!hasPage) {
     try {
       const home = (await client.get(`/v1/experiments/${encodeURIComponent(id)}`)) as Obj;
-      if (typeof home.automationId === 'string' && home.automationId !== plan.automationId)
-        studioPath = `workflows/${encodeURIComponent(home.automationId)}`;
+      hasPage = typeof home.automationId === 'string' && home.automationId !== plan.automationId;
     } catch {
-      // The draft's own page still opens the experiment.
+      // The link to its runs still opens the experiment.
     }
   }
   const loaded: LoadedExperiment = {
     automationId: plan.automationId,
     automation: plan.automationRecord,
     detail: { status: 'queued', ...created, id },
-    ctx: { ...base, automation: plan.automation, studioPath },
+    ctx: { ...base, automation: plan.automation, hasPage },
   };
   if (ctx.flags.wait === false) {
     const view = { ...experimentView(loaded.detail, loaded.ctx), baseline: null };

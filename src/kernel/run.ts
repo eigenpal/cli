@@ -485,7 +485,7 @@ function withProjectNext(err: CliError, tokens: string[]): CliError {
     );
     return clones.length ? withNext(err, [...clones, ...err.next]) : err;
   }
-  if (err.code !== 'ambiguous_automation' && err.code !== 'project_required') return err;
+  if (err.code !== 'ambiguous_project' && err.code !== 'project_required') return err;
   if (err.next.length) return err;
   const projects = Array.isArray(err.data.projects) ? (err.data.projects as string[]) : [];
   // Clones below this folder: the agent cds into one, the CLI never picks it.
@@ -495,7 +495,7 @@ function withProjectNext(err: CliError, tokens: string[]): CliError {
       : [];
   if (!projects.length && !clones.length) return err;
   const next =
-    err.code === 'ambiguous_automation'
+    err.code === 'ambiguous_project'
       ? projects.map((project) => commandLine([...tokens, '--project', project]))
       : [
           ...clones,

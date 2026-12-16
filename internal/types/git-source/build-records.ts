@@ -7,22 +7,13 @@
 import { createHash } from 'node:crypto';
 import { compareSemver, parseSemver } from '../util/semver';
 import { canonicalArtifactJson } from './build-artifact';
-import { DottedPackageNameSchema, dottedPackageNameToPath } from './grammar';
 import { repositoryLink } from './repository-link';
 
-/** The workflow slugs a build's manifest lists (`workflows.billing.monthly` is `billing/monthly`). */
+/** The names of the workflows a build holds. */
 export function buildWorkflowSlugs(
-  items: readonly { kind: 'workflow' | 'agent'; target: string }[]
+  items: readonly { kind: 'workflow' | 'agent'; name: string }[]
 ): string[] {
-  const slugs: string[] = [];
-  for (const item of items) {
-    if (item.kind !== 'workflow') continue;
-    const parsed = DottedPackageNameSchema.safeParse(item.target.split('@')[0]);
-    if (!parsed.success) continue;
-    const [root, ...rest] = dottedPackageNameToPath(parsed.data).split('/');
-    if (root === 'workflows' && rest.length) slugs.push(rest.join('/'));
-  }
-  return slugs;
+  return items.filter((item) => item.kind === 'workflow').map((item) => item.name);
 }
 
 /**

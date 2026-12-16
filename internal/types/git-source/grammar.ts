@@ -103,26 +103,6 @@ export const ReleaseTagSchema = z.string().superRefine((value, ctx) => {
 });
 export type ReleaseTag = z.infer<typeof ReleaseTagSchema>;
 
-export const AutomationTargetSchema = z.string().superRefine((value, ctx) => {
-  const [target, ref, extra] = value.split('@');
-  if (!target || extra !== undefined) {
-    ctx.addIssue({ code: 'custom', message: 'Automation target must be <package>[@ref]' });
-    return;
-  }
-  if (!DottedPackageNameSchema.safeParse(target).success) {
-    ctx.addIssue({ code: 'custom', message: `Invalid automation target: ${target}` });
-  }
-  const root = target.split('.')[0];
-  const refSchema =
-    root === 'workflows'
-      ? z.union([SourceVersionRefSchema, StoredWorkflowVersionRefSchema])
-      : SourceVersionRefSchema;
-  if (ref && !refSchema.safeParse(ref).success) {
-    ctx.addIssue({ code: 'custom', message: `Invalid automation ref: ${ref}` });
-  }
-});
-export type AutomationTarget = z.infer<typeof AutomationTargetSchema>;
-
 /** The version a new run asks for. One grammar for workflows and agents; `live` is the default. */
 export const RUN_VERSION_LIVE = 'live';
 export const RunVersionSchema = z.string().superRefine((value, ctx) => {
@@ -209,30 +189,6 @@ export function runStartBody(
     automation,
     ...(version && version !== RUN_VERSION_LIVE ? { version } : {}),
     input,
-  };
-}
-
-export function parseAutomationTarget(target: AutomationTarget): {
-  packageName: DottedPackageName;
-  packagePath: SourcePackagePath;
-  type: SourcePackageType;
-  slug: string;
-  ref: SourceVersionRef | StoredWorkflowVersionRef;
-} {
-  const parsed = AutomationTargetSchema.parse(target);
-  const [rawPackageName, rawRef] = parsed.split('@') as [DottedPackageName, string | undefined];
-  const packagePath = dottedPackageNameToPath(rawPackageName);
-  const [type, ...slugParts] = packagePath.split('/') as [SourcePackageType, ...string[]];
-  const ref = rawRef ?? 'latest';
-  return {
-    packageName: DottedPackageNameSchema.parse(rawPackageName),
-    packagePath,
-    type,
-    slug: slugParts.join('/'),
-    ref:
-      type === 'workflows'
-        ? StoredWorkflowVersionRefSchema.parse(ref)
-        : SourceVersionRefSchema.parse(ref),
   };
 }
 

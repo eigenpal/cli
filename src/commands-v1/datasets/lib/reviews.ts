@@ -26,7 +26,7 @@ import {
 } from '../../../kernel';
 import { ApiError, type ApiClient } from '../../../lib/client';
 import { studioUrl } from '../../../lib/studio-url';
-import { resolveLiveTarget } from '../../runs/lib/start';
+import { liveAutomation } from '../../runs/lib/start';
 
 type Obj = Record<string, unknown>;
 
@@ -242,8 +242,12 @@ function renderReview(value: unknown): string {
 // ------------------------------------------------------------------------------------------------
 // Lookups
 
-async function automationTarget(client: ApiClient, name: string, project: string | null) {
-  const { detail } = await resolveLiveTarget(client, name, project).catch((err: unknown) => {
+async function reviewedAutomation(
+  client: ApiClient,
+  name: string,
+  project: string | null
+): Promise<{ id: string; name: string }> {
+  const live = await liveAutomation(client, name, project).catch((err: unknown) => {
     // A review is of a live automation's dataset: one that exists only on a branch is released first.
     if (err instanceof CliError && err.code === 'not_found')
       throw new CliError(
@@ -256,9 +260,7 @@ async function automationTarget(client: ApiClient, name: string, project: string
       );
     throw err;
   });
-  // The API names the automation by its bare name (in the client's project) or its id.
-  const bare = String(detail.name ?? name);
-  return { target: bare, id: String(detail.id ?? bare), name: bare };
+  return { id: String(live.id), name: String(live.name) };
 }
 
 /** Today a review is only reachable under its automation: find it in the organization's inbox. */
@@ -287,11 +289,11 @@ async function loadReview(client: ApiClient, reviewId: string) {
   return { detail, automationId, automation: (row.automationName as string | undefined) ?? null };
 }
 
-async function serverExamples(client: ApiClient, target: string): Promise<string[]> {
+async function serverExamples(client: ApiClient, automationId: string): Promise<string[]> {
   const names: string[] = [];
   let cursor: string | null = null;
   for (let page = 0; page < 100; page++) {
-    const body = (await client.get(`/v1/automations/${encodeURIComponent(target)}/examples`, {
+    const body = (await client.get(`/v1/automations/${encodeURIComponent(automationId)}/examples`, {
       limit: '100',
       ...(cursor ? { cursor } : {}),
     })) as { data?: Obj[]; nextCursor?: string | null };
@@ -309,11 +311,11 @@ export async function createReview(ctx: HandlerContext): Promise<void> {
   const resolved = await resolveContext(ctx, { preferProject: true });
   const { client } = resolved;
   const name = String(ctx.args.automation);
-  const automation = await automationTarget(client, name, projectOf(resolved));
+  const automation = await reviewedAutomation(client, name, projectOf(resolved));
   const selected = (ctx.flags.example as string[]) ?? [];
   const examples = selected.length
     ? [...new Set(selected)]
-    : await serverExamples(client, automation.target);
+    : await serverExamples(client, automation.id);
   if (examples.length === 0)
     throw new CliError('not_found', `${automation.name} has no dataset examples on the server.`, {
       hint: 'Commit and push the dataset folder, wait until the build is live, then ask for the review.',
@@ -333,7 +335,7 @@ export async function createReview(ctx: HandlerContext): Promise<void> {
   });
   let created: Obj;
   try {
-    created = (await client.post(reviewsPath(automation.target), body)) as Obj;
+    created = (await client.post(reviewsPath(automation.id), body)) as Obj;
   } catch (err) {
     if (err instanceof ApiError && err.status === 404)
       throw new CliError(
@@ -365,14 +367,14 @@ export async function listDatasetReviews(ctx: HandlerContext): Promise<void> {
         ? CLOSED.join(',')
         : undefined;
   const filter = typeof ctx.flags.automation === 'string' ? ctx.flags.automation : null;
-  const automation = filter ? await automationTarget(client, filter, projectOf(resolved)) : null;
+  const automation = filter ? await reviewedAutomation(client, filter, projectOf(resolved)) : null;
   const page = await paginate(
     ctx,
     cursorSource(async ({ limit, cursor }) => {
       const params: Record<string, string> = { limit: String(limit), ...(cursor && { cursor }) };
       if (status) params.status = status;
       const body = (await client.get(
-        automation ? reviewsPath(automation.target) : '/v1/dataset-review-requests',
+        automation ? reviewsPath(automation.id) : '/v1/dataset-review-requests',
         params
       )) as { data?: Obj[]; nextCursor?: string | null };
       const rows = (body.data ?? []).map((r) =>

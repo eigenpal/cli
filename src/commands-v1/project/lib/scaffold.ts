@@ -68,7 +68,7 @@ export function resolveStartersRoot(): string {
 }
 
 /**
- * Every template is an SDK 1.0.0 project: the base template, with a template's own workflow folder (and its
+ * Each starter uses the SDK version of the CLI and the base template, with its own workflow folder (and its
  * README and input.json) in place of the base workflow. No shared file (package.json, AGENTS.md) names the
  * starter's workflow, so none goes stale when the starter is replaced.
  */

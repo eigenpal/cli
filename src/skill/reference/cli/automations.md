@@ -74,9 +74,9 @@ eigenpal automations get invoice-extraction@live
 
 ### Arguments
 
-| Argument     | Meaning                                                                                 |
-| ------------ | --------------------------------------------------------------------------------------- |
-| `automation` | Name or path of the automation; @live for what is live, not the local source (required) |
+| Argument     | Meaning                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------- |
+| `automation` | Name, path or id of the automation; @live for what is live, not the local source (required) |
 
 ### Output
 

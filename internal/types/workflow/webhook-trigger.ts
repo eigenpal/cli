@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { engineSpelling, sdkSpelling } from './sdk-values';
 
 /**
  * Inbound webhook trigger configuration: how a sender authenticates, which
@@ -532,14 +533,38 @@ export const SDK_WEBHOOK_VALUES: Readonly<Record<string, string>> = {
   microsoft_graph: 'microsoft-graph',
 };
 
-/** Webhook options with every SDK value in the engine's spelling (deep; keys and other values unchanged). */
-export function engineWebhookOptions<T>(value: T): T {
-  if (typeof value === 'string')
-    return (Object.hasOwn(SDK_WEBHOOK_VALUES, value) ? SDK_WEBHOOK_VALUES[value] : value) as T;
-  if (Array.isArray(value)) return value.map(engineWebhookOptions) as T;
-  if (value && typeof value === 'object')
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, engineWebhookOptions(item)])
-    ) as T;
-  return value;
+/** Only these three fields are preset names. Filters, headers and mapping defaults are user data. */
+function translateWebhookOptions(
+  options: Record<string, unknown>,
+  spell: (value: unknown) => unknown
+) {
+  const result = { ...options };
+  const { verify, challenge } = options;
+  if (typeof verify === 'string') result.verify = spell(verify);
+  else if (verify && typeof verify === 'object' && 'format' in verify)
+    result.verify = { ...verify, format: spell(verify.format) };
+  if (typeof challenge === 'string') result.challenge = spell(challenge);
+  return result;
 }
+
+export const engineWebhookOptions = (options: Record<string, unknown>) =>
+  translateWebhookOptions(options, (value) => engineSpelling(SDK_WEBHOOK_VALUES, value));
+export const sdkWebhookOptions = (options: Record<string, unknown>) =>
+  translateWebhookOptions(options, (value) => sdkSpelling(SDK_WEBHOOK_VALUES, value));
+
+/** The API returns the options as declared in the SDK, before the receiver translates presets. */
+const sdkEnum = (names: readonly string[]) =>
+  z.enum(names.map((name) => String(sdkSpelling(SDK_WEBHOOK_VALUES, name))));
+export const SdkWebhookTriggerOptionsSchema = WebhookTriggerOptionsSchema.extend({
+  verify: z
+    .union([
+      sdkEnum(VERIFY_PRESET_NAMES),
+      WebhookHmacConfigSchema.extend({
+        format: sdkEnum(WebhookHmacConfigSchema.shape.format.unwrap().options).optional(),
+      }),
+    ])
+    .optional(),
+  challenge: z
+    .union([sdkEnum(CHALLENGE_PRESET_NAMES), ChallengeRuleSchema, z.array(ChallengeRuleSchema)])
+    .optional(),
+});

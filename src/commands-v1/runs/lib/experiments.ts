@@ -1,6 +1,7 @@
 /** Experiments on the server: resolve by id, follow, list, compare, baseline. */
 import { isDevDraftVersion } from '@eigenpal/types';
 import { CliError, waitFor, type PipedClock } from '../../../kernel';
+import { isAutomationId } from '../../../lib/automation-id';
 import { ApiError, type ApiClient } from '../../../lib/client';
 import { outcomeChange } from '../../../lib/experiment-compare';
 import {
@@ -38,27 +39,10 @@ export function experimentPath(automationId: string, id?: string): string {
   return id ? `${base}/${encodeURIComponent(id)}` : base;
 }
 
-/** The Studio path segment of an automation's pages. */
-export function studioPathOf(automation: Obj | null, workflowId?: string | null): string | null {
-  if (!automation) return null;
-  if (automation.kind === 'agent' && typeof automation.name === 'string')
-    return `agents/${encodeURIComponent(automation.name)}`;
-  const id =
-    workflowId ??
-    (typeof automation.id === 'string' && automation.id.startsWith('wf_') ? automation.id : null);
-  if (id) return `workflows/${encodeURIComponent(id)}`;
-  return null;
-}
-
-/** An id the server minted for a workflow or agent (a draft's `wf_<hash>`): never a name to pass to a command. */
-export function isMintedId(value: string): boolean {
-  return /^(wf|wfrc|awf)_[A-Za-z0-9]+$/.test(value);
-}
-
 /** The automation's name, as commands take it; null when the server knows it only by id. */
 export function automationName(automation: Obj | null): string | null {
   const name = automation?.name;
-  return typeof name === 'string' && name && !isMintedId(name) ? name : null;
+  return typeof name === 'string' && name && !isAutomationId(name) ? name : null;
 }
 
 export async function getAutomationById(client: ApiClient, id: string): Promise<Obj | null> {
@@ -86,53 +70,36 @@ async function firstRun(client: ApiClient, detail: Obj): Promise<Obj | null> {
 export async function loadExperiment(
   client: ApiClient,
   id: string,
-  base: { baseUrl: string; project: string | null },
-  known?: { automationId: string; automation?: Obj | null; studioPath?: string | null }
+  base: { baseUrl: string; project: string | null }
 ): Promise<LoadedExperiment> {
-  let automationId = known?.automationId;
-  // The server's name for the automation: also a draft's that was never live (its id is no name).
-  let refName: string | null = null;
-  if (!automationId) {
+  const read = async (path: string): Promise<Obj> => {
     try {
-      const ref = (await client.get(`/v1/experiments/${encodeURIComponent(id)}`)) as Obj;
-      automationId = String(ref.automationId ?? '');
-      refName = typeof ref.automation === 'string' && ref.automation ? ref.automation : null;
+      return (await client.get(path)) as Obj;
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) throw notFound(id);
       throw err;
     }
-    if (!automationId) throw notFound(id);
-  }
-  let detail: Obj;
-  try {
-    detail = (await client.get(experimentPath(automationId, id))) as Obj;
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 404) throw notFound(id);
-    throw err;
-  }
-  const automation =
-    known?.automation !== undefined
-      ? known.automation
-      : await getAutomationById(client, automationId);
-  let name = automationName(automation) ?? refName;
-  let studioPath = known?.studioPath ?? studioPathOf(automation);
+  };
+  const ref = await read(`/v1/experiments/${encodeURIComponent(id)}`);
+  const automationId = String(ref.automationId ?? '');
+  if (!automationId) throw notFound(id);
+  // The server's name for the automation: also a draft's that was never live (its id is no name).
+  const refName = typeof ref.automation === 'string' && ref.automation ? ref.automation : null;
+  const detail = await read(experimentPath(automationId, id));
+  const automation = await getAutomationById(client, automationId);
+  const registered = automationName(automation);
+  let name = registered ?? refName;
   // The experiment's project is its runs' (a draft's experiment is reached by id from anywhere):
   // links never name the project this command happens to run in.
-  let project = base.project;
-  if (!known) {
-    const run = await firstRun(client, detail);
-    name ??=
-      typeof run?.automation === 'string' && !isMintedId(run.automation) ? run.automation : null;
-    // Runs are stored under the automation's id: it is the workflow page's id too.
-    studioPath ??= studioPathOf(automation, automationId);
-    const slug = run?.project;
-    if (typeof slug === 'string' && slug) project = slug;
-  }
+  const run = await firstRun(client, detail);
+  name ??=
+    typeof run?.automation === 'string' && !isAutomationId(run.automation) ? run.automation : null;
+  const project = typeof run?.project === 'string' && run.project ? run.project : base.project;
   return {
     automationId,
     automation,
     detail,
-    ctx: { ...base, project, automation: name, studioPath },
+    ctx: { ...base, project, automation: name, hasPage: registered !== null },
   };
 }
 

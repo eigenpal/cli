@@ -20,6 +20,7 @@ export const STANDARD_RUN_FAILURE_EXAMPLES: ReadonlyArray<{
     ['output_schema_validation_failed', 'Run output did not match the expected schema.'],
     ['llm_model_mismatch', 'The configured model belongs to a different provider.'],
     ['llm_model_not_found', 'The model provider does not recognize the requested model.'],
+    ['run_timeout', "The run took longer than its workflow's `timeout`."],
     ['agent_limit_reached', 'The agent reached its execution limit.'],
     ['unknown_error', 'A failure without a classified code was recorded.'],
   ].map(([code, message]) => ({

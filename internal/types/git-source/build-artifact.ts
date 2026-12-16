@@ -4,7 +4,7 @@ import { stableJson } from '../util/stable-json';
 import { findCodeBundleIssues } from '../workflow/code-bundles';
 import { SdkWorkflowManifestSchema } from '../workflow/sdk-definition';
 import { CompiledAgentSnapshotSchema, type CompiledAgentSnapshot } from './agent-definition';
-import { AUTOMATION_KIND_NAMES, AUTOMATION_KINDS, automationOfEntry } from './discovery';
+import { AUTOMATION_KIND_NAMES, automationOfEntry } from './discovery';
 import { SOURCE_PACKAGE_SEGMENT_PATTERN } from './grammar';
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
@@ -22,16 +22,16 @@ const relativePath = z
 /**
  * Shared contract for CI builds and repository builds. No environment credentials or activation state.
  *
- * Format 3 (SDK 1.0.0, spec E.1): a workflow is `project/workflows/<name>/manifest.json` (what `describe()`
- * gives) and every workflow runs the one project bundle named by `bundle` (`project/project.js`), the layout
- * the project build writes. Agents are unchanged
- * (`agents/<name>/agent.json`). Format 2 (`workflows/<name>/definition.json`, the compiled YAML-shaped
- * definition) is still read, for builds made before 1.0.0.
+ * Format 4 (EigenPal 1.1): a workflow is `project/workflows/<name>/manifest.json` (what `describe()`
+ * gives) and every workflow runs the one project bundle named by `bundle` (`project/project.js`). An agent is
+ * `agents/<name>/agent.json`. An automation is its name alone, without a `target`. Format 2
+ * (`workflows/<name>/definition.json`, the compiled YAML-shaped definition) is still read, for builds made
+ * before 1.0.0. A format 3 build (SDK 1.0) is rewritten as format 4 by the migration that came with 1.1.
  */
 export const BuildArtifactManifestSchema = z
   .strictObject({
-    format: z.union([z.literal(2), z.literal(3)]),
-    /** Format 3: the project bundle every workflow of the build runs. */
+    format: z.union([z.literal(2), z.literal(4)]),
+    /** Format 4: the project bundle every workflow of the build runs. */
     bundle: z
       .strictObject({
         file: relativePath,
@@ -59,7 +59,8 @@ export const BuildArtifactManifestSchema = z
       z.strictObject({
         name: z.string().min(1),
         kind: z.enum(AUTOMATION_KIND_NAMES),
-        target: z.string().min(1),
+        /** Only in format 2: the name after its kind, `workflows.<name>`. Nothing reads it. */
+        target: z.string().min(1).optional(),
         path: relativePath,
         file: relativePath,
         sha256,
@@ -70,15 +71,16 @@ export const BuildArtifactManifestSchema = z
     const names = new Set<string>();
     const files = new Set<string>();
     manifest.automations.forEach((entry, index) => {
-      const root = AUTOMATION_KINDS[entry.kind].root;
       const expectedFile =
-        entry.kind === 'workflow' && manifest.format === 3
-          ? `project/workflows/${entry.name}/manifest.json`
-          : `${root}/${entry.name}/${entry.kind === 'workflow' ? 'definition' : 'agent'}.json`;
+        entry.kind === 'agent'
+          ? `agents/${entry.name}/agent.json`
+          : manifest.format === 2
+            ? `workflows/${entry.name}/definition.json`
+            : `project/workflows/${entry.name}/manifest.json`;
       // The entry file decides the identity (`sales/scoring/workflow.ts` is `scoring`).
       const source = automationOfEntry(entry.path);
       if (
-        entry.target !== `${root}.${entry.name}` ||
+        (manifest.format === 4) !== (entry.target === undefined) ||
         entry.file !== expectedFile ||
         source?.kind !== entry.kind ||
         source.name !== entry.name ||
@@ -101,17 +103,17 @@ export const BuildArtifactManifestSchema = z
       files.add(entry.file);
     });
     const hasWorkflows = manifest.automations.some((entry) => entry.kind === 'workflow');
-    if (manifest.format === 3 && hasWorkflows && !manifest.bundle)
+    if (manifest.format !== 2 && hasWorkflows && !manifest.bundle)
       ctx.addIssue({
         code: 'custom',
         path: ['bundle'],
-        message: 'A format 3 build with workflows names its bundle',
+        message: 'A build with workflows names its bundle',
       });
     if (manifest.format === 2 && manifest.bundle)
       ctx.addIssue({
         code: 'custom',
         path: ['bundle'],
-        message: 'Only format 3 builds have a project bundle',
+        message: 'A format 2 build has no project bundle',
       });
   });
 export type BuildArtifactManifest = z.infer<typeof BuildArtifactManifestSchema>;
@@ -153,7 +155,7 @@ export function agentArtifact(snapshot: CompiledAgentSnapshot): CompiledAgentSna
  * The digest of a build: what `project_builds.digest` holds, a pull request
  * check records and promotion compares (`EigenPal-Digest: v1:<digest>`). It
  * covers the compiled files only: the sorted `<automation name>:<sha256>`
- * lines, and for a format 3 build the project bundle that holds the workflows'
+ * lines, and from format 3 the project bundle that holds the workflows'
  * code (its manifests do not). Not the compiler's name or version, the SDK
  * version, the commit (`source.commit`) or the machine: the same compiled
  * files have the same digest whoever built them. All of those stay in the
@@ -191,7 +193,7 @@ export function verifyBuildArtifact(
         throw new Error(`Invalid agent executable: ${entry.file}`);
       continue;
     }
-    if (manifest.format === 3) {
+    if (manifest.format !== 2) {
       // An SDK workflow's manifest (`describe()`): its name is its folder's name.
       const parsed = SdkWorkflowManifestSchema.safeParse(definition);
       if (!parsed.success) throw new Error(`Invalid workflow manifest: ${entry.file}`);

@@ -7,6 +7,7 @@
  * builds and runs it (`prepareDevRun`).
  */
 import { bundleProject, isInside, type Finding } from '@eigenpal/project-compiler';
+import type { AutomationTriggers } from '@eigenpal/types';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -16,7 +17,6 @@ import { bundleOptions } from './workflow-source';
 
 /** What `workflow.describe()` gives (spec B.7); the SDK's `Manifest`, read structurally. */
 export interface WorkflowManifest {
-  schemaVersion?: 1;
   /** The workflow's name: its folder's name. */
   name?: string;
   description?: string;
@@ -26,9 +26,11 @@ export interface WorkflowManifest {
   outputSchema?: unknown;
   /** The provider id for ai steps that pick none. */
   model?: string;
-  triggers?: Record<string, unknown>;
+  triggers?: Partial<AutomationTriggers>;
   /** The variables the workflow's steps declare in `env`. */
   env?: string[];
+  /** The longest the whole run may take, in milliseconds. */
+  timeout?: number;
   outline?: OutlineNode[];
   /** The evaluator plan (`.defineEvaluator()` ... `.defineEvalPass()`), the shape an agent compiles to. */
   evaluation?: {
@@ -45,7 +47,10 @@ export interface OutlineNode {
   kind?: string;
   type?: string;
   description?: string;
+  /** An invoke: the name of what it runs (`project/name` in another project, `(name)` defined inline). */
   target?: string;
+  /** The longest the step, or the run an invoke starts, may take, in milliseconds. */
+  timeout?: number;
   groups?: { label: string; nodes: OutlineNode[] }[];
 }
 
@@ -178,36 +183,14 @@ async function buildEach(
   return result;
 }
 
-/** The workflows of this project a manifest's outline invokes, by folder name, in every nested block. */
-export function invokedWorkflows(manifest: WorkflowManifest): string[] {
+/** What a manifest's outline invokes in this project (workflows and agents), by name, in every nested block. */
+export function invokedNames(manifest: WorkflowManifest): string[] {
   const found = new Set<string>();
   const walk = (nodes: readonly OutlineNode[] | undefined) => {
     for (const node of nodes ?? []) {
-      // Not an agent, an inline workflow (`(name)`) or another project's workflow (`project/name`).
-      if (
-        node.kind === 'invoke' &&
-        typeof node.target === 'string' &&
-        !node.target.startsWith('agents.') &&
-        !node.target.startsWith('(') &&
-        !node.target.includes('/')
-      )
+      // Not one defined inline (`(name)`) or another project's (`project/name`).
+      if (node.kind === 'invoke' && node.target && !/^\(|\//.test(node.target))
         found.add(node.target.split('@')[0]!);
-      for (const group of node.groups ?? []) walk(group.nodes);
-    }
-  };
-  walk(manifest.outline);
-  return [...found].sort();
-}
-
-/** The agents a manifest's outline invokes (`agents.<slug>`), in every nested block. */
-export function invokedAgents(manifest: WorkflowManifest): string[] {
-  const found = new Set<string>();
-  const walk = (nodes: readonly OutlineNode[] | undefined) => {
-    for (const node of nodes ?? []) {
-      if (node.kind === 'invoke' && typeof node.target === 'string') {
-        const match = /^agents\.([^@]+)/.exec(node.target);
-        if (match) found.add(match[1]!);
-      }
       for (const group of node.groups ?? []) walk(group.nodes);
     }
   };

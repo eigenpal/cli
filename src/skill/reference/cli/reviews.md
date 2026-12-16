@@ -32,7 +32,7 @@ eigenpal reviews list --status approved
 
 | Flag                                                     | Meaning                                                           |
 | -------------------------------------------------------- | ----------------------------------------------------------------- |
-| `--automation <name>`                                    | Only this automation                                              |
+| `--automation <name\|id>`                                | Only this automation, by name or id                               |
 | `--status <pending\|approved\|rejected\|cancelled\|all>` | Which tasks: waiting (pending, the default), decided ones, or all |
 | `--waiting-since <duration>`                             | Only tasks waiting at least this long                             |
 | `--limit <n>`                                            | How many items (default 30, at most 100)                          |

@@ -9,6 +9,7 @@ export interface BuildDiagnostic {
 
 /** A project that cannot be built, with a message meant for its developer. */
 export class WorkflowSourceError extends Error {
+  override readonly name = 'WorkflowSourceError';
   constructor(
     message: string,
     /** The compiler's messages with their locations, when the bundler reported them. */

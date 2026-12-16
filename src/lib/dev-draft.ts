@@ -24,9 +24,8 @@ export function draftVersion(now: number = Date.now()): string {
 export { isDevDraftVersion as isDraftVersion } from '@eigenpal/types';
 
 type WorkflowDraft = {
-  workflowId: string;
   version: string;
-  /** Run target pinned to the draft. */
+  /** The draft, pinned: `<id>@<version>`. */
   target: string;
   /** The workflow did not exist and was created by this upload. */
   created: boolean;
@@ -42,7 +41,7 @@ type DraftSource = { commit: string; branch: string };
 /**
  * Create a draft version of a workflow from a commit. The server builds the commit (the bundle and the
  * manifests, as for a push), takes the workflow `name` from that build and stores a `0.0.<ms>` draft pinned
- * to it; agents the workflow invokes by slug run at the same commit.
+ * to it; agents the workflow invokes by name run at the same commit.
  */
 export async function uploadWorkflowDraft(
   client: Pick<ApiClient, 'get' | 'post'>,
@@ -74,9 +73,8 @@ export async function uploadWorkflowDraft(
   if (!draft.id || !accepted || !draft.version)
     throw new Error('Workflow draft sync did not return a stable workflow ID and matching version');
   return {
-    workflowId: draft.id,
     version: draft.version,
-    target: `workflows.${draft.id}@${draft.version}`,
+    target: `${draft.id}@${draft.version}`,
     created: draft.created === true,
     reused: draft.reused === true,
     buildWaitMs:

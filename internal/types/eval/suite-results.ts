@@ -61,6 +61,20 @@ export function caseIdOfExample(name: string | null | undefined): string | null 
   return name ? (/^[0-9a-f]{12}-(.+)$/.exec(name)?.[1] ?? null) : null;
 }
 
+/** What `workflow_executions.example_id` stores for the dataset example `name`. */
+export const storedExampleId = (name: string): string => `name:${encodeURIComponent(name)}`;
+
+/** The example name in a stored `example_id`, or null when it holds none. */
+export function exampleNameOfStoredId(id: string | null | undefined): string | null {
+  if (!id?.startsWith('name:')) return null;
+  const name = id.slice('name:'.length);
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
 const CASE_TAG = 'eigenpal:case:';
 
 /** The run tag naming the content of the dataset example the run was graded against. */

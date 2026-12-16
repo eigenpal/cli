@@ -30,12 +30,12 @@ eigenpal experiments list --all
 
 ### Flags
 
-| Flag                  | Meaning                                   |
-| --------------------- | ----------------------------------------- |
-| `--automation <name>` | Only this automation                      |
-| `--limit <n>`         | How many items (default 30, at most 100)  |
-| `--cursor <token>`    | Continue a list where the last page ended |
-| `--all`               | Follow every page (up to 10,000 items)    |
+| Flag                      | Meaning                                   |
+| ------------------------- | ----------------------------------------- |
+| `--automation <name\|id>` | Only this automation, by name or id       |
+| `--limit <n>`             | How many items (default 30, at most 100)  |
+| `--cursor <token>`        | Continue a list where the last page ended |
+| `--all`                   | Follow every page (up to 10,000 items)    |
 
 ### Output
 

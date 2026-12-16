@@ -1,10 +1,10 @@
-import { workflowTriggerConfigSchema } from '../workflow/email-trigger';
 import {
   getTriggerMethods,
   isManualTriggerEnabled,
   type TriggerMethod,
   type WorkflowDefinition,
 } from '../workflow/workflow';
+import type { AutomationTriggers } from './trigger-schema';
 
 export const AUTOMATION_TRIGGER_TYPES = ['api', 'email', 'manual', 'webhook'] as const;
 export type AutomationTriggerType = (typeof AUTOMATION_TRIGGER_TYPES)[number];
@@ -15,13 +15,40 @@ export type AutomationTriggerProjection = {
   config?: Record<string, unknown>;
 };
 
-export type GitTriggerManifest = {
-  api?: boolean;
-  email?: {
-    enabled?: boolean;
-    aliases?: unknown[];
-  };
-};
+/**
+ * Whether an email trigger takes mail: switched on, with at least one address on. A manifest from before 1.0 may
+ * hold an `email` without addresses (it never started a run): that takes none.
+ */
+export function emailIsOn(email: AutomationTriggers['email']): boolean {
+  return (
+    !!email &&
+    email.enabled !== false &&
+    (email.aliases ?? []).some((alias) => alias.enabled !== false)
+  );
+}
+
+/** The trigger rows of an automation, agent or workflow. */
+export function triggerRows(
+  triggers: Partial<AutomationTriggers> | undefined
+): AutomationTriggerProjection[] {
+  return [
+    { type: 'api', enabled: triggers?.api !== false },
+    { type: 'manual', enabled: triggers?.manual !== false },
+    {
+      type: 'email',
+      enabled: emailIsOn(triggers?.email),
+      ...(triggers?.email?.inputMapping
+        ? { config: { inputMapping: triggers.email.inputMapping } }
+        : {}),
+    },
+    // A webhook's options are kept with its row: an agent's live build is not read for each delivery.
+    {
+      type: 'webhook',
+      enabled: !!triggers?.webhook,
+      ...(triggers?.webhook ? { config: triggers.webhook } : {}),
+    },
+  ];
+}
 
 function workflowMethodEnabled(methods: TriggerMethod[], type: TriggerMethod['type']): boolean {
   return methods.some((method) => method.type === type);
@@ -40,52 +67,6 @@ export function triggersFromWorkflowDefinition(
     { type: 'manual', enabled: isManualTriggerEnabled(definition) },
     { type: 'email', enabled: workflowMethodEnabled(methods, 'email') },
     { type: 'webhook', enabled: workflowMethodEnabled(methods, 'webhook') },
-  ];
-}
-
-/** Project git eigenpal.yaml triggers block → runtime trigger rows. */
-export function triggersFromGitManifest(
-  triggers: GitTriggerManifest | undefined
-): AutomationTriggerProjection[] {
-  const emailEnabled = triggers?.email?.enabled ?? (triggers?.email?.aliases?.length ?? 0) > 0;
-  return [
-    { type: 'api', enabled: triggers?.api ?? true },
-    { type: 'email', enabled: emailEnabled },
-    { type: 'manual', enabled: true },
-    { type: 'webhook', enabled: false },
-  ];
-}
-
-/** True when the author stored `triggers.email.enabled: false` in raw config. */
-export function isAgentEmailExplicitlyDisabled(config: unknown): boolean {
-  if (!config || typeof config !== 'object' || Array.isArray(config)) return false;
-  const triggers = (config as Record<string, unknown>).triggers;
-  if (!triggers || typeof triggers !== 'object' || Array.isArray(triggers)) return false;
-  const email = (triggers as Record<string, unknown>).email;
-  if (!email || typeof email !== 'object' || Array.isArray(email)) return false;
-  if (!('enabled' in email)) return false;
-  return (email as Record<string, unknown>).enabled === false;
-}
-
-/** Project agent workflow config + alias presence → runtime trigger rows. */
-export function triggersFromAgentConfig(input: {
-  config: unknown;
-  hasActiveEmailAliases: boolean;
-}): AutomationTriggerProjection[] {
-  const triggers = workflowTriggerConfigSchema.parse(
-    input.config && typeof input.config === 'object' && !Array.isArray(input.config)
-      ? (input.config as Record<string, unknown>).triggers
-      : undefined
-  );
-  const emailEnabled = input.hasActiveEmailAliases && !isAgentEmailExplicitlyDisabled(input.config);
-  return [
-    { type: 'api', enabled: triggers.api.enabled },
-    {
-      type: 'email',
-      enabled: emailEnabled,
-    },
-    { type: 'manual', enabled: true },
-    { type: 'webhook', enabled: false },
   ];
 }
 

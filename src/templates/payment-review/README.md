@@ -31,6 +31,12 @@ workflow's evaluators (`.defineEvaluator`). For file inputs, put a synthetic fil
 `input/` folder (Git LFS) and name it in `input.json` as `{ "$file": "input/<field>/<file>" }`.
 Credentials stay in the CLI profile or instance, never in Git.
 
+## Triggers
+
+Workflows and agents both accept `triggers` in code. Studio and API runs are on by default.
+Run `npx eigenpal docs read guides/triggers` for email aliases, sender allowlists, webhooks
+and typed input mappings. Only a live deployment receives email and webhook events.
+
 ## Release
 
 The first commit of a new project (this scaffold, with `package-lock.json`) goes to `main`:

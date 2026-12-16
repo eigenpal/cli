@@ -56,7 +56,7 @@ describe('project scripts', () => {
 });
 
 // An agent imports code and resources from anywhere in the project, as a workflow does: shared code in
-// `shared/` and a resource folder elsewhere. Without a sign-in `eigenpal check` must not refuse either.
+// `shared/` and a resource folder elsewhere. `eigenpal check` must not refuse either.
 describe('agents', () => {
   test('an agent may import shared/ code and project files anywhere', async () => {
     const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-agent-'));
@@ -67,7 +67,7 @@ describe('agents', () => {
       writeFileSync(file, text);
     };
     write('eigenpal.config.ts', 'export default {};\n');
-    write('shared/report.ts', 'export const report = {};\n');
+    write('shared/report.ts', "export const report = 'Report the totals.';\n");
     write('policies/style.md', 'Two decimals.\n');
     // The types of imported project files are opt-in (a tsconfig.json lists `@eigenpal/automations/files`);
     // a project without one declares them itself.
@@ -77,15 +77,14 @@ describe('agents', () => {
     );
     write(
       'agents/analyst/agent.ts',
-      "import { report } from '../../shared/report.ts';\nimport style from '../../policies/style.md';\nexport default { report, style };\n"
+      "import { report } from '../../shared/report.ts';\nimport style from '../../policies/style.md';\nimport { createAgent } from '@eigenpal/automations';\nexport default createAgent({ instructions: [report, style] });\n"
     );
     const repo = await loadRepo(root);
     const { report } = await checkProject(repo!);
-    // Not compiled without a sign-in, and not refused either.
-    expect(report.automations.find((a) => a.name === 'analyst')).toMatchObject({
-      status: 'skipped',
-    });
     expect(report.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(report.automations.find((a) => a.name === 'analyst')).toMatchObject({
+      status: 'passed',
+    });
   }, 60_000);
 });
 
@@ -167,6 +166,124 @@ describe('installed packages', () => {
 
 // The checks a report lists, and their order, are what `eigenpal check --json` prints: a guard for the
 // one-function-per-check layout of `checkProject`.
+test('two agents with one email address are refused, as the server refuses the build', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-email-'));
+  dirs.push(root);
+  writeFileSync(join(root, 'eigenpal.config.ts'), 'export default {};\n');
+  for (const name of ['billing', 'triage']) {
+    mkdirSync(join(root, name));
+    writeFileSync(
+      join(root, name, 'agent.ts'),
+      `import { createAgent } from '@eigenpal/automations';
+export default createAgent({
+  triggers: { email: { aliases: [{ address: 'invoices', allowlist: ['*'] }] } },
+});
+`
+    );
+  }
+  const { report } = await checkProject((await loadRepo(root))!);
+  expect(report.ok).toBe(false);
+  expect(report.diagnostics).toEqual([
+    {
+      code: 'EP_EMAIL_ADDRESS_TAKEN',
+      severity: 'error',
+      message: 'The email address invoices is already used by the agent billing.',
+      file: 'triage/agent.ts',
+      line: 3,
+      automation: 'triage',
+    },
+  ]);
+}, 60_000);
+
+test('workflows and agents cannot take the same address under different spellings', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-email-'));
+  dirs.push(root);
+  writeFileSync(join(root, 'eigenpal.config.ts'), 'export default {};\n');
+  for (const [name, address] of [
+    ['billing', 'invoices'],
+    ['triage', 'Invoices@agent.eigenpal.com'],
+  ] as const) {
+    mkdirSync(join(root, name));
+    writeFileSync(
+      join(root, name, 'workflow.ts'),
+      `import { createWorkflow, emailInputSchema } from '@eigenpal/automations';
+export default createWorkflow({
+  inputSchema: emailInputSchema,
+  triggers: { email: { aliases: [{ address: '${address}', allowlist: ['*'] }] } },
+}).output(({ input }) => ({ subject: input.email.subject }));
+`
+    );
+  }
+  mkdirSync(join(root, 'verification'));
+  writeFileSync(
+    join(root, 'verification', 'agent.ts'),
+    `import { createAgent } from '@eigenpal/automations';
+export default createAgent({
+  triggers: { email: { aliases: [{ address: 'Invoices+team@agent.eigenpal.com', allowlist: ['*'] }] } },
+});
+`
+  );
+  const { report } = await checkProject((await loadRepo(root))!);
+  expect(report.diagnostics).toContainEqual(
+    expect.objectContaining({
+      code: 'EP_EMAIL_ADDRESS_TAKEN',
+      message: 'The email address invoices is already used by the workflow billing.',
+      file: 'verification/agent.ts',
+      line: 3,
+    })
+  );
+  expect(report.diagnostics).toContainEqual(
+    expect.objectContaining({
+      code: 'EP_EMAIL_ADDRESS_TAKEN',
+      message: 'The email address invoices is already used by the workflow billing.',
+      file: 'triage/workflow.ts',
+      line: 4,
+    })
+  );
+}, 60_000);
+
+describe('timeouts', () => {
+  test("a step that may take longer than the whole run is a warning at the step's line", async () => {
+    const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-timeout-'));
+    dirs.push(root);
+    const write = (name: string, options: string) => {
+      const file = join(root, name, 'workflow.ts');
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(
+        file,
+        `import { createWorkflow, minutes, seconds } from '@eigenpal/automations';
+import { z } from 'zod';
+
+export default createWorkflow({ inputSchema: z.object({}), ${options} })
+  .step({ id: 'quick', type: 'code', timeout: seconds(90), execute: () => 1 })
+  .if({
+    id: 'size',
+    when: () => true,
+    then: (flow) => flow.step({ id: 'slow', type: 'code', timeout: minutes(20), execute: () => 1 }),
+  })
+  .output(() => ({}));
+`
+      );
+    };
+    writeFileSync(join(root, 'eigenpal.config.ts'), 'export default {};\n');
+    write('capped', 'timeout: minutes(5)');
+    write('roomy', 'timeout: minutes(20)');
+    write('each', 'stepTimeout: minutes(5)');
+    const { report } = await checkProject((await loadRepo(root))!);
+    expect(report.diagnostics).toEqual([
+      {
+        code: 'EP_STEP_TIMEOUT_OVER_RUN',
+        severity: 'warning',
+        file: 'capped/workflow.ts',
+        line: 9,
+        message:
+          'Step "slow" may take 20 min, but the workflow\'s timeout stops the whole run after 5 min.',
+      },
+    ]);
+    expect(report.ok).toBe(true);
+  }, 60_000);
+});
+
 describe('report', () => {
   test('lists its checks in a fixed order', async () => {
     const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-report-'));
@@ -191,7 +308,10 @@ describe('report', () => {
         '',
       ].join('\n')
     );
-    write('agents/analyst/agent.ts', 'export default {};\n');
+    write(
+      'agents/analyst/agent.ts',
+      "import { createAgent } from '@eigenpal/automations';\nexport default createAgent({});\n"
+    );
     const { report } = await checkProject((await loadRepo(root))!, undefined, {
       tests: true,
       connected: true,
@@ -205,7 +325,7 @@ describe('report', () => {
     ]);
     expect(report.automations.map(({ name, status }) => ({ name, status }))).toEqual([
       { name: 'echo', status: 'passed' },
-      { name: 'analyst', status: 'skipped' },
+      { name: 'analyst', status: 'passed' },
     ]);
     expect(report).toMatchObject({ ok: false, status: 'incomplete', scope: 'connected' });
   }, 60_000);

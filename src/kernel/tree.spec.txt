@@ -65,6 +65,7 @@ skill list  --all --cursor --limit
 skill uninstall [tool...]  --all
 starters list  --all --cursor --limit
 status
+upgrade  --dry-run --from
 variables delete <NAME>  --dry-run --scope
 variables list  --all --cursor --limit
 variables set <NAME> [value|@file|-]  --description --drafts --scope --secret --type

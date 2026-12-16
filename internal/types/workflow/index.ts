@@ -203,6 +203,7 @@ export {
 
 export {
   SDK_WEBHOOK_VALUES,
+  SdkWebhookTriggerOptionsSchema,
   WEBHOOK_AUTH_MODES,
   WEBHOOK_CHALLENGE_PRESETS,
   WEBHOOK_FILTER_ENV_PATTERN,
@@ -220,6 +221,7 @@ export {
   engineWebhookOptions,
   resolveWebhookHmac,
   resolveWebhookTrigger,
+  sdkWebhookOptions,
   webhookFilterEnvName,
   webhookFilterEnvNames,
   webhookSigningSecretVariable,
@@ -309,12 +311,7 @@ export {
 } from './local-meta';
 
 // Workflow trigger config + per-alias reply config (shared between server and client)
-export {
-  aliasReplyConfigSchema,
-  workflowTriggerConfigSchema,
-  type AliasReplyConfig,
-  type WorkflowTriggerConfig,
-} from './email-trigger';
+export { aliasReplyConfigSchema, type AliasReplyConfig } from './email-trigger';
 
 // transform.script function-shape helpers
 export {
@@ -368,7 +365,9 @@ export {
   getInvokeWorkflowRef,
   getInvokeWorkflowVersion,
   hasDeclaredOutput,
+  isAgentIdRef,
   isAgentInvokeConfig,
+  isAutomationIdRef,
   isDynamicWorkflowRef,
   isWorkflowIdRef,
   parseInvokeTarget,

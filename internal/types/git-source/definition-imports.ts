@@ -1,5 +1,6 @@
 import { parse } from '@babel/parser';
 import { posix } from 'node:path';
+import { projectFileReferenceOf } from './project-files';
 
 /** Static imports only. Resolution never consults host packages or filesystem paths. */
 export function definitionImports(source: string): string[] {
@@ -146,4 +147,46 @@ export function isResourceAssetPath(path: string): boolean {
         ].includes(part)
     ) && !/\.(pem|key|p12|pfx)$/i.test(path)
   );
+}
+
+const RESOURCE_TEXT = /\.(md|txt|csv|json|py|sh|js|ts|html|css|xml|yaml|yml)$/i;
+
+/**
+ * The module an agent compiler puts where an agent imports a project file (`style.md`, a skill's `SKILL.md`):
+ * the file's reference, with its content registered for `compileAgent` (the SDK's `projectFile`). `files` holds
+ * the captured source by project path; a skill takes every captured file of its folder.
+ */
+export function projectFileModule(
+  path: string,
+  files: Readonly<Record<string, CapturedSourceFile>>
+): string {
+  const reference = projectFileReferenceOf(path);
+  const prefix = `${reference.path}/`;
+  const content: Record<string, unknown> = {};
+  for (const [name, file] of Object.entries(files)) {
+    const local = reference.kind === 'skill' ? name.slice(prefix.length) : posix.basename(name);
+    if (
+      reference.kind === 'skill'
+        ? !name.startsWith(prefix) || !isResourceAssetPath(local)
+        : name !== path
+    )
+      continue;
+    const bytes =
+      typeof file === 'string' ? Buffer.from(file, 'utf8') : Buffer.from(file.content, 'base64');
+    const executable = typeof file !== 'string' && file.executable ? { executable: true } : {};
+    let text: string | undefined;
+    if (RESOURCE_TEXT.test(local))
+      try {
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+      } catch {
+        // Not UTF-8 whatever its name says: kept as bytes.
+      }
+    content[local] =
+      text === undefined
+        ? { encoding: 'base64', content: bytes.toString('base64'), ...executable }
+        : 'executable' in executable
+          ? { encoding: 'utf8', content: text, ...executable }
+          : text;
+  }
+  return `import {projectFile} from '@eigenpal/automations/compiler';export default projectFile(${JSON.stringify(reference)}, ${JSON.stringify(content)});`;
 }

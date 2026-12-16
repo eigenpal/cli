@@ -4,7 +4,7 @@ The `eigenpal webhooks` commands.
 
 | Command                                                        | What it does                                                                                              |
 | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `eigenpal webhooks get <automation>`                           | Which credentials a workflow's webhook has and who its runs act as. Values are never shown.               |
+| `eigenpal webhooks get <automation>`                           | Which credentials the webhook of a workflow or agent has and who its runs act as. Values are never shown. |
 | `eigenpal webhooks rotate <automation>`                        | Create the secret URL or bearer secret of a webhook, or replace it. The new value is printed once.        |
 | `eigenpal webhooks revoke <automation>`                        | Revoke the secret URL, the bearer secret, or both (without --kind).                                       |
 | `eigenpal webhooks signing-secret set <automation> [@file\|-]` | Store the sender's signing secret (from @file or stdin, never the command line). It is never shown again. |
@@ -14,7 +14,7 @@ The `eigenpal webhooks` commands.
 
 ## eigenpal webhooks get
 
-Which credentials a workflow's webhook has and who its runs act as. Values are never shown.
+Which credentials the webhook of a workflow or agent has and who its runs act as. Values are never shown.
 
 ```text
 eigenpal webhooks get <automation>
@@ -30,9 +30,9 @@ eigenpal webhooks get slack-events --env prod
 
 ### Arguments
 
-| Argument     | Meaning                                                          |
-| ------------ | ---------------------------------------------------------------- |
-| `automation` | Name, path or id of a workflow with a webhook trigger (required) |
+| Argument     | Meaning                                                                   |
+| ------------ | ------------------------------------------------------------------------- |
+| `automation` | Name, path or id of a workflow or agent with a webhook trigger (required) |
 
 ### Output
 
@@ -44,11 +44,11 @@ JSON with `--json`, automatic when stdout is not a terminal:
 
 ### Exit codes
 
-| Code | Meaning                                                              |
-| ---- | -------------------------------------------------------------------- |
-| 0    | shown                                                                |
-| 4    | not signed in or not allowed                                         |
-| 5    | no such workflow, it is not deployed, or you are not a Manager of it |
+| Code | Meaning                                                                |
+| ---- | ---------------------------------------------------------------------- |
+| 0    | shown                                                                  |
+| 4    | not signed in or not allowed                                           |
+| 5    | no such automation, it is not deployed, or you are not a Manager of it |
 
 Reads only; never asks.
 
@@ -74,9 +74,9 @@ eigenpal webhooks rotate slack-events --env prod --yes --json
 
 ### Arguments
 
-| Argument     | Meaning                                                          |
-| ------------ | ---------------------------------------------------------------- |
-| `automation` | Name, path or id of a workflow with a webhook trigger (required) |
+| Argument     | Meaning                                                                   |
+| ------------ | ------------------------------------------------------------------------- |
+| `automation` | Name, path or id of a workflow or agent with a webhook trigger (required) |
 
 ### Flags
 
@@ -95,13 +95,13 @@ JSON with `--json`, automatic when stdout is not a terminal:
 
 ### Exit codes
 
-| Code | Meaning                                                                            |
-| ---- | ---------------------------------------------------------------------------------- |
-| 0    | created or rotated                                                                 |
-| 2    | replacing one needs --yes without a terminal                                       |
-| 4    | not allowed: you need Manager on the workflow and a key that is not a project key  |
-| 5    | no such workflow, it is not deployed, or you are not a Manager of it               |
-| 6    | the trigger verifies Twilio signatures and the installation has no public base URL |
+| Code | Meaning                                                                             |
+| ---- | ----------------------------------------------------------------------------------- |
+| 0    | created or rotated                                                                  |
+| 2    | replacing one needs --yes without a terminal                                        |
+| 4    | not allowed: you need Manager on the automation and a key that is not a project key |
+| 5    | no such automation, it is not deployed, or you are not a Manager of it              |
+| 6    | the trigger verifies Twilio signatures and the installation has no public base URL  |
 
 Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
 
@@ -125,9 +125,9 @@ eigenpal webhooks revoke deploy-hook --yes
 
 ### Arguments
 
-| Argument     | Meaning                                                          |
-| ------------ | ---------------------------------------------------------------- |
-| `automation` | Name, path or id of a workflow with a webhook trigger (required) |
+| Argument     | Meaning                                                                   |
+| ------------ | ------------------------------------------------------------------------- |
+| `automation` | Name, path or id of a workflow or agent with a webhook trigger (required) |
 
 ### Flags
 
@@ -146,11 +146,11 @@ JSON with `--json`, automatic when stdout is not a terminal:
 
 ### Exit codes
 
-| Code | Meaning                                                              |
-| ---- | -------------------------------------------------------------------- |
-| 0    | revoked (changed false when there was nothing to revoke)             |
-| 2    | needs --yes without a terminal                                       |
-| 5    | no such workflow, it is not deployed, or you are not a Manager of it |
+| Code | Meaning                                                                |
+| ---- | ---------------------------------------------------------------------- |
+| 0    | revoked (changed false when there was nothing to revoke)               |
+| 2    | needs --yes without a terminal                                         |
+| 5    | no such automation, it is not deployed, or you are not a Manager of it |
 
 Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
 
@@ -178,7 +178,7 @@ eigenpal webhooks signing-secret set stripe-payments @whsec.txt --grace 3600
 
 | Argument     | Meaning                                                                   |
 | ------------ | ------------------------------------------------------------------------- |
-| `automation` | Name, path or id of a workflow with a webhook trigger (required)          |
+| `automation` | Name, path or id of a workflow or agent with a webhook trigger (required) |
 | `value`      | @file to read a file, or - for stdin (without one a terminal asks for it) |
 
 ### Flags
@@ -201,8 +201,8 @@ JSON with `--json`, automatic when stdout is not a terminal:
 | ---- | ------------------------------------------------------------------------------------ |
 | 0    | set                                                                                  |
 | 2    | the secret was given as an argument, is empty, or --grace is not a number of seconds |
-| 4    | not allowed: you need Manager on the workflow and a key that is not a project key    |
-| 5    | no such workflow, it is not deployed, or you are not a Manager of it                 |
+| 4    | not allowed: you need Manager on the automation and a key that is not a project key  |
+| 5    | no such automation, it is not deployed, or you are not a Manager of it               |
 | 6    | the trigger verifies Twilio signatures and the installation has no public base URL   |
 
 Changes nothing that cannot be undone; never asks.
@@ -227,9 +227,9 @@ eigenpal webhooks signing-secret clear github-prs --env prod --yes
 
 ### Arguments
 
-| Argument     | Meaning                                                          |
-| ------------ | ---------------------------------------------------------------- |
-| `automation` | Name, path or id of a workflow with a webhook trigger (required) |
+| Argument     | Meaning                                                                   |
+| ------------ | ------------------------------------------------------------------------- |
+| `automation` | Name, path or id of a workflow or agent with a webhook trigger (required) |
 
 ### Flags
 
@@ -247,11 +247,11 @@ JSON with `--json`, automatic when stdout is not a terminal:
 
 ### Exit codes
 
-| Code | Meaning                                                              |
-| ---- | -------------------------------------------------------------------- |
-| 0    | cleared                                                              |
-| 2    | needs --yes without a terminal                                       |
-| 5    | no such workflow, it is not deployed, or you are not a Manager of it |
+| Code | Meaning                                                                |
+| ---- | ---------------------------------------------------------------------- |
+| 0    | cleared                                                                |
+| 2    | needs --yes without a terminal                                         |
+| 5    | no such automation, it is not deployed, or you are not a Manager of it |
 
 Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
 
@@ -277,7 +277,7 @@ eigenpal webhooks verify-token set whatsapp-inbox @token.txt --env prod
 
 | Argument     | Meaning                                                                   |
 | ------------ | ------------------------------------------------------------------------- |
-| `automation` | Name, path or id of a workflow with a webhook trigger (required)          |
+| `automation` | Name, path or id of a workflow or agent with a webhook trigger (required) |
 | `value`      | @file to read a file, or - for stdin (without one a terminal asks for it) |
 
 ### Output
@@ -290,12 +290,12 @@ JSON with `--json`, automatic when stdout is not a terminal:
 
 ### Exit codes
 
-| Code | Meaning                                                                           |
-| ---- | --------------------------------------------------------------------------------- |
-| 0    | set                                                                               |
-| 2    | the token was given as an argument or is empty                                    |
-| 4    | not allowed: you need Manager on the workflow and a key that is not a project key |
-| 5    | no such workflow, it is not deployed, or you are not a Manager of it              |
+| Code | Meaning                                                                             |
+| ---- | ----------------------------------------------------------------------------------- |
+| 0    | set                                                                                 |
+| 2    | the token was given as an argument or is empty                                      |
+| 4    | not allowed: you need Manager on the automation and a key that is not a project key |
+| 5    | no such automation, it is not deployed, or you are not a Manager of it              |
 
 Changes nothing that cannot be undone; never asks.
 
@@ -319,9 +319,9 @@ eigenpal webhooks verify-token clear whatsapp-inbox --env prod --yes
 
 ### Arguments
 
-| Argument     | Meaning                                                          |
-| ------------ | ---------------------------------------------------------------- |
-| `automation` | Name, path or id of a workflow with a webhook trigger (required) |
+| Argument     | Meaning                                                                   |
+| ------------ | ------------------------------------------------------------------------- |
+| `automation` | Name, path or id of a workflow or agent with a webhook trigger (required) |
 
 ### Flags
 
@@ -339,11 +339,11 @@ JSON with `--json`, automatic when stdout is not a terminal:
 
 ### Exit codes
 
-| Code | Meaning                                                              |
-| ---- | -------------------------------------------------------------------- |
-| 0    | cleared                                                              |
-| 2    | needs --yes without a terminal                                       |
-| 5    | no such workflow, it is not deployed, or you are not a Manager of it |
+| Code | Meaning                                                                |
+| ---- | ---------------------------------------------------------------------- |
+| 0    | cleared                                                                |
+| 2    | needs --yes without a terminal                                         |
+| 5    | no such automation, it is not deployed, or you are not a Manager of it |
 
 Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
 

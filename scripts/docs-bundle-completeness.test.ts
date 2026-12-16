@@ -54,9 +54,9 @@ describe('docs bundle completeness', () => {
     }
   });
 
-  test('step-types reference is the SDK 1.0.0 catalog only', () => {
+  test('step-types reference is the current SDK catalog only', () => {
     const doc = resolveDoc('reference/step-types').content;
-    // Every 1.0.0 step type is in the reference and has a public page.
+    // Every SDK step type is in the reference and has a public page.
     for (const step of stepCatalog()) {
       expect(doc).toContain(`### \`${step.type}\``);
       expect(resolveDoc(stepPage(step)).source).toBe('public');

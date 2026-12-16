@@ -65,10 +65,15 @@ export default createWorkflow({ inputSchema: z.object({ file: file() }) })
 - Blocks: `.if`, `.branch({ cases })`, `.forEach({ concurrency })`, `.parallel({ lanes })`,
   `.invoke({ workflow | agent })`.
 - An agent is `createAgent` from `@eigenpal/automations` in `agent.ts`:
-  `export default createAgent({ title: 'Vendor message writer', instructions, inputSchema, outputSchema })`.
-  `title` is required (what people see; the folder is its name). Its instructions are the `instructions`
+  `export default createAgent({ description, instructions, inputSchema, outputSchema })`.
+  Every field is optional; the folder is its name, as for a workflow. Its instructions are the `instructions`
   text in `createAgent`, or, when that is left out, an `AGENT.md` next to `agent.ts` (inline text wins; they
   are never joined). A workflow calls it with `.invoke({ id, agent, input })`.
+- Schemas are zod, or `jsonSchema({...})` from `@eigenpal/automations` for an agent's plain JSON Schema.
+- `timeout` is the longest a whole run may take, in milliseconds, for both kinds; `stepTimeout` is a workflow's
+  limit for each step. Both workflows and agents accept `triggers`. Studio (`manual`) and `api` default
+  to on. Opt in to `webhook` or `email`. For mail, set `email.aliases` with an address and allowlist,
+  then use `emailInputSchema` or map fields and files with `email.inputMapping`.
 - Templates, instructions, documents and skills are plain files anywhere in the project, used by importing
   them. A Word or Excel template: `import offerLetter from './offer-letter.docx'`, then `file.fillTemplate` with
   `template: offerLetter`. Placeholders use one pair of braces: Word `{field}`, `{#items}{name}{/items}`;

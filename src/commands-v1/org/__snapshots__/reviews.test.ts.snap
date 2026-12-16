@@ -31,7 +31,7 @@ exports[`reviews list pages the queue with an opaque cursor and filters by autom
 exports[`reviews get prints the task with its fields and files 1`] = `
 {
   "automation": "payment-review",
-  "automationId": "wf_1",
+  "automationId": "wf_1xxxxxxxxxxxxxxxxxxxx",
   "completedAt": null,
   "confirmed": 1,
   "decidedAt": null,

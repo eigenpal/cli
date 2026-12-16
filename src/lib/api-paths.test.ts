@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { API_PREFIX, apiPath, resolveRequestUrl } from './api-paths';
-import { setStudioOrganization, studioUrl } from './studio-url';
+import { automationUrl, setStudioOrganization, studioUrl } from './studio-url';
 
 describe('apiPath', () => {
   test('prefixes bare suffixes with /v1', () => {
@@ -23,37 +23,37 @@ describe('apiPath', () => {
 });
 
 describe('resolveRequestUrl', () => {
-  const importPath = '/v1/automations/wf_abc/dataset/import';
-  const legacyImportPath = '/api/v1/automations/wf_abc/dataset/import';
+  const importPath = '/v1/automations/wf_abcxxxxxxxxxxxxxxxxxx/dataset/import';
+  const legacyImportPath = '/api/v1/automations/wf_abcxxxxxxxxxxxxxxxxxx/dataset/import';
 
   test('origin-only base uses canonical /v1 (server rewrites to /api/v1)', () => {
     expect(resolveRequestUrl('https://studio.eigenpal.com', importPath)).toBe(
-      'https://studio.eigenpal.com/v1/automations/wf_abc/dataset/import'
+      'https://studio.eigenpal.com/v1/automations/wf_abcxxxxxxxxxxxxxxxxxx/dataset/import'
     );
     expect(resolveRequestUrl('http://localhost:3000', legacyImportPath)).toBe(
-      'http://localhost:3000/v1/automations/wf_abc/dataset/import'
+      'http://localhost:3000/v1/automations/wf_abcxxxxxxxxxxxxxxxxxx/dataset/import'
     );
   });
 
   test('/api base joins without duplicating the prefix', () => {
     expect(resolveRequestUrl('http://localhost:3000/api', importPath)).toBe(
-      'http://localhost:3000/api/v1/automations/wf_abc/dataset/import'
+      'http://localhost:3000/api/v1/automations/wf_abcxxxxxxxxxxxxxxxxxx/dataset/import'
     );
   });
 
   test('/api/v1 base does not double the /v1 segment', () => {
     expect(resolveRequestUrl('https://studio.eigenpal.com/api/v1', importPath)).toBe(
-      'https://studio.eigenpal.com/api/v1/automations/wf_abc/dataset/import'
+      'https://studio.eigenpal.com/api/v1/automations/wf_abcxxxxxxxxxxxxxxxxxx/dataset/import'
     );
     expect(resolveRequestUrl('https://studio.eigenpal.com/api/v1/', legacyImportPath)).toBe(
-      'https://studio.eigenpal.com/api/v1/automations/wf_abc/dataset/import'
+      'https://studio.eigenpal.com/api/v1/automations/wf_abcxxxxxxxxxxxxxxxxxx/dataset/import'
     );
   });
 
   test('dashboard /api/* routes stay origin-rooted when base carries /api', () => {
-    expect(resolveRequestUrl('http://localhost:3000/api/v1', '/api/workflows/wf_abc')).toBe(
-      'http://localhost:3000/api/workflows/wf_abc'
-    );
+    expect(
+      resolveRequestUrl('http://localhost:3000/api/v1', '/api/workflows/wf_abcxxxxxxxxxxxxxxxxxx')
+    ).toBe('http://localhost:3000/api/workflows/wf_abcxxxxxxxxxxxxxxxxxx');
   });
 
   test('the EigenPal API host serves /v1 only, so Studio routes go to the Studio origin', () => {
@@ -90,6 +90,17 @@ describe('resolveRequestUrl', () => {
     } finally {
       setStudioOrganization(null);
     }
+  });
+
+  test("an automation's page is under its project, by name, for workflows and agents alike", () => {
+    expect(automationUrl('https://api.eigenpal.com', 'acme', 'triage')).toBe(
+      'https://studio.eigenpal.com/acme/automations/triage'
+    );
+    expect(
+      automationUrl('https://api.eigenpal.com', 'acme', 'triage', '/evals/experiments/exp_1')
+    ).toBe('https://studio.eigenpal.com/acme/automations/triage/evals/experiments/exp_1');
+    // A name is a name in one project: without the project there is no page to link.
+    expect(automationUrl('https://api.eigenpal.com', null, 'triage')).toBeNull();
   });
 
   test('absolute URLs pass through unchanged', () => {

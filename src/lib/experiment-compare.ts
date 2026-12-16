@@ -12,8 +12,7 @@ import type { ApiClient } from './client';
 
 /** Subset of `EvalResultExportRow` the compare command needs. */
 export interface CompareInputRow {
-  exampleId: string | null;
-  exampleName: string | null;
+  example: string | null;
   evaluatorName: string;
   score: number | null;
   [k: string]: unknown;
@@ -68,15 +67,14 @@ interface BatchDiffResult {
 }
 
 interface EvalResultsExportPayload {
-  workflowId?: string;
+  automationId?: string;
   exportedAt?: string;
   results: CompareInputRow[];
 }
 
 interface ExperimentOutputRow {
   executionId: string;
-  exampleId: string | null;
-  exampleName: string | null;
+  example: string | null;
   status: string | null;
   error: unknown;
   output: unknown;
@@ -422,23 +420,10 @@ function sortDiffRows(rows: BatchDiffRow[], sort: CompareSort): void {
 
 /**
  * The example a row belongs to, by its dataset name: a draft or preview stores it with a content
- * prefix (`6c3c5df1749c-ctr-02`) and an id may say `name:<encoded>`, so both sides of a compare
- * name `ctr-02` the same way.
+ * prefix (`6c3c5df1749c-ctr-02`), so both sides of a compare name `ctr-02` the same way.
  */
-export function exampleLabelOf(row: {
-  exampleId?: string | null;
-  exampleName?: string | null;
-}): string {
-  let label = row.exampleName || row.exampleId || '';
-  if (!label) return '(unknown)';
-  if (label.startsWith('name:')) {
-    try {
-      label = decodeURIComponent(label.slice('name:'.length));
-    } catch {
-      label = label.slice('name:'.length);
-    }
-  }
-  return caseIdOfExample(label) ?? label;
+export function exampleLabelOf(row: { example?: string | null }): string {
+  return row.example ? (caseIdOfExample(row.example) ?? row.example) : '(unknown)';
 }
 
 /** One example's run in an experiment: where it stands and, when it errored, why. */
@@ -494,8 +479,7 @@ export async function fetchExperimentRuns(
     `/v1/automations/${encodeURIComponent(ref.automationId)}/experiments/${encodeURIComponent(experimentId)}`
   )) as {
     runs?: Array<{
-      exampleId?: string | null;
-      exampleName?: string | null;
+      example?: string | null;
       outcome?: string | null;
       error?: string | null;
     }>;
@@ -519,8 +503,7 @@ export async function fetchExperimentOutputs(
   )) as {
     runs?: Array<{
       id: string;
-      exampleId?: string | null;
-      exampleName?: string | null;
+      example?: string | null;
     }>;
   };
   const runs = detail.runs ?? [];
@@ -532,8 +515,7 @@ export async function fetchExperimentOutputs(
     };
     return {
       executionId: run.id,
-      exampleId: run.exampleId ?? null,
-      exampleName: run.exampleName ?? null,
+      example: run.example ?? null,
       status: payload.state ?? null,
       error: payload.error ?? null,
       output: payload.output,

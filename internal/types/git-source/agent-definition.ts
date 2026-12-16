@@ -125,12 +125,9 @@ export const CompiledAgentDataSchema = z
   .strictObject({
     schemaVersion: z.literal(1),
     kind: z.literal('agent'),
-    manifest: z
-      .unknown()
-      .refine(
-        (value) => AgentPackageManifestSchema.safeParse(value).success,
-        'Invalid agent manifest'
-      ) as z.ZodType<z.input<typeof AgentPackageManifestSchema>>,
+    /** The SDK version that built it (the project's `@eigenpal/automations`), as a workflow definition holds it. */
+    sdkVersion: z.string().min(1),
+    manifest: AgentPackageManifestSchema,
     instructions: z
       .string()
       .min(1)

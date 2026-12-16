@@ -65,7 +65,7 @@ function harness(agentExists = true) {
       get: async (path) => {
         expect(path).toBe('/v1/automations/notes');
         if (!agentExists) throw new ApiError(404, { error: 'Not found' });
-        return {};
+        return { id: 'agent_notes' };
       },
       post: async (path, body) => {
         expect(path).toBe('/api/agent-drafts');
@@ -97,31 +97,44 @@ function harness(agentExists = true) {
       version += 1;
       workflowUploads.push(`${name}:${draftSource.commit}@${draftSource.branch}`);
       return {
-        workflowId: name,
         version: `0.0.${version}`,
-        target: `workflows.${name}@0.0.${version}`,
+        target: `wf_${name}@0.0.${version}`,
         created: false,
         reused: false,
         buildWaitMs: 0,
       };
     },
+    agentDetails: async ({ automations }) =>
+      new Map(
+        automations
+          .filter((automation) => automation.kind === 'agent')
+          .map((automation) => [
+            automation.name,
+            {
+              automation,
+              inputs: [],
+              files: [automation.dir],
+              ...(broken.has(automation.name)
+                ? { error: `${automation.name} does not compile` }
+                : {}),
+            } as LocalDetails,
+          ])
+      ),
     details: async (_repo, automation) => {
       const files =
         automation.name === 'intake'
           ? [automation.dir, 'workflows/intake/offer-letter.docx']
           : [automation.dir];
-      const base = { automation, target: '', inputs: [], files } as LocalDetails;
+      const base = { automation, inputs: [], files } as LocalDetails;
       if (broken.has(automation.name))
         return { ...base, error: `${automation.name} does not compile` };
-      if (automation.kind === 'agent') return base;
       const outline =
         automation.name === 'triage'
-          ? [{ id: 'review', kind: 'invoke', target: 'agents.notes' }]
+          ? [{ id: 'review', kind: 'invoke', target: 'notes', targetKind: 'agent' as const }]
           : [{ id: 'x', kind: 'step', type: 'code' }];
       return {
         ...base,
         manifest: {
-          schemaVersion: 1,
           name: automation.name,
           inputSchema: { type: 'object' },
           outline,
@@ -166,6 +179,8 @@ describe('dev session', () => {
       before.automations.find((a) => a.name === 'notes')?.target
     );
     expect(after.automations.find((a) => a.name === 'notes')?.error).toBe('notes does not compile');
+    // A draft that cannot run is never uploaded.
+    expect(h.agentPushes).toHaveLength(1);
     expect(after.automations.find((a) => a.name === 'triage')?.target).toBe(
       before.automations.find((a) => a.name === 'triage')?.target
     );
@@ -182,9 +197,9 @@ describe('dev session', () => {
       `intake:${commit}@eigenpal-dev/dev-workflows`,
     ]);
     expect(automations.map((a) => [a.name, a.target, a.error])).toEqual([
-      ['triage', 'workflows.triage@0.0.1', null],
-      ['intake', 'workflows.intake@0.0.2', null],
-      ['notes', `agents.notes@${'n1'.padEnd(40, '0')}`, null],
+      ['triage', 'wf_triage@0.0.1', null],
+      ['intake', 'wf_intake@0.0.2', null],
+      ['notes', `agent_notes@${'n1'.padEnd(40, '0')}`, null],
     ]);
   });
 
@@ -251,7 +266,7 @@ describe('dev session', () => {
       `triage:${'t1i1n2'.padEnd(40, '0')}@eigenpal-dev/dev-workflows`
     );
     expect(automations.find((a) => a.name === 'notes')!.target).toBe(
-      `agents.notes@${'n2'.padEnd(40, '0')}`
+      `agent_notes@${'n2'.padEnd(40, '0')}`
     );
   });
 
@@ -262,7 +277,7 @@ describe('dev session', () => {
     const { automations, uploaded } = await h.session.build(repo, ['workflows/intake/workflow.ts']);
     expect(uploaded).toEqual([]);
     expect(automations.find((a) => a.name === 'intake')).toMatchObject({
-      target: 'workflows.intake@0.0.2',
+      target: 'wf_intake@0.0.2',
       error: 'intake does not compile',
     });
 
@@ -282,7 +297,7 @@ describe('dev session', () => {
     h.source.intake = 'i2';
     const fixed = await h.session.build(repo, ['shared/parse.ts']);
     expect(fixed.automations.find((a) => a.name === 'intake')).toMatchObject({
-      target: 'workflows.intake@0.0.3',
+      target: 'wf_intake@0.0.3',
       error: null,
     });
   });
@@ -301,7 +316,7 @@ describe('dev session', () => {
     const row = (name: string, error: string | null): SessionAutomation => ({
       kind: 'workflow',
       name,
-      target: `workflows.${name}@0.0.1`,
+      target: `wf_${name}@0.0.1`,
       error,
       updatedAt: '2026-11-04T00:00:00Z',
     });
@@ -345,7 +360,7 @@ describe('dev session', () => {
             return {
               ready: true,
               missing: [],
-              examples: [{ name: 'eur', ref: 'name:0123456789ab-eur' }],
+              examples: [{ name: 'eur', example: '0123456789ab-eur' }],
             };
           },
         },
@@ -356,9 +371,8 @@ describe('dev session', () => {
           reused: false,
         }),
         uploadWorkflow: async () => ({
-          workflowId: 'intake',
           version: '0.0.1',
-          target: 'workflows.wf_intake@0.0.1',
+          target: 'wf_intake@0.0.1',
           created: false,
           reused: false,
           buildWaitMs: 0,
@@ -366,10 +380,9 @@ describe('dev session', () => {
         details: async (_repo, automation) =>
           ({
             automation,
-            target: '',
             inputs: [],
             files: [automation.dir],
-            manifest: { schemaVersion: 1, name: 'intake', inputSchema: {}, outline: [] },
+            manifest: { name: 'intake', inputSchema: {}, outline: [] },
             digest: 'd1',
           }) as LocalDetails,
       });
@@ -379,7 +392,7 @@ describe('dev session', () => {
       expect(posts).toEqual(['/v1/automations/wf_intake/dataset/draft']);
       expect(first.evalError).toBeNull();
       expect(first.evalSuite?.cases).toEqual([
-        { id: 'eur', name: 'eur', exampleId: 'name:0123456789ab-eur' },
+        { id: 'eur', name: 'eur', example: '0123456789ab-eur' },
       ]);
       expect(view([first])[0]).toMatchObject({ state: 'ready', datasetError: null });
 

@@ -662,6 +662,7 @@ export * from './eval';
 export * from './git-source';
 
 // Automation runtime trigger projection
+export * from './automation/trigger-schema';
 export * from './automation/triggers';
 
 // API path display helpers (`:id` in docs/UI vs `{id}` in OpenAPI)
@@ -711,6 +712,7 @@ export {
   matchS3Path,
   projectBuildS3Path,
   projectMigrationBundleS3Path,
+  projectOneShapeS3Path,
   projectResourceFileS3Path,
   projectResourcesS3Path,
   projectSourceS3Path,
@@ -781,6 +783,7 @@ export * from './workflow/failure-contract';
 export * from './workflow/schema-order';
 export * from './workflow/sdk-definition';
 export * from './workflow/sdk-usage';
+export * from './workflow/sdk-workflow-build';
 
 export * from './dataset/eval-cases';
 export * from './dataset/folder';

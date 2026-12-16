@@ -3,31 +3,20 @@
  * reading their inputs, their state against the tracked branch, and running
  * local source as a dev draft that never goes live.
  */
-import {
-  AUTOMATION_KIND_NAMES,
-  AUTOMATION_KINDS,
-  automationTarget,
-  type DiscoveredAutomation,
-  type DiscoveryDiagnostic,
-} from '@eigenpal/types';
+import type { LocalAgent } from '@eigenpal/project-compiler';
+import type { DiscoveredAutomation, DiscoveryDiagnostic } from '@eigenpal/types';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { compileLocalAgent } from './agent-definition';
+import { agentErrorText, buildLocalAgents } from './agent-build';
 import { uploadAgentDraft } from './agent-draft';
 import { fieldsFromJsonSchema, type InputField } from './automation-inputs';
-import { ApiError, isServerUnavailable, type ApiClient } from './client';
+import { ApiError, type ApiClient } from './client';
 import type { CliConfig } from './config';
 import { draftLabel, uploadWorkflowDraft } from './dev-draft';
 import { git, gitText } from './git';
 import { discoverRepo, findRepoRoot } from './repo';
-import {
-  buildLocalWorkflows,
-  invokedAgents,
-  invokedWorkflows,
-  type LocalWorkflowBuild,
-  type WorkflowManifest,
-} from './workflow-build';
+import { buildLocalWorkflows, invokedNames, type WorkflowManifest } from './workflow-build';
 
 /**
  * Local comparison baseline, not proof of deployment to any environment: the
@@ -57,23 +46,18 @@ export async function loadRepo(start?: string): Promise<RepoContext | undefined>
 }
 
 /**
- * Find the automation a target names: a slug (`kyc-check`), its folder's path
- * (`invoices/kyc-check`), or `workflows.<slug>` / `agents.<slug>`. A version (`@...`) means a deployed
- * version, never local source.
+ * Find the automation a target names: its name (`kyc-check`) or its folder's path
+ * (`invoices/kyc-check`). A version (`@...`) means a deployed version, never local source.
  */
 export function resolveLocalAutomation(
   repo: RepoContext,
   target: string
 ): DiscoveredAutomation | undefined {
   if (target.includes('@')) return undefined;
-  const kind = AUTOMATION_KIND_NAMES.find((k) => target.startsWith(`${AUTOMATION_KINDS[k].root}.`));
-  const name = (kind ? target.slice(AUTOMATION_KINDS[kind].root.length + 1) : target)
-    .split('.')
-    .join('/');
   const path = (a: DiscoveredAutomation) => (a.folder ? `${a.folder}/${a.name}` : a.name);
-  const ofKind = repo.automations.filter((a) => !kind || a.kind === kind);
   return (
-    ofKind.find((a) => a.name === name) ?? ofKind.find((a) => a.dir === name || path(a) === name)
+    repo.automations.find((a) => a.name === target) ??
+    repo.automations.find((a) => a.dir === target || path(a) === target)
   );
 }
 
@@ -133,7 +117,6 @@ export async function removedAutomations(repo: RepoContext): Promise<DiscoveredA
 
 export type LocalDetails = {
   automation: DiscoveredAutomation;
-  target: string;
   inputs: InputField[] | undefined;
   inputSchema?: unknown;
   outputSchema?: unknown;
@@ -141,30 +124,16 @@ export type LocalDetails = {
   evaluation?: unknown;
   /** A workflow's manifest: what `describe()` gives, from the local build (SDK 1.0.0). */
   manifest?: WorkflowManifest;
-  /** What the source says the automation does (a workflow's or an agent's `description`). */
+  /** What the source says the automation does. */
   description?: string;
+  /** The variables it reads: what its steps, or the agent's shell, declare in `env`. */
+  env?: string[];
   /** Repository-relative files the automation is built from. */
   files: string[];
   /** A workflow: sha256 of its manifest and of every file its bundle reads; equal digests build the same. */
   digest?: string;
   error?: string;
-  /**
-   * The server could not compile it (5xx or unreachable), so nothing is known
-   * about the source: callers report this error as it is, never as "does not build".
-   */
-  unavailable?: unknown;
 };
-
-/** A failure of the server or the connection, not of the source. */
-function serverFailure(error: unknown): boolean {
-  if (error instanceof ApiError) return error.status >= 500;
-  // Also the load balancer's 502 web page while the server restarts: not a fault of the source.
-  return (
-    isServerUnavailable(error) ||
-    error instanceof TypeError ||
-    (error as { code?: unknown } | null)?.code === 'ECONNREFUSED'
-  );
-}
 
 /** sha256 of a manifest and the contents of the files a build read. */
 async function buildDigest(
@@ -181,71 +150,73 @@ async function buildDigest(
 }
 
 /**
- * Read one automation's inputs. A workflow is built locally (the bundle and its manifest, as the server builds it);
- * pass `build` to read it from a build of several workflows. Agents compile in the platform's sandboxed
- * compiler, so they need a signed-in CLI (`config`), and report no inputs otherwise.
+ * Read one automation as the local build gives it: its inputs, output, evaluator and the files it is made of.
+ * Nothing is sent anywhere; the server builds what a deploy and a draft run.
  */
 export async function localDetails(
   repo: RepoContext,
-  automation: DiscoveredAutomation,
-  config?: CliConfig,
-  build?: LocalWorkflowBuild
+  automation: DiscoveredAutomation
 ): Promise<LocalDetails> {
-  const base = { automation, target: automationTarget(automation), files: [automation.dir] };
+  const base = { automation, files: [automation.dir] };
   try {
-    if (automation.kind === 'workflow') {
-      const built = build ?? (await buildLocalWorkflows(repo, [automation.name]));
-      const manifest = built.manifests.get(automation.name);
-      const files = built.files.length > 0 ? built.files : base.files;
-      if (!manifest)
-        return {
-          ...base,
-          files,
-          inputs: undefined,
-          error: built.errors.get(automation.name) ?? `${automation.name} did not build`,
-        };
+    if (automation.kind === 'agent')
+      return agentDetails(
+        automation,
+        (await buildLocalAgents(repo, [automation.name])).get(automation.name)!
+      );
+    const built = await buildLocalWorkflows(repo, [automation.name]);
+    const manifest = built.manifests.get(automation.name);
+    const files = built.files.length > 0 ? built.files : base.files;
+    if (!manifest)
       return {
         ...base,
-        manifest,
-        inputs: fieldsFromJsonSchema(manifest.inputSchema),
-        inputSchema: manifest.inputSchema,
-        ...(manifest.outputSchema !== undefined ? { outputSchema: manifest.outputSchema } : {}),
         files,
-        digest: await buildDigest(repo.root, manifest, files),
+        inputs: undefined,
+        error: built.errors.get(automation.name) ?? `${automation.name} did not build`,
       };
-    }
-    if (!config?.apiKey) return { ...base, inputs: undefined };
-    const snapshot = await compileLocalAgent(join(repo.root, automation.dir), config);
-    const definition = snapshot.definition as {
-      inputSchema?: unknown;
-      outputSchema?: unknown;
-      evaluation?: unknown;
-      manifest?: { description?: unknown };
-    };
-    const description = definition.manifest?.description;
     return {
       ...base,
-      ...(typeof description === 'string' && description ? { description } : {}),
-      inputs: fieldsFromJsonSchema(definition.inputSchema),
-      inputSchema: definition.inputSchema,
-      ...(definition.evaluation !== undefined ? { evaluation: definition.evaluation } : {}),
-      outputSchema: definition.outputSchema ?? {
-        type: 'object',
-        properties: { text: { type: 'string', description: "The agent's final answer" } },
-      },
+      manifest,
+      ...(manifest.description ? { description: manifest.description } : {}),
+      ...(manifest.env ? { env: manifest.env } : {}),
+      inputs: fieldsFromJsonSchema(manifest.inputSchema),
+      inputSchema: manifest.inputSchema,
+      ...(manifest.outputSchema !== undefined ? { outputSchema: manifest.outputSchema } : {}),
+      ...(manifest.evaluation !== undefined ? { evaluation: manifest.evaluation } : {}),
+      files,
+      digest: await buildDigest(repo.root, manifest, files),
     };
   } catch (error) {
     return {
       ...base,
       inputs: undefined,
       error: error instanceof Error ? error.message : String(error),
-      ...(serverFailure(error) ? { unavailable: error } : {}),
     };
   }
 }
 
+/** {@link localDetails} of an agent, from a compile of one or of every agent (`buildLocalAgents`). */
+export function agentDetails(automation: DiscoveredAutomation, agent: LocalAgent): LocalDetails {
+  const base = { automation, files: [automation.dir] };
+  if (!agent.ok) return { ...base, inputs: undefined, error: agentErrorText(agent) };
+  const { manifest, inputSchema, outputSchema, evaluation } = agent.definition;
+  return {
+    ...base,
+    files: [automation.dir, ...agent.projectFiles],
+    ...(manifest.description ? { description: manifest.description } : {}),
+    ...(manifest.workspace?.env ? { env: manifest.workspace.env } : {}),
+    inputs: fieldsFromJsonSchema(inputSchema),
+    inputSchema,
+    ...(evaluation !== undefined ? { evaluation } : {}),
+    outputSchema: outputSchema ?? {
+      type: 'object',
+      properties: { text: { type: 'string', description: "The agent's final answer" } },
+    },
+  };
+}
+
 type DevRunPlan = {
-  /** Run target pinned to the draft. */
+  /** The draft, pinned: `<id>@<version>`, the version of an agent's draft being its commit. */
   target: string;
   /** What was uploaded, for the terminal. */
   notes: string[];
@@ -257,28 +228,30 @@ type DevRunPlan = {
  * Make agent `name` of this repository runnable at a draft commit. An agent the project has a row for (live,
  * or registered by a preview or an earlier draft) runs at any commit of its repository. One it has never had
  * is registered, not live, from the server's build of the draft commit (`POST /api/agent-drafts`): nothing
- * goes live, and the agent runs at that commit before it has ever been live.
+ * goes live, and the agent runs at that commit before it has ever been live. Returns the agent's id.
  */
 export async function ensureAgentDraftRunnable(
   client: Pick<ApiClient, 'get' | 'post'>,
   name: string,
   source: { commit: string; branch: string }
-): Promise<void> {
+): Promise<string> {
+  const id = async () =>
+    ((await client.get(`/v1/automations/${encodeURIComponent(name)}`)) as { id: string }).id;
   try {
-    await client.get(`/v1/automations/${encodeURIComponent(name)}`);
-    return;
+    return await id();
   } catch (error) {
     if (!(error instanceof ApiError && error.status === 404)) throw error;
   }
   await client.post('/api/agent-drafts', {
     source: { commit: source.commit, branch: source.branch },
   });
+  return id();
 }
 
-/** The agents of this repository a workflow invokes by slug. */
+/** The agents of this repository a workflow invokes by name. */
 export function localAgentsInvoked(repo: RepoContext, manifest: WorkflowManifest): string[] {
   const local = new Set(repo.automations.filter((a) => a.kind === 'agent').map((a) => a.name));
-  return invokedAgents(manifest).filter((slug) => local.has(slug));
+  return invokedNames(manifest).filter((name) => local.has(name));
 }
 
 /**
@@ -301,7 +274,7 @@ export async function localAgentsInvokedDeep(
   for (const agent of repo.automations)
     if (agent.kind === 'agent' && reached.has(agent.entry)) agents.add(agent.name);
   const seen = new Set<string>();
-  let next = invokedWorkflows(manifest);
+  let next = invokedNames(manifest);
   while (next.length) {
     const local = next.filter(
       (name) =>
@@ -313,7 +286,7 @@ export async function localAgentsInvokedDeep(
     next = [];
     for (const child of built.manifests.values()) {
       for (const agent of localAgentsInvoked(repo, child)) agents.add(agent);
-      next.push(...invokedWorkflows(child));
+      next.push(...invokedNames(child));
     }
   }
   return [...agents].sort();
@@ -385,9 +358,9 @@ export async function prepareDevRun(
   const { automation } = details;
   if (automation.kind === 'agent') {
     const draft = await uploadAgentDraft(repo.root, config);
-    await ensureAgentDraftRunnable(client, automation.name, draft);
+    const id = await ensureAgentDraftRunnable(client, automation.name, draft);
     return {
-      target: `${automationTarget(automation)}@${draft.commit}`,
+      target: `${id}@${draft.commit}`,
       // Worded like a workflow's draft note (b-sonnet R8 #19): what runs, where it was uploaded, and that
       // nothing live changes.
       notes: [

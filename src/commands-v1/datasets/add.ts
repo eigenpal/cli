@@ -162,21 +162,8 @@ export const datasetsAdd = defineCommand({
         });
 
     // The run names its automation: find its folder here.
-    let automationName = example.run.automation.name;
-    let automation = automationName ? resolveLocalAutomation(repo, automationName) : undefined;
-    automation ??= resolveLocalAutomation(repo, example.run.automation.id);
-    // An older server names an agent's run by its title ("Alcohol auditor"): ask the automation
-    // for its name, the folder it is in.
-    if (!automation) {
-      const detail = (await client
-        .get(`/v1/automations/${encodeURIComponent(example.run.automation.id)}`)
-        .catch(() => null)) as Obj | null;
-      if (typeof detail?.name === 'string') {
-        automation = resolveLocalAutomation(repo, detail.name);
-        if (automation || !automationName) automationName = detail.name;
-      }
-    }
-    const shown = automationName ?? example.run.automation.id;
+    const shown = example.run.automation.name ?? example.run.automation.id;
+    const automation = resolveLocalAutomation(repo, shown);
     if (!automation)
       throw new CliError(
         'not_found',

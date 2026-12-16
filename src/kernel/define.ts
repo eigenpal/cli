@@ -107,10 +107,10 @@ export function outFlag(summary = 'Where to write: a file, a folder, or - for st
   return { name: 'out', type: 'string', value: '<path>', summary };
 }
 
-/** `--automation <name>`: the filter on lists. */
+/** `--automation <name|id>`: the filter on lists. */
 export const AUTOMATION_FILTER: FlagDef = {
   name: 'automation',
   type: 'string',
-  value: '<name>',
-  summary: 'Only this automation',
+  value: '<name|id>',
+  summary: 'Only this automation, by name or id',
 };

@@ -1,5 +1,4 @@
 export {
-  AutomationTargetSchema,
   DottedPackageNameSchema,
   RUN_VERSION_LIVE,
   ReleaseTagSchema,
@@ -20,12 +19,10 @@ export {
   formatHostedSourceExportPath,
   formatReleaseTag,
   formatRunAddress,
-  parseAutomationTarget,
   parseReleaseTag,
   parseRunAddress,
   pathToDottedPackageName,
   runStartBody,
-  type AutomationTarget,
   type DottedPackageName,
   type HostedSourceExportPathInput,
   type ReleaseTag,
@@ -58,48 +55,9 @@ export {
 
 export {
   AgentPackageManifestSchema,
-  EvaluatorCompositionItemSchema,
-  EvaluatorCompositionSchema,
-  EvaluatorDefinitionSchema,
-  EvaluatorPackageManifestSchema,
-  LocalAgentResourceDirectorySchema,
-  LocalEvaluatorCompositionItemSchema,
-  LocalEvaluatorReferenceSchema,
   RootSourceManifestSchema,
-  SOURCE_MANIFEST_FILENAME,
-  SharedEvaluatorCompositionItemSchema,
-  SharedEvaluatorReferenceSchema,
-  SharedResourcePackageManifestSchema,
-  SourceManifestFilenameSchema,
-  SourceManifestSchemaVersionSchema,
-  SourcePackageManifestSchema,
-  UNSUPPORTED_SOURCE_MANIFEST_FILENAME,
-  WorkflowPackageManifestSchema,
-  WorkspaceDependencyNameSchema,
-  WorkspaceDependencyVersionSchema,
-  aggregateEvaluatorCompositionScore,
-  isLocalAgentResourcePath,
-  workspaceDependencyNameToPackagePath,
   type AgentPackageManifest,
-  type EvaluatorComposition,
-  type EvaluatorCompositionItem,
-  type EvaluatorCompositionScore,
-  type EvaluatorCompositionScoreInput,
-  type EvaluatorDefinition,
-  type EvaluatorPackageManifest,
-  type LocalAgentResourceDirectory,
-  type LocalAgentResourcePathInput,
-  type LocalEvaluatorCompositionItem,
-  type LocalEvaluatorReference,
   type RootSourceManifest,
-  type SharedEvaluatorCompositionItem,
-  type SharedEvaluatorReference,
-  type SharedResourcePackageManifest,
-  type SourceManifestFilename,
-  type SourcePackageManifest,
-  type WorkflowPackageManifest,
-  type WorkspaceDependencyName,
-  type WorkspaceDependencyVersion,
 } from './manifests';
 
 export { EncryptedSecretValueSchema, type EncryptedSecretValue } from './secrets';
@@ -174,7 +132,7 @@ export {
 
 export { SKILL_FOLDER_MAX_FILES, skillFolderOwnFiles } from './skill-folder';
 
-export { sourceFileText } from './definition-imports';
+export { projectFileModule, sourceFileText } from './definition-imports';
 export type { CapturedSourceFile } from './definition-imports';
 
 export {
@@ -188,7 +146,6 @@ export {
   automationKindOfFile,
   automationName,
   automationOfEntry,
-  automationTarget,
   discoverAutomations,
   parseRootConfig,
   type AutomationKind,
@@ -200,6 +157,14 @@ export {
 } from './discovery';
 
 export {
+  otherEnvironmentBranches,
+  parseRepositoryUrl,
+  sameRepository as sameRepositoryUrl,
+  type OtherEnvironmentBranch,
+  type RepositoryAddress,
+} from './environment-branches';
+
+export {
   DEFAULT_PULL_REQUEST_EVALS,
   EigenPalConfigSchema,
   PROJECT_CONFIG_KEYS,
@@ -208,9 +173,7 @@ export {
   PULL_REQUEST_EVALS_MODES,
   ProjectEnvironmentSchema,
   normalizeEnvironmentPath,
-  otherEnvironmentBranches,
   parseProjectConfig,
-  parseRepositoryUrl,
   previewsOf,
   projectBranchError,
   projectEnvironmentProblems,
@@ -221,10 +184,8 @@ export {
   pullRequestEvalsOf,
   readProjectConfig,
   readProjectConfigEnvironments,
-  sameRepository as sameRepositoryUrl,
   setProjectConfigSettings,
   setProjectEnvironments,
-  type OtherEnvironmentBranch,
   type EigenPalConfig as ProjectConfig,
   type ProjectConfigResult,
   type ProjectConfigSettings,
@@ -234,7 +195,6 @@ export {
   type ProjectModels,
   type ProjectSettingSource,
   type PullRequestEvalsMode,
-  type RepositoryAddress,
 } from './project-config';
 
 export {
@@ -249,6 +209,7 @@ export {
 } from './build-artifact';
 export * from './deploy-rules';
 export * from './project-branches';
+export * from './project-digest';
 export * from './pull-request-preview';
 
 export {
