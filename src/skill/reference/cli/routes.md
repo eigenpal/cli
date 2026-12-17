@@ -1,6 +1,6 @@
 # eigenpal routes
 
-Deprecated until 1.1.0: legacy promotion routes. Each project now says where it lives per environment in its eigenpal.config.ts (environments). Tokens are entered in Studio (Settings > Promotion), never here.
+Deprecated until 1.2.0: legacy promotion routes. Each project now says where it lives per environment in its eigenpal.config.ts (environments). Tokens are entered in Studio (Settings > Promotion), never here.
 
 | Command                          | What it does                                                    |
 | -------------------------------- | --------------------------------------------------------------- |

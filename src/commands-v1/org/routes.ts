@@ -1,4 +1,4 @@
-// TODO(1.1.0): remove legacy promotion routes (docs/VUB_1_0_HANDOVER.md, section 9).
+// TODO(1.2.0): remove legacy promotion routes (docs/VUB_1_0_HANDOVER.md, section 9).
 import { defineCommand, DRY_RUN, LIST_FLAGS } from '../../kernel';
 import { deleteRoute, getRoute, listRoutes, setRoute } from './lib/routes';
 

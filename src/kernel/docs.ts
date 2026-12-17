@@ -42,7 +42,7 @@ const NOUN_SUMMARIES: Record<string, string> = {
   models: 'The text, vision and OCR models your organization can use.',
   'email-servers': 'Email servers the organization sends mail through.',
   routes:
-    'Deprecated until 1.1.0: legacy promotion routes. Each project now says where it lives per environment in its eigenpal.config.ts (environments). Tokens are entered in Studio (Settings > Promotion), never here.',
+    'Deprecated until 1.2.0: legacy promotion routes. Each project now says where it lives per environment in its eigenpal.config.ts (environments). Tokens are entered in Studio (Settings > Promotion), never here.',
   auth: 'Sign in to an EigenPal server and switch between saved sign-ins.',
   docs: 'The EigenPal documentation that ships with this CLI version, offline.',
   skill: 'Install the EigenPal skill for coding agents (Claude Code, Cursor, Codex and others).',

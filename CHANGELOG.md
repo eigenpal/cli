@@ -1,5 +1,11 @@
 # @eigenpal/cli
 
+## 1.1.4
+
+### Patch Changes
+
+- 12073cb: The docs of `eigenpal routes` now say that legacy promotion routes are removed in 1.2.0.
+
 ## 1.1.0
 
 ### Minor Changes
