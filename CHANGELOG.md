@@ -1,5 +1,11 @@
 # @eigenpal/cli
 
+## 1.2.1
+
+### Minor Changes
+
+- 3ba890d: New `eigenpal anonymize <path...>` uploads files and folders as a batch for the document anonymizer, and `eigenpal anonymize-batches` lists, follows, extends, downloads, reruns and deletes batches. Available where the `anonymizer` module is on; otherwise they answer 404 `anonymizer_disabled`.
+
 ## 1.2.0
 
 ### Minor Changes

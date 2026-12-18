@@ -675,6 +675,12 @@ export * from './env-vars';
 // Organization-managed outbound email servers
 export * from './email-servers';
 
+// Tools: batch document anonymizer (API, page and CLI contracts)
+export * from './tools/anonymizer';
+
+// Tools: playground (API, page and worker contracts)
+export * from './tools/playground';
+
 // Client certificates (mutual TLS identities)
 export * from './client-certificate';
 
@@ -692,6 +698,13 @@ export * from './typed-script';
 export {
   BLOB_MIGRATIONS_LEDGER_PREFIX,
   S3_PATH_GRAMMAR,
+  anonymizerAnalysisS3Path,
+  anonymizerBatchS3Prefix,
+  anonymizerDocumentS3Prefix,
+  anonymizerOriginalS3Path,
+  anonymizerRenderedS3Path,
+  anonymizerRevisionFromS3Path,
+  anonymizerRevisionS3Prefix,
   assertS3PathSegment,
   buildParseCacheS3Suffix,
   buildParseV2CacheS3Suffix,
@@ -708,6 +721,11 @@ export {
   lfsIncomingS3Path,
   lfsObjectS3Path,
   matchS3Path,
+  playgroundExtractionS3Path,
+  playgroundOriginalS3Path,
+  playgroundParsedS3Path,
+  playgroundRenderedS3Path,
+  playgroundRunS3Prefix,
   projectBuildS3Path,
   projectMigrationBundleS3Path,
   projectOneShapeS3Path,

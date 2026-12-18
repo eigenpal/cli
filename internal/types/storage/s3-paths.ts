@@ -364,6 +364,44 @@ export const S3_PATH_GRAMMAR = {
       },
     },
   },
+  // Org-level tools (/tools). Batch anonymizer: private to the batch owner; the
+  // whole batch prefix is deleted on expiry or delete (deleteStoragePrefix).
+  // `original` is the upload as received; each revision ('r1', 'r2', ...)
+  // holds one analysis, which contains the original values and must never be
+  // served except to the owner's review. Keys never contain filenames.
+  tools: {
+    anonymizer: {
+      batches: {
+        $anonymizerBatchId: {
+          documents: {
+            $anonymizerDocumentId: {
+              original: PATH_LEAF,
+              revisions: {
+                $anonymizerRevision: {
+                  'analysis.json': PATH_LEAF,
+                  // Optional render cache, only if profiling needs it.
+                  rendered: PATH_LEAF,
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    // Playground: one prefix per run, private to its owner and deleted whole
+    // on expiry or delete (deleteStoragePrefix). Keys never contain filenames.
+    playground: {
+      runs: {
+        $playgroundRunId: {
+          original: PATH_LEAF,
+          // The PDF an Office file was converted to, so the layout boxes line up.
+          'rendered.pdf': PATH_LEAF,
+          'parsed.json': PATH_LEAF,
+          'extraction.json': PATH_LEAF,
+        },
+      },
+    },
+  },
   shared: {
     skills: PATH_REST,
     rules: PATH_REST,
@@ -988,6 +1026,126 @@ export function lfsObjectS3Path(tenantId: string, oid: string): string {
 }
 
 const COMMIT_RX = /^[a-f0-9]{40}$/;
+
+function anonymizerRevisionSegment(revision: number): string {
+  if (!Number.isSafeInteger(revision) || revision < 1) {
+    throw new Error('an anonymizer document revision must be a positive integer');
+  }
+  return `r${revision}`;
+}
+
+/**
+ * Tenant-relative prefix (trailing slash) of one anonymizer batch, for
+ * `deleteStoragePrefix` through `createTenantStorage(storage, tenantId)`.
+ */
+export function anonymizerBatchS3Prefix(batchId: string): string {
+  return buildS3PathSuffix('tools/anonymizer/batches/:anonymizerBatchId/', {
+    anonymizerBatchId: batchId,
+  });
+}
+
+/** Tenant-relative prefix (trailing slash) of one document: its original and every revision. */
+export function anonymizerDocumentS3Prefix(batchId: string, documentId: string): string {
+  return buildS3PathSuffix(
+    'tools/anonymizer/batches/:anonymizerBatchId/documents/:anonymizerDocumentId/',
+    { anonymizerBatchId: batchId, anonymizerDocumentId: documentId }
+  );
+}
+
+/** Tenant-relative prefix (trailing slash) of one playground run, for `deleteStoragePrefix`. */
+export function playgroundRunS3Prefix(runId: string): string {
+  return buildS3PathSuffix('tools/playground/runs/:playgroundRunId/', { playgroundRunId: runId });
+}
+
+/** Tenant-relative key of a playground run's uploaded file. */
+export function playgroundOriginalS3Path(runId: string): string {
+  return buildS3PathSuffix('tools/playground/runs/:playgroundRunId/original', {
+    playgroundRunId: runId,
+  });
+}
+
+/** Tenant-relative key of the PDF an Office upload was converted to while parsing. */
+export function playgroundRenderedS3Path(runId: string): string {
+  return buildS3PathSuffix('tools/playground/runs/:playgroundRunId/rendered.pdf', {
+    playgroundRunId: runId,
+  });
+}
+
+/** Tenant-relative key of a playground run's parse result (`PlaygroundParsedFile`). */
+export function playgroundParsedS3Path(runId: string): string {
+  return buildS3PathSuffix('tools/playground/runs/:playgroundRunId/parsed.json', {
+    playgroundRunId: runId,
+  });
+}
+
+/** Tenant-relative key of a playground run's extraction result (`PlaygroundExtractionFile`). */
+export function playgroundExtractionS3Path(runId: string): string {
+  return buildS3PathSuffix('tools/playground/runs/:playgroundRunId/extraction.json', {
+    playgroundRunId: runId,
+  });
+}
+
+/** Tenant-relative key of a document's uploaded original. */
+export function anonymizerOriginalS3Path(batchId: string, documentId: string): string {
+  return buildS3PathSuffix(
+    'tools/anonymizer/batches/:anonymizerBatchId/documents/:anonymizerDocumentId/original',
+    { anonymizerBatchId: batchId, anonymizerDocumentId: documentId }
+  );
+}
+
+/** Tenant-relative prefix (trailing slash) of one document revision; delete it when superseded. */
+export function anonymizerRevisionS3Prefix(
+  batchId: string,
+  documentId: string,
+  revision: number
+): string {
+  return buildS3PathSuffix(
+    'tools/anonymizer/batches/:anonymizerBatchId/documents/:anonymizerDocumentId/revisions/:anonymizerRevision/',
+    {
+      anonymizerBatchId: batchId,
+      anonymizerDocumentId: documentId,
+      anonymizerRevision: anonymizerRevisionSegment(revision),
+    }
+  );
+}
+
+/** Tenant-relative key of one revision's `analysis.json` (`AnonymizerAnalysisFile`). */
+export function anonymizerAnalysisS3Path(
+  batchId: string,
+  documentId: string,
+  revision: number
+): string {
+  return buildS3PathSuffix(
+    'tools/anonymizer/batches/:anonymizerBatchId/documents/:anonymizerDocumentId/revisions/:anonymizerRevision/analysis.json',
+    {
+      anonymizerBatchId: batchId,
+      anonymizerDocumentId: documentId,
+      anonymizerRevision: anonymizerRevisionSegment(revision),
+    }
+  );
+}
+
+/** Tenant-relative key of one revision's optional render cache. */
+export function anonymizerRenderedS3Path(
+  batchId: string,
+  documentId: string,
+  revision: number
+): string {
+  return buildS3PathSuffix(
+    'tools/anonymizer/batches/:anonymizerBatchId/documents/:anonymizerDocumentId/revisions/:anonymizerRevision/rendered',
+    {
+      anonymizerBatchId: batchId,
+      anonymizerDocumentId: documentId,
+      anonymizerRevision: anonymizerRevisionSegment(revision),
+    }
+  );
+}
+
+/** Revision number of a revision prefix or key under a document, or null. */
+export function anonymizerRevisionFromS3Path(key: string): number | null {
+  const match = /\/revisions\/r(\d+)(\/|$)/.exec(key);
+  return match ? Number(match[1]) : null;
+}
 
 /**
  * Bucket key of a server build's stored result on an installation without EigenPal Git

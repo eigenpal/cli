@@ -95,6 +95,8 @@ and release automations.
 | Runs waiting for a person | `eigenpal reviews list` |
 | Have people check a record | `eigenpal verification submit <queue> @record.json` |
 | Set a variable or secret | `eigenpal variables set <NAME>` |
+| Anonymize documents (a new batch for a person to review) | `eigenpal anonymize <path...> --wait` |
+| An anonymizer batch: status and quality counts; the copies | `eigenpal anonymize-batches get <batch>`, `eigenpal anonymize-batches download <batch> --out <folder>` |
 | Read the docs | `eigenpal docs read <topic>`, `eigenpal docs search <words>` |
 
 `eigenpal <command> --help` prints examples, flags, the JSON keys of the

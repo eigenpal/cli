@@ -121,6 +121,12 @@ export const ID_PREFIXES = {
   PROCESS_DISCOVERY_VOICE_CALL: 'pdvc',
   CAPTURE_AUTH_CODE: 'cpc',
   CAPTURE_DEVICE: 'cps',
+  // Tools: batch anonymizer batches and documents, and tool model calls (usage)
+  ANONYMIZER_BATCH: 'anb',
+  ANONYMIZER_DOCUMENT: 'and',
+  TOOL_MODEL_CALL: 'tmc',
+  // Tools: playground runs
+  PLAYGROUND_RUN: 'plr',
   // Token prefixes (not IDs, but follow the same registry)
   SANDBOX_WS_TOKEN: 'sws',
 } as const;

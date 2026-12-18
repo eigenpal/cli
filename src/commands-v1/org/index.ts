@@ -1,4 +1,5 @@
 /** Lane O: organization and reference commands (completion is the kernel's). */
+import { anonymizeCommands } from './anonymize';
 import { api } from './api';
 import { authCommands } from './auth';
 import { completionCommand } from './completion';
@@ -21,6 +22,7 @@ export const orgCommands = [
   projectsList,
   modelsList,
   ...emailServersCommands,
+  ...anonymizeCommands,
   ...routesCommands,
   ...authCommands,
   ...docsCommands,

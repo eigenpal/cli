@@ -43,6 +43,7 @@ export const RESERVED_PROJECT_SLUGS: ReadonlySet<string> = new Set([
   'sign-up',
   'telemetry-relay',
   'templates',
+  'tools',
   'twitter-image',
   'usage',
   'v1',

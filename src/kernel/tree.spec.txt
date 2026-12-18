@@ -1,3 +1,10 @@
+anonymize <path...>  --include-unreviewed --keep-names --name --out --timeout --wait
+anonymize-batches add <batch> <path...>
+anonymize-batches delete <batch>  --dry-run
+anonymize-batches download <batch>  --document --include-unreviewed --out
+anonymize-batches get <batch>  --timeout --wait
+anonymize-batches list  --all --cursor --limit --owner
+anonymize-batches rerun <batch> <document>  --dry-run
 api <METHOD> <path>  --data --paginate --query...
 auth git-credential [operation]
 auth list  --all --cursor --limit

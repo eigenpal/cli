@@ -15,7 +15,9 @@ export interface ModuleDefinition {
   actions?: readonly string[];
   jobs?: readonly string[];
   kind?: string;
+  /** Capabilities (`@eigenpal/auth`) that decide who may use the module. */
   capabilities?: readonly string[];
+  /** Audit actions (`@eigenpal/logger`) the module records. */
   auditActions?: readonly string[];
 }
 
@@ -130,12 +132,55 @@ export const MODULES = {
     jobs: ['process_discovery'],
     capabilities: ['processDiscovery.use'],
   },
+  anonymizer: {
+    // `/api/anonymize/*` (the per-run Anonymize dialog) is not part of this module.
+    label: 'Document anonymizer',
+    defaultOn: false,
+    requiresModels: true,
+    pages: ['/tools/anonymize'],
+    api: ['/api/v1/tools/anonymize'],
+    jobs: ['anonymizer.document'],
+    capabilities: ['anonymizer.use', 'anonymizer.manage'],
+    auditActions: [
+      'anonymizer.batch_created',
+      'anonymizer.batch_updated',
+      'anonymizer.document_added',
+      'anonymizer.document_processed',
+      'anonymizer.document_opened',
+      'anonymizer.review_saved',
+      'anonymizer.document_rerun',
+      'anonymizer.document_downloaded',
+      'anonymizer.batch_downloaded',
+      'anonymizer.document_deleted',
+      'anonymizer.batch_deleted',
+      'anonymizer.batch_expired',
+      'anonymizer.batches_listed',
+    ],
+  },
+  playground: {
+    label: 'Document reading playground',
+    defaultOn: false,
+    requiresModels: true,
+    pages: ['/tools/playground'],
+    api: ['/api/tools/playground'],
+    jobs: ['playground.run'],
+    capabilities: ['playground.use'],
+    auditActions: [
+      'playground.run_created',
+      'playground.run_processed',
+      'playground.run_opened',
+      'playground.run_deleted',
+      'playground.run_expired',
+    ],
+  },
 } as const satisfies Record<string, ModuleDefinition>;
 
 export type TenantModule = keyof typeof MODULES;
 export const TENANT_MODULES = Object.keys(MODULES) as [TenantModule, ...TenantModule[]];
 export const STUDIO_EDITING_MODULE = 'studio_editing' satisfies TenantModule;
 export const PROCESS_DISCOVERY_MODULE = 'process_discovery' satisfies TenantModule;
+export const ANONYMIZER_MODULE = 'anonymizer' satisfies TenantModule;
+export const PLAYGROUND_MODULE = 'playground' satisfies TenantModule;
 
 export function isTenantModule(value: string): value is TenantModule {
   return Object.hasOwn(MODULES, value);
@@ -275,6 +320,9 @@ export function modulesUseModels(modules: readonly TenantModule[]): boolean {
 export function modulePageAvailable(pathname: string, enabled: readonly TenantModule[]): boolean {
   if (pathname === '/reviews')
     return moduleOwners.forPageSection(pathname).some((key) => enabled.includes(key));
+  // The shared landing page of the tools: on when any module with a page under /tools is.
+  if (pathname === '/tools' || pathname === '/tools/')
+    return moduleOwners.forPageSection('/tools').some((key) => enabled.includes(key));
   if (
     /^\/(?:automations|runs?|monitoring|previews|local)(?:\/|$)/.test(pathname) &&
     !hasRunnableModules(enabled)
@@ -303,13 +351,32 @@ export function isModuleDisabledError(
   return error instanceof Error && error.name === 'ModuleDisabledError';
 }
 
+/**
+ * The 404 body of a module that is off, in the route envelope (root `code`,
+ * `message` and `issues`, so the SDKs and the CLI read it like any other
+ * error) plus the nested `error` object older clients read, such as the
+ * EigenPal Capture app.
+ */
 export function moduleDisabledError(
   module: TenantModule,
   scope: 'deployment' | 'organization'
-): { error: { code: ModuleDisabledCode; message: string } } {
+): ModuleDisabledBody {
   const message =
     scope === 'deployment'
       ? `${MODULES[module].label} is not available on this EigenPal deployment.`
       : `${MODULES[module].label} is not enabled for this organization.`;
-  return { error: { code: `${module}_disabled`, message } };
+  const code: ModuleDisabledCode = `${module}_disabled`;
+  return {
+    code,
+    message,
+    issues: [{ field: '<root>', message, code }],
+    error: { code, message },
+  };
+}
+
+export interface ModuleDisabledBody {
+  code: ModuleDisabledCode;
+  message: string;
+  issues: [{ field: '<root>'; message: string; code: ModuleDisabledCode }];
+  error: { code: ModuleDisabledCode; message: string };
 }

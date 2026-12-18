@@ -83,6 +83,13 @@ eigenpal email-servers get <server>
 eigenpal email-servers set <name>
 eigenpal email-servers test <server>
 eigenpal email-servers delete <server>
+eigenpal anonymize <path...>
+eigenpal anonymize-batches list
+eigenpal anonymize-batches get <batch>
+eigenpal anonymize-batches add <batch> <path...>
+eigenpal anonymize-batches download <batch>
+eigenpal anonymize-batches rerun <batch> <document>
+eigenpal anonymize-batches delete <batch>
 eigenpal routes list
 eigenpal routes get <route>
 eigenpal routes set <name>

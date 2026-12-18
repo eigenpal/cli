@@ -9,14 +9,14 @@ guide and the spec disagree, the spec wins and the kernel is the bug.
 
 ## Who owns what
 
-| Lane              | Files                                                                                                                                                                               |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P (project verbs) | `src/commands-v1/project/*.ts`: `init`, `clone`, `link`, `status`, `check`, `types`, `dev`, `automations list`, `automations get`                                                   |
-| R (runs)          | `src/commands-v1/runs/*.ts`: `run`, `eval`, `runs *`, `experiments *`                                                                                                               |
-| L (lifecycle)     | `src/commands-v1/lifecycle/*.ts`: `release`, `promote`, `rollback`, `releases *`                                                                                                    |
-| O (organization)  | `src/commands-v1/org/*.ts` except `completion.ts` and `auth git-credential` (kernel): `reviews`, `variables`, `projects`, `models`, `email-servers`, `auth`, `docs`, `skill`, `api` |
-| D (datasets)      | `src/commands-v1/datasets/*.ts`: `datasets add`, `datasets reviews *`                                                                                                               |
-| K (kernel)        | `src/kernel/*`, `src/commands-v1/index.ts`, `org/completion.ts`, `src/cli.ts`                                                                                                       |
+| Lane              | Files                                                                                                                                                                                                                 |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P (project verbs) | `src/commands-v1/project/*.ts`: `init`, `clone`, `link`, `status`, `check`, `types`, `dev`, `automations list`, `automations get`                                                                                     |
+| R (runs)          | `src/commands-v1/runs/*.ts`: `run`, `eval`, `runs *`, `experiments *`                                                                                                                                                 |
+| L (lifecycle)     | `src/commands-v1/lifecycle/*.ts`: `release`, `promote`, `rollback`, `releases *`                                                                                                                                      |
+| O (organization)  | `src/commands-v1/org/*.ts` except `completion.ts` and `auth git-credential` (kernel): `reviews`, `variables`, `projects`, `models`, `email-servers`, `anonymize`, `anonymize-batches`, `auth`, `docs`, `skill`, `api` |
+| D (datasets)      | `src/commands-v1/datasets/*.ts`: `datasets add`, `datasets reviews *`                                                                                                                                                 |
+| K (kernel)        | `src/kernel/*`, `src/commands-v1/index.ts`, `org/completion.ts`, `src/cli.ts`                                                                                                                                         |
 
 Touch only your files. A new shared helper goes in your own folder (for
 example `src/commands-v1/runs/lib/`); if two lanes need it, write it in yours

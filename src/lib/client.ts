@@ -29,10 +29,11 @@ export class ApiError extends Error {
       issues?: Array<{ code?: unknown }>;
       error?: { code?: unknown };
     };
+    // `{ error: { code, message } }` alone is what older deployments answer for a switched-off module.
     const code =
       body.code ??
       (Array.isArray(body.issues) ? body.issues[0]?.code : undefined) ??
-      body.error?.code;
+      (typeof body.error === 'object' && body.error !== null ? body.error.code : undefined);
     return typeof code === 'string' ? code : undefined;
   }
 }
@@ -44,16 +45,24 @@ export class ApiError extends Error {
  */
 function apiErrorMessage(status: number, body: unknown): string {
   if (typeof body !== 'object' || body === null) return `HTTP ${status}`;
-  const envelope = body as { issues?: unknown; message?: unknown; requestId?: unknown };
+  const envelope = body as {
+    issues?: unknown;
+    message?: unknown;
+    requestId?: unknown;
+    error?: { message?: unknown } | null;
+  };
   const firstIssue = Array.isArray(envelope.issues)
     ? (envelope.issues[0] as { message?: unknown } | undefined)
     : undefined;
+  const nested = typeof envelope.error === 'object' ? envelope.error?.message : undefined;
   const base =
     typeof firstIssue?.message === 'string' && firstIssue.message.length > 0
       ? firstIssue.message
       : typeof envelope.message === 'string' && envelope.message.length > 0
         ? envelope.message
-        : `HTTP ${status}`;
+        : typeof nested === 'string' && nested.length > 0
+          ? nested
+          : `HTTP ${status}`;
   return typeof envelope.requestId === 'string' && envelope.requestId.length > 0
     ? `${base} (request id: ${envelope.requestId})`
     : base;
@@ -515,11 +524,15 @@ export class ApiClient {
     });
     assertNotHtml(res, url);
     if (!res.ok) {
-      throw new ApiError(
-        res.status,
-        `Failed to download: HTTP ${res.status}`,
-        parseRetryAfterSeconds(res.headers.get('retry-after'))
-      );
+      // Keep the JSON error envelope (its `code`) when the server sent one.
+      const text = await res.text().catch(() => '');
+      let body: unknown = `Failed to download: HTTP ${res.status}`;
+      try {
+        if (text) body = JSON.parse(text);
+      } catch {
+        // not JSON: keep the plain message
+      }
+      throw new ApiError(res.status, body, parseRetryAfterSeconds(res.headers.get('retry-after')));
     }
     return res;
   }
