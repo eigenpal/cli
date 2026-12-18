@@ -427,6 +427,14 @@ export const HumanReviewStepConfigSchema = z
       .max(10_000)
       .optional()
       .describe('Free-form guidance shown above the review workspace'),
+    queue: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe(
+        'The verification queue of this project the task goes to, by name (the folder of its queue.ts). Its schema, selection and instructions apply where the step sets none.'
+      ),
   })
   .strict();
 
@@ -464,7 +472,12 @@ export const HumanReviewSelectionReasonSchema = z.enum([
 ]);
 
 export const HumanReviewTaskStatusSchema = z.enum(['pending', 'approved', 'rejected', 'cancelled']);
-export const HumanReviewSourceKindSchema = z.enum(['workflow_step', 'agent_tool']);
+export const HumanReviewSourceKindSchema = z.enum([
+  'workflow_step',
+  'agent_tool',
+  'external',
+  'past_run',
+]);
 export const HumanReviewScalarSchema = z.union([
   z.string(),
   z.number().finite(),
@@ -483,6 +496,10 @@ export const HumanReviewFileSchema = z
     size: z.number().int().nonnegative().optional(),
     fieldName: z.string().optional(),
     artifactPath: z.string().min(1),
+    sha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     role: HumanReviewFileRoleSchema.optional().describe(
       'run_input for authorized run input files; attachment for extra current-run files. Omitted on historical tasks and inferred at read time.'
     ),
@@ -520,8 +537,13 @@ export const HumanReviewFieldDecisionSchema = z
 export const HumanReviewTaskSummarySchema = z
   .object({
     id: z.string().min(1),
-    runId: z.string().min(1),
-    automationId: z.string().min(1),
+    runId: z.string().min(1).nullable(),
+    automationId: z.string().min(1).nullable(),
+    queueId: z.string().min(1).optional(),
+    queueName: z.string().min(1).optional(),
+    assignedTo: z.string().min(1).nullable().optional(),
+    assignedToName: z.string().nullable().optional(),
+    externalId: z.string().max(512).optional(),
     automationName: z.string().min(1),
     /** The project of the run's automation. Slug is its display name. */
     project: z
@@ -1183,7 +1205,7 @@ export function valueAtHumanReviewPointer(data: unknown, pointer: string): unkno
       }
       return value[Number(segment)];
     }
-    if (value !== null && typeof value === 'object' && segment in value) {
+    if (value !== null && typeof value === 'object' && Object.hasOwn(value, segment)) {
       return (value as Record<string, unknown>)[segment];
     }
     throw new Error(`JSON Pointer "${pointer}" does not exist`);

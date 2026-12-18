@@ -2,6 +2,7 @@
  * `eigenpal dev` follows the runs of this session's drafts (started from
  * Studio or anywhere else) and prints their live output, one prefix per run.
  */
+import { automationFamily, type PublicAutomationKind } from '@eigenpal/types';
 import type { ApiClient } from './client';
 import type { SessionAutomation } from './dev-session';
 import { createRunEventTail } from './run-events';
@@ -9,7 +10,7 @@ import { error, success } from './ui';
 
 type RunRow = {
   id?: string;
-  kind?: string;
+  kind?: PublicAutomationKind;
   automation?: string | null;
   /** The version the start asked for: a draft's version (`0.0.<ms>`) or draft commit. */
   requested?: string | null;
@@ -23,12 +24,16 @@ export function sessionRunNames(automations: readonly SessionAutomation[]): stri
   return [...new Set(automations.flatMap(({ name, target }) => (target ? [name] : [])))].sort();
 }
 
-/** Runs of a draft this session synced: of that kind and name, asked for at that draft. */
+/**
+ * Runs of a draft this session synced: of that kind and name, asked for at that draft. A run of a
+ * parser or an extractor says so, while its draft syncs as a workflow.
+ */
 function isSessionRun(run: RunRow, automations: readonly SessionAutomation[]): boolean {
   return automations.some(
     ({ kind, name, target }) =>
       Boolean(target) &&
-      run.kind === kind &&
+      run.kind !== undefined &&
+      automationFamily(run.kind) === kind &&
       run.automation === name &&
       run.requested === target!.slice(target!.lastIndexOf('@') + 1)
   );

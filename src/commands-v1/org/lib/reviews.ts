@@ -1,5 +1,5 @@
 /**
- * `eigenpal reviews`: the queue of paused runs that wait for a person
+ * `eigenpal reviews`: the tasks that wait for a person, of paused runs and of verification queues
  * (`/v1/reviews`). approve and reject are a human gate and confirm.
  */
 import {
@@ -128,6 +128,12 @@ export function compactTask(baseUrl: string, task: HumanReviewTaskSummary) {
     status: task.status,
     run: task.runId,
     automation: task.automationName,
+    // A task of a verification queue, and who it is assigned to; null for a task of no queue.
+    queue: task.queueName ?? null,
+    queueId: task.queueId ?? null,
+    ...(task.externalId ? { externalId: task.externalId } : {}),
+    assignedTo: task.assignedTo ?? null,
+    assignedToName: task.assignedToName ?? null,
     project: task.project?.slug ?? null,
     fields: { confirmed: task.confirmedCount, required: task.requiredCount },
     subject: task.subject ?? null,
@@ -304,7 +310,7 @@ export async function listReviews(ctx: HandlerContext): Promise<void> {
             { key: 'id', header: 'TASK' },
             { key: 'automation', header: 'AUTOMATION' },
             caseColumn,
-            { key: 'run', header: 'RUN' },
+            { key: 'run', header: 'RUN', format: (v) => (v ? String(v) : '-') },
             {
               key: 'fields',
               header: 'CONFIRMED',
@@ -320,7 +326,7 @@ export async function listReviews(ctx: HandlerContext): Promise<void> {
             { key: 'status', header: 'STATUS' },
             { key: 'automation', header: 'AUTOMATION' },
             caseColumn,
-            { key: 'run', header: 'RUN' },
+            { key: 'run', header: 'RUN', format: (v) => (v ? String(v) : '-') },
             { key: 'reviewer', header: 'REVIEWER', format: (v) => (v ? String(v) : '-') },
             { key: 'decidedAt', header: 'DECIDED', format: (v) => (v ? String(v) : '-') },
           ],
@@ -340,6 +346,13 @@ export async function getReview(ctx: HandlerContext): Promise<void> {
       ['Task', 'id'],
       ['Status', 'status'],
       ['Automation', 'automation'],
+      ...(record.queue
+        ? ([
+            ['Queue', 'queue'],
+            ['External id', 'externalId'],
+            ['Assigned to', 'assignedToName'],
+          ] as [string, string][])
+        : []),
       ['Case', 'subject'],
       ['Run', 'run'],
       ['Run source', 'runSource'],
@@ -564,7 +577,7 @@ async function decide(ctx: HandlerContext, decision: 'approve' | 'reject'): Prom
     .map((d) => d.path);
   const verb = decision === 'approve' ? 'Approve' : 'Reject';
   const plan = {
-    summary: `${verb} review task ${id} of ${task.automationName} (run ${task.runId})`,
+    summary: `${verb} review task ${id} of ${task.automationName}${task.runId ? ` (run ${task.runId})` : ''}`,
     task: id,
     run: task.runId,
     automation: task.automationName,
@@ -610,10 +623,12 @@ async function decide(ctx: HandlerContext, decision: 'approve' | 'reject'): Prom
     changed: true,
     message:
       decision === 'approve'
-        ? `Approved ${id}; run ${after.runId} continues.`
-        : `Rejected ${id}; run ${after.runId} ends as failed.`,
+        ? `Approved ${id}${after.runId ? `; run ${after.runId} continues` : ''}.`
+        : `Rejected ${id}${after.runId ? `; run ${after.runId} ends as failed` : ''}.`,
     url: record.url,
-    next: [`eigenpal runs get ${after.runId}${decision === 'approve' ? ' --wait' : ''}`],
+    next: after.runId
+      ? [`eigenpal runs get ${after.runId}${decision === 'approve' ? ' --wait' : ''}`]
+      : [`eigenpal reviews get ${id}`],
   });
 }
 

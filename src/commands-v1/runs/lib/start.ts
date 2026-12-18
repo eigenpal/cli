@@ -152,7 +152,7 @@ export async function projectRepo(resolved: ResolvedContext): Promise<RepoContex
 }
 
 /**
- * The file an evaluator of `name` goes in (its `workflow.ts` or `agent.ts`, absolute), when this folder is
+ * The file an evaluator of `name` goes in (its entry file, such as `workflow.ts`, absolute), when this folder is
  * a clone that holds it; otherwise null.
  */
 export async function evaluatorFileOf(
@@ -164,7 +164,7 @@ export async function evaluatorFileOf(
   const local = repo ? resolveLocalAutomation(repo, name) : undefined;
   if (!repo || !local) return null;
   // Absolute (F12): the step names the one file to edit, wherever the agent runs it from.
-  return join(repo.root, local.dir, local.kind === 'agent' ? 'agent.ts' : 'workflow.ts');
+  return join(repo.root, local.entry);
 }
 
 /** The live automation of a name (or an id), as the server has it in the project. */

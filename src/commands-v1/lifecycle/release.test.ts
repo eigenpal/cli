@@ -39,6 +39,18 @@ afterEach(() => {
   clockState.restore();
 });
 
+/** Commit and push a verification queue on the release branch. */
+function addQueue() {
+  mkdirSync(join(clone.work, 'invoice-checks'));
+  writeFileSync(
+    join(clone.work, 'invoice-checks/queue.ts'),
+    "import { createQueue } from '@eigenpal/automations';\nexport default createQueue({});\n"
+  );
+  clone.git('add', '.');
+  clone.git('commit', '-q', '-m', 'add a queue');
+  clone.git('push', '-q');
+}
+
 const branchRef = (over: Record<string, unknown> = {}) => ({
   name: BRANCH,
   head: clone.head(),
@@ -275,6 +287,7 @@ describe('eigenpal release (branch form)', () => {
         sizeReason: 'named on the command line',
         automations: [{ name: 'payment-review', kind: 'workflow', changed: true }],
         automationsFrom: 'build',
+        queues: [],
         // Why commit and buildId are still null, in words (a person reads them instead of "-").
         pending: {
           commit: `the commit that lands ${clone.head().slice(0, 7)} on main (a merge commit, or a squash commit where the repository allows only that), made when the release merges`,
@@ -381,6 +394,47 @@ describe('eigenpal release (branch form)', () => {
       code: 'release_takes_offline',
       message: `This release takes pass-through offline: it is live now but not in ${BRANCH}. Runs, API calls, email routes and workflows that use it stop working.`,
     });
+  });
+
+  test('--dry-run says an extractor is one, and lists the verification queues', async () => {
+    mkdirSync(join(clone.work, 'invoice'));
+    writeFileSync(
+      join(clone.work, 'invoice/extractor.ts'),
+      "import { createExtractor } from '@eigenpal/automations';\nexport default createExtractor({});\n"
+    );
+    addQueue();
+    releaseRoute([released], () => ({ ...planned(), automations: null }));
+    const r = await run(['minor', '--dry-run']);
+    expect(r.exitCode).toBe(0);
+    const { plan } = r.json<{ plan: Record<string, unknown> }>();
+    expect(plan.automations).toContainEqual({
+      name: 'invoice',
+      kind: 'extractor',
+      changed: true,
+      added: true,
+    });
+    expect(plan.queues).toEqual(['invoice-checks']);
+    expect(plan.queueChanges).toEqual([{ name: 'invoice-checks', change: 'added' }]);
+  });
+
+  test('--dry-run of a project of queues alone: no empty-build warning and no eval to run', async () => {
+    addQueue();
+    releaseRoute([released], () => ({
+      ...planned(),
+      automations: [{ name: 'pass-through', kind: 'workflow', changed: true, removed: true }],
+      queueChanges: [{ name: 'invoice-checks', change: 'added' }],
+    }));
+    const r = await run(['minor', '--dry-run']);
+    expect(r.exitCode).toBe(0);
+    const out = r.json<{
+      plan: { queues: string[]; summary: string };
+      warnings: Array<{ code: string }>;
+    }>();
+    expect(out.plan.queues).toEqual(['invoice-checks']);
+    expect(out.warnings.map((w) => w.code)).toContain('release_takes_offline');
+    expect(out.plan).toMatchObject({ queueChanges: [{ name: 'invoice-checks', change: 'added' }] });
+    expect(out.plan.summary).not.toContain('eigenpal eval');
+    expect(out.warnings.map((w) => w.code)).not.toContain('release_holds_no_automations');
   });
 
   test('--dry-run of a branch with no workflow or agent warns that nothing will run', async () => {

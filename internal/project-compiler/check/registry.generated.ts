@@ -14,6 +14,7 @@ export const STEP_SETTINGS: Readonly<
       'selection',
       'files',
       'instructions',
+      'queue',
     ],
   },
   wait: {

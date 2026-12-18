@@ -93,6 +93,7 @@ const NOUN_ORDER = [
   'datasets',
   'releases',
   'reviews',
+  'verification',
   'variables',
   'projects',
   'models',

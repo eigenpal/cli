@@ -9,6 +9,8 @@
  * locked  : the file runs; Studio shows that part read-only ("Defined in code").
  */
 import {
+  DOCUMENT_ENTRIES,
+  DOCUMENT_KINDS,
   FILE_TEMPLATE_HOW,
   instructionsFileProblem,
   isAgentIdRef,
@@ -22,13 +24,15 @@ import {
   TEMPLATE_FILE_NAMES,
   versionSelectorProblem,
   type AutomationKind,
+  type DocumentKind,
 } from '@eigenpal/types';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import ts from 'typescript-api';
 import { findProjectRoot } from '../boundary';
-import { automationFiles } from '../discover';
+import { automationFiles, discoverProject } from '../discover';
 import {
+  constOf,
   importedFile,
   importOf,
   literalOf,
@@ -338,7 +342,67 @@ const near = (word: string, among: readonly string[]) =>
     (k) => k !== word && (k.startsWith(word.slice(0, 3)) || word.startsWith(k.slice(0, 3)))
   );
 
+/** The verification queues of the project `file` is in, by name; undefined outside a project. */
+const queuesSeen = new Map<string, { at: number; names: string[] }>();
+function queuesOf(file: string): string[] | undefined {
+  const project = findProjectRoot(file);
+  if (!project) return undefined;
+  const hit = queuesSeen.get(project);
+  if (hit && Date.now() - hit.at < DISCOVERY_TTL_MS) return hit.names;
+  const names = discoverProject(project).queues.map((queue) => queue.name);
+  queuesSeen.set(project, { at: Date.now(), names });
+  return names;
+}
+
+/** A review step that sends its task to a queue the project does not define. */
+export const unknownQueue = (step: string, queue: string, queues: readonly string[]): string =>
+  missingQueue(`"${step}" sends its review to the queue "${queue}"`, queue, queues);
+/** An agent whose `reviewQueue` the project does not define. */
+export const unknownReviewQueue = (queue: string, queues: readonly string[]): string =>
+  missingQueue(`createAgent({ reviewQueue }) names the queue "${queue}"`, queue, queues);
+const missingQueue = (said: string, queue: string, queues: readonly string[]): string =>
+  `${said}, and this project has no queue.ts in a folder named ${queue}.${queues.length ? ` Its queues are: ${[...queues].sort().join(', ')}.` : ''} Add ${queue}/queue.ts with export default createQueue({ ... }).`;
+
+const CREATE_FUNCTIONS = [
+  'createWorkflow',
+  'createAgent',
+  'createQueue',
+  ...Object.values(DOCUMENT_ENTRIES).map((entry) => entry.create as string),
+];
+/**
+ * The rule of a `parser.ts` or an `extractor.ts`: it default-exports what its name says. Its options are data
+ * the SDK checks when the file loads, so nothing else is read from the text.
+ */
+function checkDefinition(source: string, file: string, kind: DocumentKind): Finding[] {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.ES2022, true);
+  const exported = sf.statements.find(ts.isExportAssignment);
+  let root = exported && unparen(exported.expression);
+  if (root && ts.isIdentifier(root)) {
+    const declared = constOf(sf, root.text)?.decl.initializer;
+    root = declared && unparen(declared);
+  }
+  while (root && ts.isCallExpression(root) && ts.isPropertyAccessExpression(root.expression))
+    root = unparen(root.expression.expression);
+  const called =
+    root && ts.isCallExpression(root) && ts.isIdentifier(root.expression)
+      ? root.expression.text
+      : undefined;
+  const { create } = DOCUMENT_ENTRIES[kind];
+  // A definition made by a helper of the project is fine: the build loads it and checks what it is.
+  if (!called || called === create || !CREATE_FUNCTIONS.includes(called)) return [];
+  return [
+    {
+      line: sf.getLineAndCharacterOfPosition(root!.getStart(sf)).line + 1,
+      severity: 'error',
+      rule: 'definition',
+      message: `A ${DOCUMENT_ENTRIES[kind].file} default-exports ${create}({ ... }); this one exports ${called}({ ... }). Name the file after what it holds.`,
+    },
+  ];
+}
+
 export function check(source: string, file = 'workflow.ts'): Finding[] {
+  const kind = DOCUMENT_KINDS.find((k) => DOCUMENT_ENTRIES[k].file === basename(file));
+  if (kind) return checkDefinition(source, file, kind);
   const r = read(source, file);
   const { sf } = r;
   const findings: Finding[] = [];
@@ -792,6 +856,13 @@ export function check(source: string, file = 'workflow.ts'): Finding[] {
         'id',
         `The id "${u.id}" is not a plain name. Ids are plain JavaScript names, so that steps.<id> works: write "${camel(u.id)}".`
       );
+    if (u.type === 'review') {
+      const node = prop(valueObject(prop(o, 'input')).object, 'queue');
+      const queue = node && textOf(unparen(node));
+      const queues = queue === undefined ? undefined : queuesOf(file);
+      if (queues && !queues.includes(queue!))
+        add(node!, 'queue', unknownQueue(u.id, queue!, queues));
+    }
     if (u.kind === 'step') {
       const platform = !!u.type && !ENGINE_TYPES.has(u.type) && !u.type.startsWith('custom:');
       if (u.type && !u.type.startsWith('custom:') && !ENGINE_TYPES.has(u.type) && !SETTINGS[u.type])
@@ -913,9 +984,64 @@ export function check(source: string, file = 'workflow.ts'): Finding[] {
       );
     }
   }
+  /** `.parse` and `.extract`: the options and types are checked when the file loads; these rules are about the project. */
+  function documentCall(u: Unit, kind: DocumentKind, flows: Set<string>): void {
+    const o = u.object;
+    for (const key of ['files', 'document', 'tags'])
+      selector(prop(o, key), `The ${key} of "${u.id}"`, flows);
+    const node = prop(o, kind);
+    const x = node && unparen(node);
+    if (!x) return;
+    const a = kind === 'parser' ? 'a parser' : 'an extractor';
+    const entry = DOCUMENT_ENTRIES[kind].file;
+    if (ts.isIdentifier(x)) {
+      const imp = importOf(sf, x.text);
+      if (imp?.from.startsWith('.') && !existsSync(importedFile(file, imp.from)))
+        add(
+          x,
+          'invoke',
+          `"${u.id}" uses ${a} imported from ${imp.from}, and that file does not exist.`
+        );
+      return;
+    }
+    if (textOf(x) === undefined) return;
+    const elsewhere = u.target!.includes('/');
+    if (elsewhere && u.version === undefined)
+      add(
+        x,
+        'invoke-pin',
+        `"${u.id}" uses "${u.target}", ${a} of another project. Pin the release to run: '${u.target}@^2' (an exact version, a range or live).`
+      );
+    else if (!elsewhere && u.version !== undefined)
+      add(
+        x,
+        'invoke-pin',
+        `"${u.id}" pins "${u.target}" to ${u.version}. A definition of this project always runs this commit's version: the project is built and versioned as a whole. Remove the version.`
+      );
+    else if (u.version !== undefined && isVersionRowId(u.version))
+      add(
+        x,
+        'invoke-pin',
+        `"${u.id}" pins "${u.target}" to the version id ${u.version}, which names a version in one environment only. Pin a release: an exact version (2.1.0), a range (2, ^2, ~2.1, >=1 <3) or live.`
+      );
+    else if (u.version !== undefined && !parseWorkflowVersionSelector(u.version))
+      add(x, 'invoke-pin', `"${u.id}": ${versionSelectorProblem(u.version)}`);
+    else if (!elsewhere && findProjectRoot(file)) {
+      const names = Object.entries(automationsOf(file, 'workflow'))
+        .filter(([, path]) => basename(path) === entry)
+        .map(([name]) => name);
+      if (!names.includes(u.target!))
+        add(
+          x,
+          'invoke',
+          `"${u.id}" uses the ${kind} "${u.target}", and this project has no ${entry} in a folder named ${u.target}.${names.length ? ` Its ${kind}s are: ${names.join(', ')}.` : ''} For ${a} of another project write "project/${u.target}@^2".`
+        );
+    }
+  }
   /** The rules of today's action.invoke that the type checker cannot say in one line, and the ones about files. */
   function invoke(u: Unit, flows: Set<string>): void {
     const o = u.object;
+    if (u.document) return documentCall(u, u.document, flows);
     selector(prop(o, 'input'), `The input of "${u.id}"`, flows);
     selector(prop(o, 'tags'), `The tags of "${u.id}"`, flows);
     const w = prop(o, 'workflow');

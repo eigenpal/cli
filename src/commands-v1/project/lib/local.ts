@@ -46,6 +46,8 @@ export function automationOfFile(
 ): DiscoveredAutomation | undefined {
   if (!file) return undefined;
   const path = file.split('\\').join('/');
+  // Queues are checked project-wide, even in a folder beneath an automation.
+  if (repo.queues.some((queue) => queue.entry === path)) return undefined;
   return [...repo.automations]
     .sort((a, b) => b.dir.length - a.dir.length)
     .find((a) => path === a.dir || path.startsWith(`${a.dir}/`));

@@ -10,7 +10,13 @@
  * from differs, so saving without a real change costs nothing.
  */
 import { importedProjectFiles } from '@eigenpal/project-compiler';
-import { DATASET_DIR, isSkillEntry, SKILL_ENTRY, type DiscoveredAutomation } from '@eigenpal/types';
+import {
+  DATASET_DIR,
+  isSkillEntry,
+  SKILL_ENTRY,
+  type DiscoveredAutomation,
+  type DocumentKind,
+} from '@eigenpal/types';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -34,6 +40,8 @@ import type { WorkflowManifest } from './workflow-build';
 /** One automation as the dev session reports it to Studio. */
 export type SessionAutomation = {
   kind: 'workflow' | 'agent';
+  /** The public kind for a document draft built by the workflow runner. */
+  documentKind?: DocumentKind;
   name: string;
   /** The latest good draft, pinned: `<id>@<version>` (an agent's version is its commit); null until one exists. */
   target: string | null;
@@ -45,6 +53,14 @@ export type SessionAutomation = {
   /** Why the local dataset did not reach the draft (the suite, if any, is older). */
   evalError?: string | null;
 };
+
+/** Studio groups drafts by public kind. */
+export function sessionWire(automations: readonly SessionAutomation[]) {
+  return automations.map(({ documentKind, ...automation }) => ({
+    ...automation,
+    kind: documentKind ?? automation.kind,
+  }));
+}
 
 /** The draft's dataset as Studio shows it: one case per example folder, by the example it ran as. */
 export type DevEvalSuite = {
@@ -462,6 +478,7 @@ export class DevSession {
         const state = this.workflows.get(automation.name);
         return {
           kind: 'workflow',
+          ...(automation.documentKind ? { documentKind: automation.documentKind } : {}),
           name: automation.name,
           target: state?.target ?? null,
           error: state?.error ?? state?.uploadError ?? null,

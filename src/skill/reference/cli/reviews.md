@@ -1,15 +1,15 @@
 # eigenpal reviews
 
-Runs that wait for a person: list them, read one, edit a field, approve, reject and download its files.
+Tasks that wait for a person, from paused runs and verification queues: list them, read one, edit a field, approve, reject and download its files.
 
-| Command                                                | What it does                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| `eigenpal reviews list`                                | Review tasks waiting for a person, oldest first, or decided ones by status, newest first. |
-| `eigenpal reviews get <task>`                          | A review task: what it asks, its fields and its files.                                    |
-| `eigenpal reviews set <task> <path> <value\|@file\|->` | Set one field of a review task. Does not approve it.                                      |
-| `eigenpal reviews approve <task>`                      | Approve a review task so its run continues. A human gate: only when you were asked to.    |
-| `eigenpal reviews reject <task>`                       | Reject a review task; its run ends as failed.                                             |
-| `eigenpal reviews download <task> <file>`              | Download a file of a review task.                                                         |
+| Command                                                | What it does                                                                                          |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `eigenpal reviews list`                                | Review tasks waiting for a person, oldest first, or decided ones by status, newest first.             |
+| `eigenpal reviews get <task>`                          | A review task: what it asks, its fields and its files.                                                |
+| `eigenpal reviews set <task> <path> <value\|@file\|->` | Set one field of a review task. Does not approve it.                                                  |
+| `eigenpal reviews approve <task>`                      | Approve a review task so a run that waits on it continues. A human gate: only when you were asked to. |
+| `eigenpal reviews reject <task>`                       | Reject a review task; a run that waits on it ends as failed.                                          |
+| `eigenpal reviews download <task> <file>`              | Download a file of a review task.                                                                     |
 
 ## eigenpal reviews list
 
@@ -44,7 +44,7 @@ eigenpal reviews list --status approved
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ items[]{id,status,run,automation,subject,runSource,runStartedAt,fields,waitingSince,reviewer,decidedAt,url}, nextCursor }
+{ items[]{id,status,run (null for a record no run waits on),automation,queue,queueId,externalId,assignedTo,assignedToName,subject,runSource,runStartedAt,fields,waitingSince,reviewer,decidedAt,url}, nextCursor }
 ```
 
 ### Exit codes
@@ -84,7 +84,7 @@ eigenpal reviews get hrt_12 --project finance-ops
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, run, automation, subject, runSource, runStartedAt, fields[]{path,value,confirmed,reason,reasonText}, files[], status, reviewer, decidedAt, url }
+{ id, run, automation, queue, externalId, assignedTo, assignedToName, subject, runSource, runStartedAt, fields[]{path,value,confirmed,reason,reasonText}, files[], status, reviewer, decidedAt, url }
 ```
 
 ### Exit codes
@@ -153,7 +153,7 @@ See also: `eigenpal reviews approve <task>`.
 
 ## eigenpal reviews approve
 
-Approve a review task so its run continues. A human gate: only when you were asked to.
+Approve a review task so a run that waits on it continues. A human gate: only when you were asked to.
 
 ```text
 eigenpal reviews approve <task>
@@ -202,7 +202,7 @@ See also: `eigenpal runs get <run>`.
 
 ## eigenpal reviews reject
 
-Reject a review task; its run ends as failed.
+Reject a review task; a run that waits on it ends as failed.
 
 ```text
 eigenpal reviews reject <task>

@@ -117,6 +117,8 @@ export const AgentPackageManifestSchema = z
         z.strictObject({ maxAttempts: z.number().int().min(1).max(10) }),
       ])
       .optional(),
+    /** The project's verification queue its reviews go to. The author fixes it; no tool argument names one. */
+    reviewQueue: z.string().max(200).regex(SOURCE_PACKAGE_SEGMENT_PATTERN).optional(),
     triggers: AutomationTriggersSchema,
     enabled: z.boolean(),
   })

@@ -253,8 +253,11 @@ export const ExactDiffConfigSchema = z
       .map(([path]) => path);
     for (const [path, rule] of Object.entries(config.rules ?? {})) {
       if (rule.ignore === true) continue;
+      // `$: { ignore: true }` is how rules narrow the comparison to the paths they name (a deeper rule
+      // overrides its parent), so the root is not an ignored ancestor that removes them.
       const ignoredAncestor = ignoredPaths.find(
-        (ignoredPath) => ignoredPath !== path && evalPathIsDescendant(path, ignoredPath)
+        (ignoredPath) =>
+          ignoredPath !== '$' && ignoredPath !== path && evalPathIsDescendant(path, ignoredPath)
       );
       if (ignoredAncestor) {
         ctx.addIssue({
@@ -308,15 +311,42 @@ function legacyExactDiffToRules(config: ExactDiffConfig): ExactDiffRules {
   return rules;
 }
 
+export interface NormalizeExactDiffOptions {
+  /**
+   * The evaluator was written in 1.0 code (`exactDiff({ select, options })`): `select` already picked what is
+   * compared, so `rules` only say how and never narrow it, with one exception: `$: { ignore: true }` plus rules
+   * for some paths compares only those paths (a deeper rule overrides its parent). Without `selected` the
+   * config is an old one (a YAML or Studio evaluator), where the paths a config named were the scope. A
+   * `paths` list narrows either way: plans pinned by 0.x agent builds carry it and the plan schema reads it.
+   */
+  selected?: boolean;
+}
+
+/** Rules for `$: { ignore: true }` and at least one rule that compares: the root is dropped, the rest narrow. */
+function narrowingRules(rules: ExactDiffRules): ExactDiffRules | null {
+  const { $: root, ...rest } = rules;
+  if (root?.ignore !== true) return null;
+  return Object.values(rest).some((rule) => rule.ignore !== true) ? rest : null;
+}
+
 /**
  * Translate parsed exact-diff config into the rules used at comparison time.
- * Legacy globals become an equivalent `$` / path rule set; `rules` is passed through.
+ * Legacy globals become an equivalent `$` / path rule set; `rules` is passed through. In an old config the
+ * rule paths (or `paths`) are also what is compared; with `selected` they are not, except under
+ * `$: { ignore: true }`.
  */
-export function normalizeExactDiffConfig(config: ExactDiffConfig): NormalizedExactDiffConfig {
-  const rules = config.rules !== undefined ? config.rules : legacyExactDiffToRules(config);
+export function normalizeExactDiffConfig(
+  config: ExactDiffConfig,
+  options: NormalizeExactDiffOptions = {}
+): NormalizedExactDiffConfig {
+  const given = config.rules !== undefined ? config.rules : legacyExactDiffToRules(config);
+  const narrowed = config.rules !== undefined ? narrowingRules(given) : null;
+  const rules = narrowed ?? given;
   const scopedPaths =
     config.rules !== undefined
-      ? selectExactDiffRulePaths(rules)
+      ? options.selected && !narrowed
+        ? null
+        : selectExactDiffRulePaths(rules)
       : config.paths && config.paths.length > 0
         ? config.paths
         : null;

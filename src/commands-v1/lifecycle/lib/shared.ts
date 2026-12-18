@@ -4,6 +4,7 @@
  * and Retry-After, server codes mapped onto the CLI catalog, the project's
  * status (S2) read tolerantly, and the commands an answer names in `next`.
  */
+import type { PublicAutomationKind } from '@eigenpal/types';
 import {
   CliError,
   commandLine,
@@ -39,9 +40,10 @@ export interface ProjectRelease {
    * `releases get` only: every workflow and agent of the build, `changed` since the release before,
    * then those the release before held and this one removed (`removed`).
    */
+  queues?: string[];
   automations?: Array<{
     name: string;
-    kind: 'workflow' | 'agent';
+    kind: PublicAutomationKind;
     changed: boolean;
     /** Not in the release before (every automation of the first release). */
     added?: boolean;
@@ -53,7 +55,7 @@ export interface ProjectRelease {
    */
   evals?: Array<{
     automation: string;
-    kind: 'workflow';
+    kind: PublicAutomationKind;
     experimentId: string;
     state: string;
     total: number;
@@ -92,15 +94,19 @@ export interface ReleaseBranchRef {
 }
 
 /** `CreatedProjectRelease`: planned (dry run), or released (a release operation's `result`). */
+export type QueueChange = { name: string; change: 'added' | 'modified' | 'deleted' };
+
 export interface ReleaseAnswer {
+  queueChanges?: QueueChange[];
   status: 'planned' | 'released';
   version?: string;
   tag?: string | null;
   commit?: string | null;
   buildId?: string | null;
+  queues?: string[];
   automations?: Array<{
     name: string;
-    kind: 'workflow' | 'agent';
+    kind: PublicAutomationKind;
     changed?: boolean;
     added?: boolean;
     removed?: boolean;

@@ -14,6 +14,7 @@ import {
   importedFilePaths,
   importedFilesStamp,
   sessionChanges,
+  sessionWire,
   type SessionAutomation,
 } from './dev-session';
 import type { LocalDetails, RepoContext } from './local-automations';
@@ -44,6 +45,7 @@ const root = mkdtempSync(join(tmpdir(), 'eigenpal-dev-session-'));
 const repo: RepoContext = {
   root,
   automations: [triage, intake, notes],
+  queues: [],
   diagnostics: [],
 };
 
@@ -386,7 +388,7 @@ describe('dev session', () => {
             digest: 'd1',
           }) as LocalDetails,
       });
-      const local: RepoContext = { root, automations: [intake], diagnostics: [] };
+      const local: RepoContext = { root, automations: [intake], queues: [], diagnostics: [] };
 
       const first = (await session.build(local)).automations[0]!;
       expect(posts).toEqual(['/v1/automations/wf_intake/dataset/draft']);
@@ -467,4 +469,18 @@ describe('importedFilesStamp', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+test('Studio receives the public draft kind while the CLI builds a workflow', () => {
+  const draft = {
+    kind: 'workflow',
+    name: 'invoice',
+    target: null,
+    error: null,
+    updatedAt: 'now',
+  } as const;
+  expect(sessionWire([draft, { ...draft, documentKind: 'extractor' }])).toEqual([
+    draft,
+    { ...draft, kind: 'extractor' },
+  ]);
 });

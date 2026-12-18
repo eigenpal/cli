@@ -56,8 +56,27 @@ expected output separately, so it must return the same shape for both.
 
 `options.rules` maps a path in the selected value to comparison settings. Use `$`
 for the whole selected value. A rule on a parent covers its subtree; a more
-specific rule inherits it and overrides it. Without `rules`, the whole selected
-value is compared with the defaults.
+specific rule inherits it and overrides it. Rules only set how a value is
+compared, never which: everything `select` returns is compared, a field without
+a rule uses the defaults, and only `ignore: true` leaves one out. A rule on
+`total` does not stop `currency` from being checked.
+
+To compare only some of what `select` returns, ignore the whole value with
+`$: { ignore: true }` and name the paths to compare (`{}` compares a path with
+the defaults); a rule on a path overrides the ignored root:
+
+```ts
+exactDiff({
+  select: (output) => output,
+  options: {
+    rules: {
+      $: { ignore: true },
+      total: { numericTolerance: 0.01 },
+      'lineItems[].sku': {},
+    },
+  },
+});
+```
 
 ```ts
 exactDiff({

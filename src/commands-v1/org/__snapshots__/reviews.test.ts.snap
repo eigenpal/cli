@@ -4,6 +4,8 @@ exports[`reviews list pages the queue with an opaque cursor and filters by autom
 {
   "items": [
     {
+      "assignedTo": null,
+      "assignedToName": null,
       "automation": "payment-review",
       "decidedAt": null,
       "fields": {
@@ -12,6 +14,8 @@ exports[`reviews list pages the queue with an opaque cursor and filters by autom
       },
       "id": "hrt_1",
       "project": "finance-ops",
+      "queue": null,
+      "queueId": null,
       "reviewer": null,
       "run": "run_1",
       "runSource": null,
@@ -30,6 +34,8 @@ exports[`reviews list pages the queue with an opaque cursor and filters by autom
 
 exports[`reviews get prints the task with its fields and files 1`] = `
 {
+  "assignedTo": null,
+  "assignedToName": null,
   "automation": "payment-review",
   "automationId": "wf_1xxxxxxxxxxxxxxxxxxxx",
   "completedAt": null,
@@ -68,6 +74,8 @@ exports[`reviews get prints the task with its fields and files 1`] = `
   "instructions": "Confirm the vendor and the amount.",
   "outcomeReason": null,
   "project": "finance-ops",
+  "queue": null,
+  "queueId": null,
   "required": 2,
   "reviewer": null,
   "run": "run_1",

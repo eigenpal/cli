@@ -24,7 +24,7 @@ export interface DocsPage {
 /** What a noun holds, for the first line of its page. */
 const NOUN_SUMMARIES: Record<string, string> = {
   automations:
-    'The workflows and agents of a project: what is in this folder, or what is live, and what one of them takes and returns.',
+    'The workflows, agents, parsers and extractors of a project: what is in this folder, or what is live, and what one of them takes and returns.',
   runs: 'Runs of automations: list them, read one, follow its log, download its files, cancel, rerun and compare.',
   experiments:
     'Experiments started by `eigenpal eval`: list them, read the results by example, compare two and cancel one.',
@@ -35,14 +35,16 @@ const NOUN_SUMMARIES: Record<string, string> = {
   ].join('\n\n'),
   releases: 'The numbered releases of a project: list them, read one, withdraw one and restore it.',
   reviews:
-    'Runs that wait for a person: list them, read one, edit a field, approve, reject and download its files.',
+    'Tasks that wait for a person, from paused runs and verification queues: list them, read one, edit a field, approve, reject and download its files.',
+  verification:
+    'Send records to a verification queue and pull what a person decided. Deciding, assigning a task and giving access to a queue need a signed-in person in Studio: every record links to its page.',
   variables:
     'Variables and secrets of a project or the organization. Values are set from stdin or a file and never printed.',
   projects: 'The projects you can open.',
   models: 'The text, vision and OCR models your organization can use.',
   'email-servers': 'Email servers the organization sends mail through.',
   routes:
-    'Deprecated until 1.2.0: legacy promotion routes. Each project now says where it lives per environment in its eigenpal.config.ts (environments). Tokens are entered in Studio (Settings > Promotion), never here.',
+    'Manage legacy promotion routes (deprecated). For new projects, set environments in eigenpal.config.ts. The Helm module map locks legacy route editing.',
   auth: 'Sign in to an EigenPal server and switch between saved sign-ins.',
   docs: 'The EigenPal documentation that ships with this CLI version, offline.',
   skill: 'Install the EigenPal skill for coding agents (Claude Code, Cursor, Codex and others).',

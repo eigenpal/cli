@@ -1,3 +1,4 @@
+import type { PublicAutomationKind } from '@eigenpal/types';
 import {
   CliError,
   confirm,
@@ -128,8 +129,12 @@ interface Promotion {
   changedFiles?: number;
   /** A dry run: the files the request would change, relative to the project folder. */
   files?: Array<{ path: string; change: 'added' | 'modified' | 'deleted' }>;
-  /** A dry run: the automations those files belong to. */
-  automations?: Array<{ kind: 'workflow' | 'agent'; name: string }>;
+  /** A dry run: the automations and verification queues those files belong to. */
+  automations?: Array<{
+    kind: PublicAutomationKind | 'queue';
+    name: string;
+    change?: 'added' | 'modified' | 'deleted';
+  }>;
   branch?: string;
   /**
    * The target runs the same code under another release (`from`, a tag): the request changes no
@@ -376,6 +381,13 @@ async function runPromote(ctx: HandlerContext): Promise<void> {
         source: { commit: plan.source.commit, kind: plan.source.kind, branch: plan.source.branch },
         changedFiles: plan.changedFiles,
         automations: plan.automations?.map((a) => a.name),
+        ...(plan.automations?.some((a) => a.kind === 'queue' && a.change)
+          ? {
+              queueChanges: plan.automations
+                .filter((a) => a.kind === 'queue' && a.change)
+                .map(({ name, change }) => ({ name, change })),
+            }
+          : {}),
         files: plan.files?.map((f) => `${f.change} ${f.path}`),
         branch: plan.branch,
         relabel,

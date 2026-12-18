@@ -225,12 +225,13 @@ describe('eigenpal promote', () => {
     dev.routes[`POST ${PROMOTE}`] = () =>
       promotion('planned', {
         files: [
-          { path: 'README.md', change: 'added' },
+          { path: 'checks/queue.ts', change: 'added' },
           { path: 'invoice-extraction/workflow.ts', change: 'modified' },
           { path: 'old-intake/workflow.ts', change: 'deleted' },
           { path: 'payment-review/prompt.md', change: 'modified' },
         ],
         automations: [
+          { kind: 'queue', name: 'checks', change: 'added' },
           { kind: 'workflow', name: 'invoice-extraction' },
           { kind: 'workflow', name: 'old-intake' },
           { kind: 'workflow', name: 'payment-review' },
@@ -247,9 +248,10 @@ describe('eigenpal promote', () => {
         to: 'staging',
         source: { commit: SOURCE, kind: 'tag', branch: null },
         changedFiles: 4,
-        automations: ['invoice-extraction', 'old-intake', 'payment-review'],
+        queueChanges: [{ name: 'checks', change: 'added' }],
+        automations: ['checks', 'invoice-extraction', 'old-intake', 'payment-review'],
         files: [
-          'added README.md',
+          'added checks/queue.ts',
           'modified invoice-extraction/workflow.ts',
           'deleted old-intake/workflow.ts',
           'modified payment-review/prompt.md',

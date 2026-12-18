@@ -44,7 +44,7 @@ export const reviewsList = defineCommand({
     'eigenpal reviews list --status approved',
   ],
   result: [
-    'items[]{id,status,run,automation,subject,runSource,runStartedAt,fields,waitingSince,reviewer,decidedAt,url}',
+    'items[]{id,status,run (null for a record no run waits on),automation,queue,queueId,externalId,assignedTo,assignedToName,subject,runSource,runStartedAt,fields,waitingSince,reviewer,decidedAt,url}',
     'nextCursor',
   ],
   exitCodes: { 0: 'listed' },
@@ -69,6 +69,10 @@ export const reviewsGet = defineCommand({
     'id',
     'run',
     'automation',
+    'queue',
+    'externalId',
+    'assignedTo',
+    'assignedToName',
     'subject',
     'runSource',
     'runStartedAt',
@@ -129,7 +133,8 @@ export const reviewsApprove = defineCommand({
   sdk: { op: 'humanReviews.approve', also: ['humanReviews.get', 'projects.list'] },
   lane: 'O',
   group: 'records',
-  summary: 'Approve a review task so its run continues. A human gate: only when you were asked to.',
+  summary:
+    'Approve a review task so a run that waits on it continues. A human gate: only when you were asked to.',
   args: [TASK_ARG],
   flags: [DRY_RUN],
   examples: [
@@ -154,7 +159,7 @@ export const reviewsReject = defineCommand({
   sdk: { op: 'humanReviews.reject', also: ['humanReviews.get', 'projects.list'] },
   lane: 'O',
   group: 'records',
-  summary: 'Reject a review task; its run ends as failed.',
+  summary: 'Reject a review task; a run that waits on it ends as failed.',
   args: [TASK_ARG],
   flags: [
     { name: 'reason', type: 'string', value: '<text|@file|->', summary: 'Why it is rejected' },

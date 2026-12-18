@@ -36,6 +36,28 @@ describe('eigenpal dev run follower', () => {
     expect(sessionRunNames([automation('broken', null)])).toEqual([]);
   });
 
+  test('follows the run of an extractor draft, which syncs as a workflow', async () => {
+    const read: string[] = [];
+    const run = { id: 'exec_1', automation: 'invoice', requested: '0.0.1', state: 'running' };
+    const client = {
+      get: async (path: string) => {
+        read.push(path);
+        if (path !== '/v1/runs') return run;
+        return {
+          data: [
+            { ...run, kind: 'extractor' },
+            { ...run, id: 'exec_2', kind: 'agent' },
+          ],
+        };
+      },
+    };
+    await createDevRunFollower(client as never, () => [
+      { ...automation('invoice', 'wf_1@0.0.1'), documentKind: 'extractor' },
+    ]).tick();
+    expect(read.some((path) => path.includes('exec_1'))).toBe(true);
+    expect(read.some((path) => path.includes('exec_2'))).toBe(false);
+  });
+
   test('lists nothing while no draft exists', async () => {
     let listed = 0;
     const client = { get: async () => void listed++ };

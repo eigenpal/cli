@@ -72,6 +72,7 @@ interface ProjectStatusBody {
   } | null;
   /** Today's shape (before S2): what is live on the tracked branch. */
   live?: {
+    detected?: { queues?: string[] } | null;
     branch?: string;
     headCommit?: string;
     build?: {
@@ -106,8 +107,8 @@ export const status = defineCommand({
   result: [
     'cli',
     'server{url,reachable}',
-    'auth{source,profile,user,organization,role,keyId,keyScope,keyProject}',
-    'project{slug,id,repository,path,trackedBranch,url}',
+    'auth{source,profile,user,organization,role,keyId,keyScope,keyProject,modules}',
+    'project{slug,id,repository,path,trackedBranch,url,queues} (queues from the most recent successful production build when visible)',
     'local{branch,commit,uncommitted,unpushed,aheadOfLive,behindLive,differsFromLive,gitLfs}',
     'live{environment,commit,release,buildId,at} (environment: the one of this server, null when not one of environments[])',
     'goingLive{commit,buildId,status} (nothing is live yet and the first build is on its way: waiting (not started yet, buildId null), queued, running or activating; it goes live without a release when it finishes)',
@@ -289,6 +290,7 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
         organizationName?: string | null;
         organizationId?: string;
         keyId?: string;
+        modules?: string[];
         role?: string | null;
         project?: { id: string; slug: string } | null;
       };
@@ -308,6 +310,7 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
           check.organizationSlug ?? check.organizationName ?? check.organizationId ?? null,
         role: check.role ?? null,
         keyId: check.keyId ?? null,
+        ...(check.modules ? { modules: check.modules } : {}),
         keyScope: check.project ? 'project' : 'organization',
         ...(check.project ? { keyProject: check.project.slug } : {}),
       };
@@ -394,6 +397,7 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
           path: p.rootDirectory ?? '',
           trackedBranch: p.trackedBranch ?? null,
           url: studioUrl(serverUrl, p.slug, ''),
+          ...(body.live?.detected?.queues && { queues: body.live.detected.queues }),
         };
       if (p?.archived)
         problems.push({
@@ -647,11 +651,15 @@ function renderStatus(doc: {
       ? `${doc.auth.user ?? doc.auth.keyId} in ${doc.auth.organization}${doc.auth.profile ? dim(` (profile ${doc.auth.profile})`) : dim(' (EIGENPAL_API_KEY)')}${doc.auth.keyProject ? dim(`, key for project ${doc.auth.keyProject}`) : ''}`
       : pc.yellow('no'),
   ]);
+  if (Array.isArray(doc.auth?.modules))
+    rows.push(['Modules', doc.auth.modules.join(', ') || 'none']);
   if (doc.project)
     rows.push([
       'Project',
       `${pc.bold(String(doc.project.slug))}${doc.project.trackedBranch ? dim(` tracks ${doc.project.trackedBranch}`) : ''}  ${dim(String(doc.project.url))}`,
     ]);
+  if (Array.isArray(doc.project?.queues) && doc.project.queues.length)
+    rows.push(['Built queues', doc.project.queues.join(', ')]);
   if (doc.local) {
     const l = doc.local;
     const parts = [

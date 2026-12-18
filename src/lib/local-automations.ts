@@ -4,7 +4,13 @@
  * local source as a dev draft that never goes live.
  */
 import type { LocalAgent } from '@eigenpal/project-compiler';
-import type { DiscoveredAutomation, DiscoveryDiagnostic } from '@eigenpal/types';
+import type {
+  DiscoveredAutomation,
+  DiscoveredQueue,
+  DiscoveryDiagnostic,
+  DiscoveryResult,
+  PublicAutomationKind,
+} from '@eigenpal/types';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -35,14 +41,22 @@ type AutomationState = 'new' | 'changed' | 'unchanged' | 'deployed' | 'removed' 
 export type RepoContext = {
   root: string;
   automations: DiscoveredAutomation[];
+  /** The verification queues (`queue.ts`): definitions of the project that never run. */
+  queues: DiscoveredQueue[];
   diagnostics: DiscoveryDiagnostic[];
 };
+
+/** What people call an automation: a parser and an extractor run as workflows inside. */
+export function publicKind(
+  automation: Pick<DiscoveredAutomation, 'kind' | 'documentKind'>
+): PublicAutomationKind {
+  return automation.documentKind ?? automation.kind;
+}
 
 export async function loadRepo(start?: string): Promise<RepoContext | undefined> {
   const found = findRepoRoot(start);
   if (!found) return undefined;
-  const { automations, diagnostics } = await discoverRepo(found.root);
-  return { ...found, automations, diagnostics };
+  return { ...found, ...(await discoverRepo(found.root)) };
 }
 
 /**
@@ -96,23 +110,27 @@ export function automationState(
   return changedPaths(root, paths).length > 0 ? 'changed' : 'unchanged';
 }
 
+/** The definitions of the project at a Git ref, as discovery finds them there. Throws when Git cannot list it. */
+export async function discoverAtRef(root: string, ref: string): Promise<DiscoveryResult> {
+  // The whole tree (paths relative to the project folder): discovery finds
+  // automations in every layout, not only under `workflows/` and `agents/`.
+  const listed = git(root, ['ls-tree', '-r', '-z', '--name-only', ref]);
+  if (!listed.ok) throw new Error(`Git could not list the files at ${ref}.`);
+  const { discoverAutomations } = await import('@eigenpal/types');
+  return discoverAutomations(listed.stdout.split('\0').filter(Boolean), {
+    read: (path) => {
+      const shown = git(root, ['show', `${ref}:./${path}`]);
+      return shown.ok ? shown.stdout : undefined;
+    },
+  });
+}
+
 /** Automations on the tracked branch whose folder is gone locally. */
 export async function removedAutomations(repo: RepoContext): Promise<DiscoveredAutomation[]> {
   if (!hasTrackedRef(repo.root)) return [];
-  // The whole tree (paths relative to the project folder): discovery finds
-  // automations in every layout, not only under `workflows/` and `agents/`.
-  const listed = git(repo.root, [
-    'ls-tree',
-    '-r',
-    '-z',
-    '--name-only',
-    localBaselineRef(repo.root),
-  ]);
-  const { discoverAutomations } = await import('@eigenpal/types');
   const local = new Set(repo.automations.map((automation) => automation.entry));
-  return discoverAutomations(listed.stdout.split('\0').filter(Boolean)).automations.filter(
-    (automation) => !local.has(automation.entry)
-  );
+  const { automations } = await discoverAtRef(repo.root, localBaselineRef(repo.root));
+  return automations.filter((automation) => !local.has(automation.entry));
 }
 
 export type LocalDetails = {
@@ -382,8 +400,8 @@ export async function prepareDevRun(
   const notes = [
     draft.created
       ? // Dogfood R6 #15: "no live version was created" read as "nothing is live" for a live workflow.
-        `workflow ${automation.name}, ${draftLabel(draft.version)}, a new private draft; nothing live changes`
-      : `workflow ${draftLabel(draft.version)}; the live version is unchanged`,
+        `${publicKind(automation)} ${automation.name}, ${draftLabel(draft.version)}, a new private draft; nothing live changes`
+      : `${publicKind(automation)} ${draftLabel(draft.version)}; the live version is unchanged`,
   ];
   if (agents.length)
     notes.push(`local agents ${agents.join(', ')} at draft ${source.commit.slice(0, 12)}`);

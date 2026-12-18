@@ -87,6 +87,16 @@ export default createWorkflow({
 Variables a step reads (\`env: ['ERP_TOKEN']\` on the step) are set with \`eigenpal variables set\`; a project
 value wins over an organization value of the same name.
 
+## Check what the installation supports
+
+Use \`eigenpal status\` to see the modules available to your organization. Run
+\`eigenpal check --connected\` to check your definitions against that list. For example, an extractor
+can use a private parser with Extract alone. Publishing the parser separately also requires Parse.
+An agent with a \`reviewQueue\` needs Verification even though it has no workflow steps.
+
+A \`module_disabled\` error names the affected file and required module. A \`modules_unchecked\` warning
+means the server did not provide a usable list. Project settings and access are separate checks.
+
 ## Rules for the source
 
 \`\`\`ts
@@ -97,7 +107,9 @@ export default createWorkflow({ inputSchema: z.object({ file: file() }) })
 \`\`\`
 
 - Any folder holding a \`workflow.ts\` is a workflow and any folder holding an \`agent.ts\` an agent, at any depth (like
-  Next.js routes). The folder name is its name (\`invoices/acme/workflow.ts\` is \`acme\`; the path \`invoices/acme\`
+  Next.js routes). A \`parser.ts\` made with \`createParser\` is a parser, an \`extractor.ts\` made with \`createExtractor\`
+  an extractor (both take \`files\` and run, evaluate and release like a workflow), and a \`queue.ts\` made with
+  \`createQueue\` a verification queue, which never runs. Any other file of those three names is a plain helper. The folder name is its name (\`invoices/acme/workflow.ts\` is \`acme\`; the path \`invoices/acme\`
   works too). Names are unique in a project. The full guide is \`node_modules/@eigenpal/automations/AUTHORING.md\`.
 - Step ids are plain names; \`steps.<id>\` is the step's output. Selectors (\`input:\`, \`when:\`, \`items:\`, \`.output()\`)
   only compute; network calls, time and randomness go in a \`code\` step (\`execute\`).
@@ -111,7 +123,8 @@ export default createWorkflow({ inputSchema: z.object({ file: file() }) })
   \`export default createAgent({ description, instructions, inputSchema, outputSchema })\`.
   Every field is optional; the folder is its name, as for a workflow. Its instructions are the \`instructions\`
   text in \`createAgent\`, or, when that is left out, an \`AGENT.md\` next to \`agent.ts\` (inline text wins; they
-  are never joined). A workflow calls it with \`.invoke({ id, agent, input })\`.
+  are never joined). Its reviews go to the queue \`reviewQueue\` names (a \`queue.ts\` folder of the project); the
+  agent itself cannot choose one. A workflow calls it with \`.invoke({ id, agent, input })\`.
 - Schemas are zod, or \`jsonSchema({...})\` from \`@eigenpal/automations\` for an agent's plain JSON Schema.
 - \`timeout\` is the longest a whole run may take, in milliseconds, for both kinds; \`stepTimeout\` is a workflow's
   limit for each step. Both workflows and agents accept \`triggers\`. Studio (\`manual\`) and \`api\` default
@@ -335,6 +348,24 @@ eigenpal reviews reject <task> --reason "Wrong supplier" --yes
 
 Approve or reject only when the user asked. \`reviews\` is this queue of paused runs; \`datasets reviews\` is a person
 checking dataset examples (\`eigenpal docs read cli/datasets-and-evaluators\`). They are different things.
+
+## Verification queues
+
+A project's \`queue.ts\` defines a queue where people check records: those a review step sends
+(\`queue: 'invoice-checks'\`), those of an agent with \`reviewQueue\`, and those you submit. No run has to wait.
+
+\`\`\`bash
+eigenpal verification queues list
+eigenpal verification submit invoice-checks @record.json --file invoice=./invoice.pdf
+eigenpal verification submit-run invoice-checks <run>      # the output of a finished run
+eigenpal verification get <task> --wait --timeout 2h       # result.data: the corrected record
+eigenpal verification evidence <task> result --out ./evidence/
+\`\`\`
+
+A record is \`{"data": {...}}\`, with optional evidence in \`fields\` by JSON pointer; the output of an extractor fits as
+it is. Submitting again with the same \`--idempotency-key\` and record returns the same task. You can pull only what
+your own account submitted. Deciding, assigning a task and giving people access to a queue need a person signed in to
+Studio, never an API key: open the \`url\` of the queue or the task.
 `,
   },
   {

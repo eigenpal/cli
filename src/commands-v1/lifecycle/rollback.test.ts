@@ -81,6 +81,8 @@ describe('eigenpal rollback', () => {
   });
 
   test('--dry-run shows the plan and changes nothing', async () => {
+    const queueChanges = [{ name: 'checks', change: 'modified' }];
+    staging.routes[`POST ${ROLLBACK}`] = () => answer('planned', { queueChanges });
     const r = await run(['1.7.0', '--keep-release', '--dry-run']);
     expect(r.exitCode).toBe(0);
     expect(r.json()).toEqual({
@@ -90,6 +92,7 @@ describe('eigenpal rollback', () => {
         environment: 'staging',
         from: { release: '1.8.0', commit: r180.commit, buildId: r180.buildId },
         to: { release: '1.7.0', commit: r170.commit, buildId: r170.buildId },
+        queueChanges,
         withdrawn: ['1.8.0'],
         note: 'A rollback archives workflows and agents added after the target build.',
         next: ['eigenpal rollback 1.7.0 --keep-release --yes --env staging --project finance-ops'],

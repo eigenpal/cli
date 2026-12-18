@@ -53,6 +53,14 @@ export const S3_PATH_GRAMMAR = {
       'report-revisions': { $revisionId: PATH_LEAF },
     },
   },
+  // Reusable uploads consumed by executions or verification.
+  files: { $fileId: PATH_LEAF },
+  // Verification snapshots are independent of the source upload or run.
+  verification: {
+    $taskId: {
+      files: { $fileId: PATH_LEAF },
+    },
+  },
   'file-uploads': {
     $uploadId: { chunks: { $chunkIndex: PATH_LEAF } },
   },

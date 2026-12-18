@@ -26,10 +26,11 @@ import {
   DevSession,
   ignoredPath,
   sessionChanges,
+  sessionWire,
   type SessionAutomation,
 } from '../../lib/dev-session';
 import { gitBranch, gitIgnored, gitOrigin } from '../../lib/git';
-import { loadRepo } from '../../lib/local-automations';
+import { loadRepo, publicKind } from '../../lib/local-automations';
 import { studioProject, studioUrl } from '../../lib/studio-url';
 import { requireRepo } from './lib/local';
 import { shouldOpenStudio } from './lib/open-studio';
@@ -85,7 +86,7 @@ type AutomationView = {
 /** A draft that runs but whose dataset did not sync is `dataset_not_synced`, never `ready`. */
 export function view(automations: readonly SessionAutomation[]): AutomationView[] {
   return automations.map((a) => ({
-    kind: a.kind,
+    kind: publicKind(a),
     name: a.name,
     state: a.error
       ? 'does_not_build'
@@ -140,7 +141,7 @@ async function runDev(ctx: HandlerContext): Promise<void> {
     repository: basename(repo.root),
     repositoryUrl: repositoryLink(gitOrigin(repo.root) ?? undefined)?.url ?? null,
     branch: gitBranch(repo.root),
-    automations,
+    automations: sessionWire(automations),
   });
   let sessionId = ((await client.post('/api/dev-sessions', body())) as { id: string }).id;
   const sessionUrl = () =>
@@ -160,7 +161,7 @@ async function runDev(ctx: HandlerContext): Promise<void> {
   event(
     'ready',
     { session: sessionId, url: sessionUrl(), automations: view(automations) },
-    `${pc.bold('EigenPal dev')}  ${sessionName}\n${summary || pc.dim('  No automations yet: add <name>/workflow.ts or <name>/agent.ts.')}\n\n  ${pc.bold('Studio')}  ${sessionUrl()}\n  ${pc.dim('Watching for changes. Press Ctrl+C to stop.')}`
+    `${pc.bold('EigenPal dev')}  ${sessionName}\n${summary || pc.dim('  No automations yet: add <name>/workflow.ts, agent.ts, parser.ts or extractor.ts.')}\n\n  ${pc.bold('Studio')}  ${sessionUrl()}\n  ${pc.dim('Watching for changes. Press Ctrl+C to stop.')}`
   );
   const open = ctx.flags.open as boolean | undefined;
   if (
@@ -236,8 +237,9 @@ async function runDev(ctx: HandlerContext): Promise<void> {
           );
         for (const change of sessionChanges(before, automations)) {
           const a = change.automation;
-          const label = `${a.kind} ${a.name}`;
-          const data = { automation: a.name, kind: a.kind, error: a.error ?? null };
+          const kind = publicKind(a);
+          const label = `${kind} ${a.name}`;
+          const data = { automation: a.name, kind, error: a.error ?? null };
           if (change.type === 'broken')
             event(
               'broken',
@@ -250,20 +252,22 @@ async function runDev(ctx: HandlerContext): Promise<void> {
           else if (change.type === 'dataset_failed')
             event(
               'dataset_failed',
-              { automation: a.name, kind: a.kind, error: a.evalError ?? null },
+              { automation: a.name, kind, error: a.evalError ?? null },
               `${pc.red('✗')} ${label}: the dataset did not sync\n    ${pc.dim(a.evalError ?? '')}`
             );
           else if (change.type === 'dataset_synced')
             event(
               'dataset_synced',
-              { automation: a.name, kind: a.kind, error: null },
+              { automation: a.name, kind, error: null },
               `${pc.green('✓')} ${label}: the dataset synced again`
             );
           else event('removed', data, `${label} was removed`);
         }
         if (JSON.stringify(automations) === JSON.stringify(before)) return;
         try {
-          await client.patch(`/api/dev-sessions/${sessionId}`, { automations });
+          await client.patch(`/api/dev-sessions/${sessionId}`, {
+            automations: sessionWire(automations),
+          });
         } catch (err) {
           if (err instanceof ApiError && err.status === 404) await reopen();
           else throw err;

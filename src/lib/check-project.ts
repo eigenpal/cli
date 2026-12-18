@@ -1,6 +1,7 @@
 import {
   bundleProject,
   checkWorkflowSource,
+  compileQueues,
   declarationLine,
   importedProjectFiles,
   locksTypescript,
@@ -8,12 +9,20 @@ import {
   projectFileEntries,
   projectFileProblems,
   readProjectText,
+  unknownReviewQueue,
   unloadableSchemas,
   unresolvedInvokes,
   workflowSkillProblems,
   type LocalAgent,
 } from '@eigenpal/project-compiler';
-import { projectEnvironmentProblems, readProjectConfig, ROOT_CONFIG_FILE } from '@eigenpal/types';
+import {
+  definitionModules,
+  MODULES,
+  projectEnvironmentProblems,
+  readProjectConfig,
+  ROOT_CONFIG_FILE,
+  type TenantModule,
+} from '@eigenpal/types';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -24,12 +33,12 @@ import { getProcessEnv } from '../env';
 import { agentErrorText, buildLocalAgents } from './agent-build';
 import { ApiClient, ApiError } from './client';
 import type { CliConfig } from './config';
-import type { RepoContext } from './local-automations';
+import { publicKind, type RepoContext } from './local-automations';
 import { monorepoSdk } from './monorepo';
 import { loadRootConfig } from './repo';
 import { typecheckProject } from './typecheck';
 import type { OutlineNode, WorkflowManifest } from './workflow-build';
-import { installIfOutdated } from './workflow-source';
+import { bundleOptions, installIfOutdated } from './workflow-source';
 
 type InvokeTarget = { step: string; target: string };
 
@@ -184,6 +193,7 @@ export async function checkProject(
   const scripts = await checkScripts(repo, opts);
   const workflows = await checkWorkflows(repo);
   const agents = await checkAgents(repo);
+  const queues = await checkQueues(repo);
   const addresses = checkEmailAddresses(repo, workflows.manifests, agents.compiled);
   const files = checkImportedFiles(repo, workflows, agents.sources);
   const dependencies = checkWorkflowDependencies(repo, workflows.manifests, config, opts);
@@ -194,10 +204,15 @@ export async function checkProject(
     workflows,
     agents,
     addresses,
+    queues,
     files,
     dependencies,
   ];
-  if (opts.connected) parts.push(await checkInstance(config, dependencies.remote));
+  if (opts.connected) {
+    if (config && (repo.automations.length || repo.queues.length))
+      parts.push(await checkModules(config, repo, workflows.manifests, agents.compiled));
+    parts.push(await checkInstance(config, dependencies.remote));
+  }
 
   const checks = parts.flatMap((part) => part.checks);
   const automations = parts.flatMap((part) => part.automations);
@@ -365,7 +380,7 @@ async function checkWorkflows(repo: RepoContext): Promise<WorkflowsPart> {
     if (!bad) workflowFiles[automation.name] = file;
     part.automations.push({
       name: automation.name,
-      kind: automation.kind,
+      kind: publicKind(automation),
       ok: !bad,
       status: bad ? 'failed' : 'passed',
       ...(bad ? { error: 'eigenpal check found errors' } : {}),
@@ -473,6 +488,19 @@ async function checkAgents(repo: RepoContext): Promise<AgentsPart> {
     return part;
   }
   for (const agent of part.compiled.values()) {
+    const reviewQueue = agent.ok ? agent.definition.manifest.reviewQueue : undefined;
+    if (reviewQueue !== undefined && !repo.queues.some((queue) => queue.name === reviewQueue))
+      part.diagnostics.push({
+        code: 'EP_REVIEW_QUEUE_UNKNOWN',
+        severity: 'error',
+        message: unknownReviewQueue(
+          reviewQueue,
+          repo.queues.map((queue) => queue.name)
+        ),
+        file: agent.entry,
+        line: declarationLine(readFileSync(join(repo.root, agent.entry), 'utf8'), reviewQueue),
+        automation: agent.name,
+      });
     part.automations.push({
       name: agent.name,
       kind: 'agent',
@@ -491,6 +519,24 @@ async function checkAgents(repo: RepoContext): Promise<AgentsPart> {
         }))
       );
   }
+  return part;
+}
+
+/** Every verification queue (`queue.ts`), compiled as the server build compiles it. It never runs. */
+async function checkQueues(repo: RepoContext): Promise<CheckPart> {
+  const part = emptyPart();
+  if (!repo.queues.length) return part;
+  try {
+    const { errors } = await compileQueues(repo.root, repo.queues, { compile: bundleOptions() });
+    for (const error of errors)
+      part.diagnostics.push({ ...error, code: 'EP_QUEUE_INVALID', severity: 'error' });
+  } catch (error) {
+    fail(part, 'EP_QUEUE_INVALID', error);
+  }
+  part.checks.push({
+    name: 'queues',
+    status: part.diagnostics.length ? 'failed' : 'passed',
+  });
   return part;
 }
 
@@ -595,6 +641,47 @@ function checkWorkflowDependencies(
         : 'passed',
   });
   return { ...part, remote };
+}
+
+/** Availability is per organization. Separate checks handle the project's own setup. */
+async function checkModules(
+  config: CliConfig,
+  repo: RepoContext,
+  workflows: Record<string, WorkflowManifest>,
+  agents: Map<string, LocalAgent>
+): Promise<CheckPart> {
+  const part = emptyPart();
+  const enabled = await new ApiClient(config).serverModules();
+  if (!enabled) {
+    part.checks.push({ name: 'modules', status: 'skipped' });
+    part.diagnostics.push({
+      code: 'EP_MODULES_UNCHECKED',
+      severity: 'warning',
+      message:
+        'The server did not return a module list. Module availability could not be verified.',
+    });
+    return part;
+  }
+  const check = (file: string, required: readonly TenantModule[], automation?: string) => {
+    for (const key of required)
+      if (!enabled.includes(key))
+        part.diagnostics.push({
+          code: 'EP_MODULE_DISABLED',
+          severity: 'error',
+          file,
+          automation,
+          message: `${automation ?? file} requires ${MODULES[key].label} ("${key}"), which is disabled for this organization.`,
+        });
+  };
+  for (const automation of repo.automations) {
+    const { name, entry } = automation;
+    const agent = agents.get(name);
+    const definition = agent?.ok ? agent.definition : workflows[name];
+    check(entry, definitionModules(publicKind(automation), definition), name);
+  }
+  for (const queue of repo.queues) check(queue.entry, definitionModules('queue'));
+  part.checks.push({ name: 'modules', status: part.diagnostics.length ? 'failed' : 'passed' });
+  return part;
 }
 
 /** With `--connected`: every invoked target that is not in this repository exists on the instance. */

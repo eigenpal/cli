@@ -129,6 +129,44 @@ describe('reviews list', () => {
     expect(human.stdout).toContain('contract.pdf (draft run)');
   });
 
+  test('a task of a verification queue has no run: it shows its queue and who it is assigned to', async () => {
+    const queued = {
+      ...SUMMARY,
+      runId: null,
+      automationId: null,
+      automationName: 'invoice-checks',
+      sourceKind: 'external',
+      queueId: 'vq_1',
+      queueName: 'invoice-checks',
+      assignedTo: 'user_2',
+      assignedToName: 'Dana',
+    };
+    server = fakeServer({
+      'GET /v1/projects': () => ({ data: [{ id: 'prj_1', slug: 'finance-ops' }] }),
+      'GET /v1/reviews': () => ({ data: [queued], nextCursor: null }),
+      'GET /v1/reviews/hrt_1': () => ({ ...DETAIL, ...queued }),
+      'POST /v1/reviews/hrt_1/approve': () => ({ ...DETAIL, ...queued, status: 'approved' }),
+    });
+    const r = await server.run(['reviews', 'list']);
+    expect(r.json<{ items: unknown[] }>().items[0]).toMatchObject({
+      run: null,
+      queue: 'invoice-checks',
+      queueId: 'vq_1',
+      assignedTo: 'user_2',
+      assignedToName: 'Dana',
+    });
+    for (const argv of [
+      ['reviews', 'list', '--no-json'],
+      ['reviews', 'get', 'hrt_1', '--no-json'],
+      ['reviews', 'approve', 'hrt_1', '--dry-run', '--no-json'],
+      ['reviews', 'approve', 'hrt_1', '--yes', '--no-json'],
+    ]) {
+      const human = await server.run(argv);
+      expect(human.exitCode, human.stderr).toBe(0);
+      expect(human.stdout).not.toMatch(/\bnull\b/);
+    }
+  });
+
   test('--status lists decided tasks with who decided them and when', async () => {
     const approved = {
       ...SUMMARY,

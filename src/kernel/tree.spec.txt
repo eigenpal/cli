@@ -55,8 +55,9 @@ run [<project>/]<automation>[@<version|range|live|branch|commit>] [file]  --exam
 runs cancel <run>  --dry-run
 runs compare <run> <other-run>  --exit-code --ignore-dates --step
 runs download <run> [path...]  --out
+runs evidence <run>  --artifact-id --out --sha256
 runs get <run>  --full --step... --timeout --wait
-runs list  --all --automation --cursor --example --experiment --limit --since --status --tag... --until
+runs list  --all --automation --cursor --example --experiment --kind --limit --since --status --tag... --until
 runs logs <run>  --follow --out
 runs rerun <run>[@<version|range|live|original>]  --timeout --wait(on)
 setup  --ci --dry-run --hooks(on) --lint(on) --registry
@@ -69,6 +70,12 @@ upgrade  --dry-run --from
 variables delete <NAME>  --dry-run --scope
 variables list  --all --cursor --limit
 variables set <NAME> [value|@file|-]  --description --drafts --scope --secret --type
+verification download <task> <file>  --out
+verification evidence <task> <source|result>  --out
+verification get <task>  --timeout --wait
+verification queues list  --all --archived --cursor --limit
+verification submit <queue> <record|@file|->  --external-id --file... --idempotency-key
+verification submit-run <queue> <run>  --external-id --idempotency-key
 webhooks get <automation>
 webhooks revoke <automation>  --dry-run --kind
 webhooks rotate <automation>  --dry-run --kind

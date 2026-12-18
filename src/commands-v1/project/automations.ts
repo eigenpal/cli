@@ -1,4 +1,9 @@
-import type { DiscoveredAutomation } from '@eigenpal/types';
+import {
+  automationFamily,
+  PUBLIC_AUTOMATION_KINDS,
+  type DiscoveredAutomation,
+  type PublicAutomationKind,
+} from '@eigenpal/types';
 import { join } from 'node:path';
 import pc from 'picocolors';
 import {
@@ -23,6 +28,7 @@ import {
   loadRepo,
   localBaselineRef,
   localDetails,
+  publicKind,
   removedAutomations,
   resolveLocalAutomation,
   type RepoContext,
@@ -37,7 +43,7 @@ export type ListedState = 'new' | 'changed' | 'same' | 'removed' | 'does_not_bui
 
 export interface ListedAutomation extends Record<string, unknown> {
   name: string;
-  kind: 'workflow' | 'agent';
+  kind: PublicAutomationKind;
   path: string | null;
   state: ListedState;
   examples: number | null;
@@ -65,7 +71,8 @@ export const automationsList = defineCommand({
     'project',
     'source',
     'comparedWith (local: the ref state compares with, origin/main)',
-    'items[]{name,kind,path,state,examples,error}',
+    'items[]{name,kind (workflow, agent, parser or extractor),path,state,examples,error}',
+    "queues[]{name,path} (local: the project's verification queues, which never run)",
     'nextCursor',
   ],
   exitCodes: {
@@ -156,7 +163,7 @@ async function listLocal(ctx: HandlerContext, repo: RepoContext): Promise<void> 
         : (build.errors.get(automation.name) ?? `${automation.name} did not build`);
     items.push({
       name: automation.name,
-      kind: automation.kind,
+      kind: publicKind(automation),
       path: automation.dir,
       // Its own folder and the files its code imports (shared helpers), never another workflow's.
       state: error
@@ -176,12 +183,13 @@ async function listLocal(ctx: HandlerContext, repo: RepoContext): Promise<void> 
   for (const automation of await removedAutomations(repo))
     items.push({
       name: automation.name,
-      kind: automation.kind,
+      kind: publicKind(automation),
       path: automation.dir,
       state: 'removed',
       examples: null,
       error: null,
     });
+  const queues = repo.queues.map(({ name, dir }) => ({ name, path: dir }));
   emitList(
     await paginate(
       ctx,
@@ -191,8 +199,8 @@ async function listLocal(ctx: HandlerContext, repo: RepoContext): Promise<void> 
       noun: 'automations',
       columns: COLUMNS,
       // `state` is against this ref (T1 Haiku R9: "same as what?").
-      extra: { project: slug, source: 'local', comparedWith: localBaselineRef(repo.root) },
-      note: `state compares this folder with ${localBaselineRef(repo.root)} (the tracked branch as last fetched): same, changed, new or removed there. ${COUNTS_RULE_LOCAL}`,
+      extra: { project: slug, source: 'local', comparedWith: localBaselineRef(repo.root), queues },
+      note: `state compares this folder with ${localBaselineRef(repo.root)} (the tracked branch as last fetched): same, changed, new or removed there. ${COUNTS_RULE_LOCAL}${queues.length ? ` Verification queues: ${queues.map((q) => q.name).join(', ')}.` : ''}`,
     }
   );
 }
@@ -238,7 +246,7 @@ async function listLive(ctx: HandlerContext): Promise<void> {
       if (row.name && row.status !== 'archived' && row.name !== row.id)
         named.push({
           name: row.name,
-          kind: row.kind === 'agent' ? 'agent' : 'workflow',
+          kind: liveKind(row.kind),
           path: null,
           state: 'live',
           examples: null,
@@ -259,6 +267,11 @@ async function listLive(ctx: HandlerContext): Promise<void> {
     extra: { project: project.slug ?? project.ref, source: 'live' },
     note: `What is live. ${COUNTS_RULE_LIVE}`,
   });
+}
+
+/** The kind as the server says it; one this CLI does not know runs like a workflow. */
+function liveKind(kind: string | undefined): PublicAutomationKind {
+  return PUBLIC_AUTOMATION_KINDS.find((known) => known === kind) ?? 'workflow';
 }
 
 function liveUrl(resolved: ResolvedContext, row: LiveRow): string | null {
@@ -577,7 +590,7 @@ async function getLocal(
   const examples = datasetExamples(repo.root, automation);
   return {
     name: automation.name,
-    kind: automation.kind,
+    kind: publicKind(automation),
     path: automation.dir,
     // The folder on disk: its files (workflow.ts, what it imports, dataset/) are there (T2 Sonnet R8).
     dir: join(repo.root, automation.dir),
@@ -662,14 +675,16 @@ async function getLive(
         next: ['eigenpal automations list --live'],
       }
     );
-  const kind = row.kind === 'agent' ? 'agent' : 'workflow';
+  const kind = liveKind(row.kind);
   const shown = row.name ?? slug;
   // @live from a clone of this project: its examples are counted there (b-sonnet R8 #12 said "- examples"
   // and asked to run it in a clone, from inside one). What is live may hold other examples.
   const clone = live ? await localRepo(ctx, false).catch(() => undefined) : undefined;
   const local = clone ? resolveLocalAutomation(clone, name) : undefined;
   const cloneExamples =
-    clone && local && local.kind === kind ? datasetExamples(clone.root, local) : null;
+    clone && local && local.kind === automationFamily(kind)
+      ? datasetExamples(clone.root, local)
+      : null;
   const where = ctx.global.env ? ` in ${ctx.global.env}` : '';
   // Not the local source: say so, and where a change starts (a draft runs from a project folder).
   const note = `${

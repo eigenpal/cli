@@ -297,6 +297,7 @@ async function runGet(ctx: HandlerContext): Promise<void> {
     ...view(release, environments, releasesUrl(baseUrl, project!.slug ?? ref)),
     // Every workflow and agent of the build, `changed` since the release numbered before it;
     // null from a server that does not list them.
+    ...(release.queues?.length ? { queues: release.queues } : {}),
     automations: release.automations ?? null,
     // The eval results recorded when it went live (dogfood R7 #31); null from a server that does not say.
     evals:

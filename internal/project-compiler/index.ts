@@ -30,6 +30,7 @@ export {
   PROJECT_BUILD_FORMAT,
   bundleEntry,
   bundleProject,
+  bundleQueues,
   hasWorkflows,
   importedProjectFiles,
   skillFolderFiles,
@@ -48,6 +49,7 @@ export {
   type Finding,
   type ProjectCheck,
 } from './check';
+export { unknownReviewQueue } from './check/rules';
 export {
   agentReferencePlugin,
   bundleSource,
@@ -75,6 +77,7 @@ export {
   discoverProject,
   listProjectFiles,
   listProjectFilesAsync,
+  projectReader,
 } from './discover';
 export {
   BuildInterruptedError,
@@ -85,6 +88,7 @@ export {
 export { isInside, leavesFolder } from './paths';
 export {
   buildProject,
+  compileQueues,
   findWorkflowFolders,
   projectFileEntries,
   projectFilePathProblem,

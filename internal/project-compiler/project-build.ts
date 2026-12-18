@@ -1,8 +1,9 @@
 /**
  * Build a whole project into the artifact a build publishes (format 4): one bundle for the project
  * (`project/project.js`), a manifest per workflow (`project/workflows/<name>/manifest.json`, what
- * `describe()` gives) and one canonical JSON file per agent (`agents/<name>/agent.json`). The server build
- * uses it.
+ * `describe()` gives; a parser or an extractor is one of them, marked with its `documentKind`) and one
+ * canonical JSON file per agent (`agents/<name>/agent.json`). Verification queues are settings in the build's own
+ * manifest. The server build uses it.
  */
 import {
   agentArtifact,
@@ -21,16 +22,20 @@ import {
   ProjectFilePathSchema,
   ProjectFileReferenceSchema,
   projectFilesDigest,
+  queueReferences,
   sha256Hex,
   TEMPLATE_FILE_NAMES,
+  VerificationQueueSettingsSchema,
   verifyBuildArtifact,
   withManifestPropertyOrder,
   type BuildArtifactManifest,
   type CapturedSourceFile,
   type CompiledAgentSnapshot,
   type DiscoveredAutomation,
+  type DiscoveredQueue,
   type InstructionsPart,
   type StoredProjectFile,
+  type VerificationQueueDefinition,
 } from '@eigenpal/types';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -38,9 +43,16 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { captureAgentSourceFiles } from './agent-source';
 import { assertNoNestedProjects, PROJECT_CONFIG } from './boundary';
-import { bundleProject, importedProjectFiles, unloadableSchemas, unresolvedInvokes } from './build';
+import {
+  bundleProject,
+  bundleQueues,
+  importedProjectFiles,
+  unloadableSchemas,
+  unresolvedInvokes,
+} from './build';
+import { unknownQueue, unknownReviewQueue } from './check/rules';
 import type { CompileOptions } from './compile';
-import { listProjectFilesAsync as listProject } from './discover';
+import { listProjectFilesAsync as listProject, projectReader } from './discover';
 import { isBuildInterruption, WorkflowSourceError, type BuildDiagnostic } from './errors';
 import { sdkVersionOf } from './sdk-version';
 
@@ -142,7 +154,12 @@ async function compileAgent(
   root: string,
   automation: DiscoveredAutomation,
   options: ProjectBuildOptions
-): Promise<{ artifact: unknown; sourceFiles: string[]; projectFiles: string[] }> {
+): Promise<{
+  artifact: unknown;
+  reviewQueue: unknown;
+  sourceFiles: string[];
+  projectFiles: string[];
+}> {
   if (!options.compileAgent)
     throw new WorkflowSourceError('Agents need the platform agent compiler, which is not set up.');
   const { source, projectFiles } = captureAgentSourceFiles(join(root, automation.dir), 'agent.ts', {
@@ -156,6 +173,7 @@ async function compileAgent(
         automation.name
       )
     ),
+    reviewQueue: compiled.definition.manifest.reviewQueue,
     sourceFiles: Object.keys(source.files).sort(),
     projectFiles,
   };
@@ -445,6 +463,64 @@ async function bundleWorkflows(
   }
 }
 
+/** The settings of the project's queues, checked as the platform reads them. The CLI's check uses it too. */
+export async function compileQueues(
+  root: string,
+  queues: DiscoveredQueue[],
+  options: Pick<ProjectBuildOptions, 'compile'>
+): Promise<{ queues: VerificationQueueDefinition[]; errors: BuildDiagnostic[] }> {
+  const out: VerificationQueueDefinition[] = [];
+  const errors: BuildDiagnostic[] = [];
+  const load = (some: DiscoveredQueue[]) =>
+    bundleQueues(root, Object.fromEntries(some.map((q) => [q.name, join(root, q.entry)])), {
+      compile: { ...options.compile, projectRoot: root },
+    });
+  let settings: Awaited<ReturnType<typeof load>> = {};
+  try {
+    settings = await load(queues);
+  } catch (error) {
+    if (isBuildInterruption(error)) throw error;
+    // One file that does not load fails them all: load each alone, so the error lands on that file.
+    for (const queue of queues) {
+      try {
+        Object.assign(settings, await load([queue]));
+      } catch (alone) {
+        errors.push(
+          ...diagnosticsOf(root, alone, queue.entry).map((d) => ({
+            ...d,
+            // The generated entry is no file of the project.
+            file: d.file?.startsWith('.eigenpal/') ? queue.entry : d.file,
+          }))
+        );
+      }
+    }
+  }
+  for (const queue of queues) {
+    if (!Object.hasOwn(settings, queue.name)) continue;
+    const fail = (message: string) => errors.push({ message, file: queue.entry });
+    const given = settings[queue.name];
+    if (!given) {
+      fail('A queue.ts default-exports createQueue({ ... }).');
+      continue;
+    }
+    const parsed = VerificationQueueSettingsSchema.safeParse(given);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues)
+        fail(`createQueue({ ${issue.path.join('.') || 'options'} }): ${issue.message}.`);
+      continue;
+    }
+    const [unloadable] = unloadableSchemas({ outputSchema: parsed.data.schema });
+    if (unloadable) {
+      fail(
+        'createQueue({ schema }) cannot be checked on the platform, so no task could be decided. Change the schema, or report this to EigenPal if it looks right.'
+      );
+      continue;
+    }
+    out.push({ ...parsed.data, name: queue.name, path: queue.entry });
+  }
+  return { queues: out, errors };
+}
+
 /**
  * Every workflow folder under a project root, found the way a build finds
  * them (`discoverAutomations`), or the folder itself when it holds
@@ -455,7 +531,7 @@ export async function findWorkflowFolders(root: string): Promise<string[]> {
   const base = resolve(root);
   if (existsSync(join(base, 'workflow.ts'))) return [base];
   return discoverAutomations(await listProject(base))
-    .automations.filter((automation) => automation.kind === 'workflow')
+    .automations.filter((automation) => automation.kind === 'workflow' && !automation.documentKind)
     .map((automation) => join(base, automation.dir))
     .sort();
 }
@@ -494,7 +570,7 @@ export async function buildProject(
   }
 
   const projectFiles = options.files ?? (await listProject(root));
-  const discovered = discoverAutomations(projectFiles);
+  const discovered = discoverAutomations(projectFiles, { read: projectReader(root) });
   const errors: BuildDiagnostic[] = discovered.diagnostics.map((diagnostic) => ({
     message: diagnostic.message,
     ...(diagnostic.paths[0] ? { file: diagnostic.paths[0] } : {}),
@@ -505,6 +581,10 @@ export async function buildProject(
   if (automations.length > MAX_AUTOMATIONS)
     errors.push({
       message: `A build holds at most ${MAX_AUTOMATIONS} automations; this project has ${automations.length}.`,
+    });
+  if (discovered.queues.length > MAX_AUTOMATIONS)
+    errors.push({
+      message: `A build holds at most ${MAX_AUTOMATIONS} queues; this project has ${discovered.queues.length}.`,
     });
 
   const files: Record<string, string> = {};
@@ -534,6 +614,7 @@ export async function buildProject(
           entries.push({
             name: w.name,
             kind: 'workflow',
+            ...(w.documentKind ? { documentKind: w.documentKind } : {}),
             path: w.entry,
             file,
             sha256: artifactSha256(files[file]!),
@@ -543,6 +624,21 @@ export async function buildProject(
     } catch (error) {
       errors.push(...diagnosticsOf(root, error, workflows[0]!.entry));
     }
+  }
+  let queues: VerificationQueueDefinition[] = [];
+  if (discovered.queues.length > 0) {
+    options.signal?.throwIfAborted();
+    const compiled = await compileQueues(root, discovered.queues, options);
+    queues = compiled.queues;
+    errors.push(...compiled.errors);
+  }
+  // A review that names a queue the project does not have could never hand its task over.
+  const queueNames = discovered.queues.map((queue) => queue.name);
+  for (const w of workflows) {
+    const file = files[`project/workflows/${w.name}/manifest.json`];
+    for (const { step, queue } of file ? queueReferences(JSON.parse(file)) : [])
+      if (!queueNames.includes(queue))
+        errors.push({ message: unknownQueue(step, queue, queueNames), file: w.entry });
   }
   for (const automation of automations) {
     if (automation.kind === 'workflow') continue;
@@ -554,6 +650,12 @@ export async function buildProject(
       errors.push(...diagnosticsOf(root, error, automation.entry));
       continue;
     }
+    const { reviewQueue } = compiled;
+    if (typeof reviewQueue === 'string' && !queueNames.includes(reviewQueue))
+      errors.push({
+        message: unknownReviewQueue(reviewQueue, queueNames),
+        file: automation.entry,
+      });
     agentImports[automation.name] = compiled.sourceFiles;
     agentProjectFiles.push(...compiled.projectFiles);
     const content = canonicalArtifactJson(compiled.artifact);
@@ -592,6 +694,7 @@ export async function buildProject(
       source: { commit: options.sourceCommit },
       ...(bundle ? { bundle } : {}),
       automations: entries,
+      ...(queues.length ? { queues } : {}),
     },
     files
   );

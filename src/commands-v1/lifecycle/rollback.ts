@@ -80,6 +80,7 @@ interface Rollback {
   from: { id: string; commit: string; digest: string | null };
   to: { id: string; commit: string; digest: string | null };
   changed: string[];
+  queueChanges?: import('./lib/shared').QueueChange[];
   note?: string;
   release?: string | null;
   withdrawn?: string[];
@@ -190,6 +191,7 @@ async function runRollback(ctx: HandlerContext): Promise<void> {
         environment: plan.environment?.name ?? null,
         from,
         to: target,
+        ...(plan.queueChanges ? { queueChanges: plan.queueChanges } : {}),
         withdrawn: plan.withdrawn ?? [],
         note: plan.note,
         next: [again],
@@ -214,6 +216,7 @@ async function runRollback(ctx: HandlerContext): Promise<void> {
         buildId: done.to.id,
       },
       status: 'live',
+      ...(done.queueChanges ? { queueChanges: done.queueChanges } : {}),
       withdrawn,
       url,
     },

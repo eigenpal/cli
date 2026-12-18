@@ -9,6 +9,8 @@
  * environment under Node's permission model, or the code sandbox of a server build (`compile.evaluate`).
  */
 import {
+  DOCUMENT_ENTRIES,
+  DOCUMENT_KINDS,
   getEigenpalAjv,
   isProjectFileImport,
   isSkillEntry,
@@ -17,7 +19,7 @@ import {
 } from '@eigenpal/types';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { AGENT_SOURCE_MAX_FILES, skillFolderLocalFiles } from './agent-source';
 import { assertNoNestedProjects } from './boundary';
 import type { Finding } from './check';
@@ -25,6 +27,7 @@ import { check, errors } from './check/rules';
 import {
   bundleSource,
   describeProjectBundle,
+  evaluateDefaultExport,
   installPackages,
   type CompileOptions,
 } from './compile';
@@ -199,6 +202,35 @@ export async function bundleProject(
     Object.entries(described).map(([id, manifest]) => [id, sourceShown(id, manifest)])
   );
   if (Object.values(manifests).some(isOldSdkManifest)) throw new WorkflowSourceError(OLD_SDK);
+  const misnamed = Object.entries(manifests).flatMap(([id, manifest]) => {
+    const message = definitionKindProblem(workflowFiles[id]!, manifest);
+    return message ? [{ message, file: workflowFiles[id]! }] : [];
+  });
+  // A local document call by name runs the same code as an import. Include its source
+  // and referenced files in the caller's version, even when the name came from a constant.
+  for (const [id, manifest] of Object.entries(manifests)) {
+    const file = workflowFiles[id]!;
+    const visit = (nodes: InvokeOutlineNode[]) => {
+      for (const node of nodes) {
+        for (const group of node.groups ?? []) visit(group.nodes ?? []);
+        if (node.kind !== 'invoke' || !node.document || node.mode !== 'inline') continue;
+        const name = node.target;
+        if (!name || name === `(private ${node.document})`) continue;
+        const target = manifests[name] as { documentKind?: string } | undefined;
+        if (target?.documentKind !== node.document) {
+          misnamed.push({
+            file,
+            message: `Step "${node.id}" needs a local ${node.document} named "${name}".`,
+          });
+          continue;
+        }
+        (bundled.imports[resolve(file)] ??= []).push(resolve(workflowFiles[name]!));
+      }
+    };
+    visit((manifest as { outline?: InvokeOutlineNode[] }).outline ?? []);
+  }
+  if (misnamed.length)
+    throw new WorkflowSourceError(misnamed.map((d) => d.message).join('\n'), misnamed);
   for (const [id, manifest] of Object.entries(manifests)) {
     const dir = join(resolve(options.outDir), 'workflows', id);
     mkdirSync(dir, { recursive: true });
@@ -225,11 +257,65 @@ export async function bundleProject(
   };
 }
 
+/** Why the default export of an entry file is not what the file's name says, if it is not. */
+function definitionKindProblem(file: string, manifest: unknown): string | undefined {
+  const expected = DOCUMENT_KINDS.find((kind) => DOCUMENT_ENTRIES[kind].file === basename(file));
+  const actual = (manifest as { documentKind?: string } | undefined)?.documentKind;
+  if (actual === expected) return undefined;
+  return `${basename(file)} default-exports ${actual === 'extractor' ? 'an' : 'a'} ${actual ?? 'workflow'}, not ${expected === 'extractor' ? 'an' : 'a'} ${expected ?? 'workflow'}. Name the file after what it holds: ${actual ?? 'workflow'}.ts.`;
+}
+
+/**
+ * The settings of the project's verification queues (`queues`: name to `queue.ts`), as their `createQueue()`
+ * gives them: plain data, not yet checked against what the platform takes. They are bundled apart from the
+ * workflows: a queue never runs, so a change to one changes no workflow's version. `null` for a file whose
+ * default export is no queue.
+ */
+export async function bundleQueues(
+  rootDir: string,
+  queues: Record<string, string>,
+  options: Pick<ProjectBundleOptions, 'sdkSource' | 'compile'> = {}
+): Promise<Record<string, Record<string, unknown> | null>> {
+  const names = Object.keys(queues).sort();
+  if (!names.length) return {};
+  const root = resolve(rootDir);
+  const compile = options.compile ?? {};
+  const sdk = options.sdkSource ? resolve(options.sdkSource) : undefined;
+  const scratch = join(root, '.eigenpal', 'build-entry');
+  const entry = join(scratch, 'queues.ts');
+  return withBuildLock(root, async () => {
+    await mkdir(scratch, { recursive: true });
+    try {
+      await writeFile(
+        entry,
+        [
+          "import { describeQueue } from '@eigenpal/automations/runtime';",
+          ...names.map((name, i) => `import q${i} from ${JSON.stringify(queues[name])};`),
+          "const of = (queue: any) => (queue?.kind === 'queue' ? describeQueue(queue) : null);",
+          `export default { ${names.map((name, i) => `${JSON.stringify(name)}: of(q${i})`).join(', ')} };`,
+          '',
+        ].join('\n')
+      );
+      return (await evaluateDefaultExport(entry, {
+        ...compile,
+        projectRoot: compile.projectRoot ?? root,
+        ...(sdk && !compile.sdkFallback
+          ? { sdkFallback: { entry: join(sdk, 'index.ts'), resolveDir: resolve(sdk, '..') } }
+          : {}),
+      })) as Record<string, Record<string, unknown> | null>;
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+}
+
 /** An outline node of a manifest, as far as its invokes go (`describe()` of `@eigenpal/automations`). */
 interface InvokeOutlineNode {
   id: string;
   kind: string;
   target?: string;
+  document?: string;
+  mode?: string;
   groups?: { nodes?: InvokeOutlineNode[] }[];
 }
 

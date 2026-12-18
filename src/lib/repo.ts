@@ -4,7 +4,7 @@
  * Automations are discovered from the file list with the same rules the
  * platform applies to the Git tree (`discoverAutomations` in @eigenpal/types).
  */
-import { listProjectFilesAsync } from '@eigenpal/project-compiler';
+import { listProjectFilesAsync, projectReader } from '@eigenpal/project-compiler';
 import {
   discoverAutomations,
   parseRootConfig,
@@ -29,8 +29,9 @@ export { findRepoRoot, type RepoRoot } from './project';
  */
 export const listRepoFiles: (root: string) => Promise<string[]> = listProjectFilesAsync;
 
+/** A `parser.ts`, `extractor.ts` or `queue.ts` may be a helper of that name, so its text is read. */
 export async function discoverRepo(root: string): Promise<DiscoveryResult> {
-  return discoverAutomations(await listRepoFiles(root));
+  return discoverAutomations(await listRepoFiles(root), { read: projectReader(root) });
 }
 
 /** Compile and validate `eigenpal.config.ts`. */

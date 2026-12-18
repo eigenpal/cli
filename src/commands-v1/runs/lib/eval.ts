@@ -554,10 +554,7 @@ function failNothingToEvaluate(
   // Examples of this clone that what was evaluated (live, a preview, a release) does not hold yet.
   const here = version !== null && root && local ? localDatasetExamples(root, local.dir).length : 0;
   // Only an automation whose source defines no evaluator is told to add one (b-sonnet R8 #10).
-  const evaluated =
-    root && local
-      ? definesEvaluator(join(root, local.dir, local.kind === 'agent' ? 'agent.ts' : 'workflow.ts'))
-      : null;
+  const evaluated = root && local ? definesEvaluator(join(root, local.entry)) : null;
   const evaluatorHint =
     evaluated === true
       ? ''

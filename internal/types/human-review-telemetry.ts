@@ -114,7 +114,7 @@ export const HUMAN_REVIEW_TELEMETRY_FORBIDDEN_KEYS = [
 
 export interface HumanReviewTelemetryFields {
   taskId?: string;
-  executionId?: string;
+  executionId?: string | null;
   sourceKind?: HumanReviewSourceKind;
   producer?: HumanReviewTelemetryProducer;
   selectedCount?: number;

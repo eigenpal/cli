@@ -1,11 +1,13 @@
-/** Handlers of `runs list|get|logs|download|cancel|rerun|compare`. */
+/** Handlers of `runs list|get|logs|download|evidence|cancel|rerun|compare`. */
 import { parseWorkflowVersionSelector, versionSelectorProblem } from '@eigenpal/types';
+import { parseEvidenceArtifactId, sha256Hex } from '@eigenpal/types/document-envelope/evidence';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
   CliError,
   confirm,
   cursorSource,
+  emit,
   emitChange,
   emitContent,
   emitList,
@@ -25,7 +27,7 @@ import { writeStdout } from '../../../kernel/output';
 import { ApiError, type ApiClient } from '../../../lib/client';
 import { resolveLocalAutomation } from '../../../lib/local-automations';
 import { type RunEvent } from '../../../lib/run-events';
-import { automationRowsByName } from '../../org/lib/common';
+import { automationRowsByName, writeDownload } from '../../org/lib/common';
 import {
   finish,
   followRun,
@@ -103,6 +105,7 @@ async function list(ctx: HandlerContext): Promise<void> {
     if (!params.project && rows[0]?.project) params.project = rows[0].project.id;
   }
   if (typeof f.status === 'string') params.state = f.status;
+  if (typeof f.kind === 'string') params.kind = f.kind;
   // Runs another run started show under it (`runs get`), unless the list is about some automation or experiment.
   if (
     typeof f.automation !== 'string' &&
@@ -484,6 +487,50 @@ function inputFile(inputs: Obj[], want: string): Obj | undefined {
   return named.length === 1 ? named[0] : undefined;
 }
 
+async function evidence(ctx: HandlerContext): Promise<void> {
+  const id = runArg(ctx);
+  const artifactId = String(ctx.flags.artifactId);
+  const ref = parseEvidenceArtifactId(artifactId);
+  const digest = typeof ctx.flags.sha256 === 'string' ? ctx.flags.sha256 : undefined;
+  if (!ref || ref.runId !== id) {
+    throw new CliError('invalid_value', 'Use the artifactId of evidence belonging to this run.', {
+      next: [`eigenpal runs get ${id}`],
+    });
+  }
+  if (digest !== undefined ? !/^[a-f0-9]{64}$/.test(digest) : ref.artifact !== 'rendered-pdf') {
+    throw new CliError(
+      'invalid_value',
+      'Pass --sha256 with the digest from the evidence reference.',
+      { next: [`eigenpal runs get ${id}`] }
+    );
+  }
+  const { client } = await resolveContext(ctx, { preferProject: true });
+  const query = new URLSearchParams({ artifactId });
+  if (digest) query.set('sha256', digest);
+  const response = await client.getStream(`/v1/runs/${encodeURIComponent(id)}/evidence?${query}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const sha256 = sha256Hex(bytes);
+  const reported = response.headers.get('x-checksum-sha256');
+  if ((digest && sha256 !== digest) || (reported && sha256 !== reported)) {
+    throw new CliError(
+      'conflict',
+      'The downloaded evidence has a different digest. No file was written.',
+      { next: [`eigenpal runs get ${id}`] }
+    );
+  }
+  const path = ref.artifact === 'rendered-pdf' ? 'rendered.pdf' : ref.artifact + '.json';
+  const savedTo = writeDownload(
+    bytes,
+    typeof ctx.flags.out === 'string' ? ctx.flags.out : undefined,
+    path
+  );
+  if (savedTo !== null)
+    emit(
+      { id, files: [{ path, bytes: bytes.byteLength, savedTo, sha256 }] },
+      () => `✓ Wrote ${savedTo} (${bytes.byteLength} bytes).`
+    );
+}
+
 async function download(ctx: HandlerContext): Promise<void> {
   const resolved = await resolveContext(ctx, { preferProject: true });
   const id = runArg(ctx);
@@ -740,4 +787,4 @@ async function compare(ctx: HandlerContext): Promise<void> {
   emitRecord(record);
 }
 
-export const handlers = { list, get, logs, download, cancel, rerun, compare };
+export const handlers = { list, get, logs, download, evidence, cancel, rerun, compare };

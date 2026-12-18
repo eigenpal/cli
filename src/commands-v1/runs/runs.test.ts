@@ -3,6 +3,7 @@
  * the 1.0 server shapes (lane S: `state`, `reviewTaskId`, the error envelope).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fakeServer, type FakeServer } from '../../kernel/testing';
@@ -1126,6 +1127,23 @@ describe('runs list --automation and draft runs', () => {
   });
 });
 
+describe('runs list --kind', () => {
+  test('filters by extractor, and a run says the kind it is in the list and in detail', async () => {
+    server.reset();
+    const run = { id: 'exec_x', kind: 'extractor', automation: 'invoice', state: 'succeeded' };
+    on('GET', '/v1/runs', { data: [run], nextCursor: null });
+    on('GET', '/v1/runs/exec_x', run);
+    const listed = await server.run(['runs', 'list', '--kind', 'extractor']);
+    expect(listed.exitCode).toBe(0);
+    const call = calls().find((c) => c.path === '/v1/runs')!;
+    expect(new URLSearchParams(call.search).get('kind')).toBe('extractor');
+    expect(listed.json<{ items: unknown[] }>().items).toMatchObject([{ kind: 'extractor' }]);
+    const detail = await server.run(['runs', 'get', 'exec_x']);
+    expect(detail.json()).toMatchObject({ kind: 'extractor' });
+    expect((await server.run(['runs', 'list', '--kind', 'queue'])).exitCode).toBe(2);
+  });
+});
+
 describe('runs list --tag', () => {
   test('repeats the key for several tags, the server lists runs with any of them', async () => {
     server.reset();
@@ -1608,6 +1626,41 @@ describe('runs', () => {
     expect(r.exitCode).toBe(0);
     expect(r.json()).toMatchObject({ id: 'exec_2', rerunOf: 'exec_1', status: 'succeeded' });
     expect(calls().find((c) => c.method === 'POST')!.query).toEqual({ version: '1.8.0' });
+  });
+
+  test('evidence preserves the SHA-256 covered bytes and never writes a corrupted copy', async () => {
+    const raw = '{ "approval": false, "value": 0 }\n';
+    const sha = createHash('sha256').update(raw).digest('hex');
+    const artifact = 'run/exec_1/step_5/lineage';
+    const path = '/v1/runs/exec_1/evidence';
+    const args = [
+      'runs',
+      'evidence',
+      'exec_1',
+      '--artifact-id',
+      artifact,
+      '--sha256',
+      sha,
+      '--out',
+      './source.json',
+    ];
+    let contents = raw;
+    on('GET', path, () => new Response(contents));
+    const result = await cli(args);
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect(calls().find((c) => c.path === path)?.query).toMatchObject({
+      artifactId: artifact,
+      sha256: sha,
+    });
+    expect(readFileSync(join(dir, 'source.json'), 'utf8')).toBe(raw);
+    contents = raw + ' ';
+    expect((await cli(args)).exitCode).not.toBe(0);
+    expect(readFileSync(join(dir, 'source.json'), 'utf8')).toBe(raw);
+    expect((await cli(args.slice(0, 5))).exitCode).not.toBe(0);
+    expect(
+      (await cli(args.map((v) => (v === artifact ? 'run/exec_2/s/lineage' : v)))).exitCode
+    ).not.toBe(0);
+    expect(calls().filter((c) => c.path === path)).toHaveLength(2);
   });
 
   test('download writes output files under ./runs/<run>/ and refuses unknown paths', async () => {

@@ -31,6 +31,7 @@ eigenpal runs list
 eigenpal runs get <run>
 eigenpal runs logs <run>
 eigenpal runs download <run> [path...]
+eigenpal runs evidence <run>
 eigenpal runs cancel <run>
 eigenpal runs rerun <run>[@<version|range|live|original>]
 eigenpal runs compare <run> <other-run>
@@ -54,6 +55,12 @@ eigenpal reviews set <task> <path> <value|@file|->
 eigenpal reviews approve <task>
 eigenpal reviews reject <task>
 eigenpal reviews download <task> <file>
+eigenpal verification queues list
+eigenpal verification submit <queue> <record|@file|->
+eigenpal verification submit-run <queue> <run>
+eigenpal verification get <task>
+eigenpal verification download <task> <file>
+eigenpal verification evidence <task> <source|result>
 eigenpal variables list
 eigenpal variables set <NAME> [value|@file|-]
 eigenpal variables delete <NAME>

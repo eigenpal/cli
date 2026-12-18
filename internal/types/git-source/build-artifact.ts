@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { DOCUMENT_KINDS } from '../modules';
 import { stableJson } from '../util/stable-json';
 import { findCodeBundleIssues } from '../workflow/code-bundles';
 import { SdkWorkflowManifestSchema } from '../workflow/sdk-definition';
 import { CompiledAgentSnapshotSchema, type CompiledAgentSnapshot } from './agent-definition';
-import { AUTOMATION_KIND_NAMES, automationOfEntry } from './discovery';
+import { AUTOMATION_KIND_NAMES, definitionOfEntry, queueOfEntry } from './discovery';
 import { SOURCE_PACKAGE_SEGMENT_PATTERN } from './grammar';
+import { VerificationQueueDefinitionSchema } from './verification-queue';
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const relativePath = z
@@ -59,6 +61,8 @@ export const BuildArtifactManifestSchema = z
       z.strictObject({
         name: z.string().min(1),
         kind: z.enum(AUTOMATION_KIND_NAMES),
+        /** A parser or an extractor: what it is to people. It runs as a workflow. Only in format 4. */
+        documentKind: z.enum(DOCUMENT_KINDS).optional(),
         /** Only in format 2: the name after its kind, `workflows.<name>`. Nothing reads it. */
         target: z.string().min(1).optional(),
         path: relativePath,
@@ -66,6 +70,11 @@ export const BuildArtifactManifestSchema = z
         sha256,
       })
     ),
+    /**
+     * The project's verification queues, whole: they are settings, not code. Absent when the project has
+     * none, so a build without queues keeps the manifest and digest it always had.
+     */
+    queues: z.array(VerificationQueueDefinitionSchema).min(1).optional(),
   })
   .superRefine((manifest, ctx) => {
     const names = new Set<string>();
@@ -78,12 +87,14 @@ export const BuildArtifactManifestSchema = z
             ? `workflows/${entry.name}/definition.json`
             : `project/workflows/${entry.name}/manifest.json`;
       // The entry file decides the identity (`sales/scoring/workflow.ts` is `scoring`).
-      const source = automationOfEntry(entry.path);
+      const source = definitionOfEntry(entry.path);
       if (
         (manifest.format === 4) !== (entry.target === undefined) ||
         entry.file !== expectedFile ||
         source?.kind !== entry.kind ||
         source.name !== entry.name ||
+        source.documentKind !== entry.documentKind ||
+        (entry.documentKind !== undefined && manifest.format !== 4) ||
         !SOURCE_PACKAGE_SEGMENT_PATTERN.test(entry.name)
       ) {
         ctx.addIssue({
@@ -101,6 +112,21 @@ export const BuildArtifactManifestSchema = z
       }
       names.add(entry.name);
       files.add(entry.file);
+    });
+    manifest.queues?.forEach((queue, index) => {
+      if (manifest.format !== 4 || queueOfEntry(queue.path)?.name !== queue.name)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['queues', index],
+          message: 'Queue identity does not match its source path',
+        });
+      if (names.has(queue.name))
+        ctx.addIssue({
+          code: 'custom',
+          path: ['queues', index],
+          message: 'Duplicate queue name',
+        });
+      names.add(queue.name);
     });
     const hasWorkflows = manifest.automations.some((entry) => entry.kind === 'workflow');
     if (manifest.format !== 2 && hasWorkflows && !manifest.bundle)
@@ -156,7 +182,7 @@ export function agentArtifact(snapshot: CompiledAgentSnapshot): CompiledAgentSna
  * check records and promotion compares (`EigenPal-Digest: v1:<digest>`). It
  * covers the compiled files only: the sorted `<automation name>:<sha256>`
  * lines, and from format 3 the project bundle that holds the workflows'
- * code (its manifests do not). Not the compiler's name or version, the SDK
+ * code (its manifests do not), and the verification queues when there are any. Not the compiler's name or version, the SDK
  * version, the commit (`source.commit`) or the machine: the same compiled
  * files have the same digest whoever built them. All of those stay in the
  * manifest, which the publication commit stores.
@@ -165,6 +191,12 @@ export function buildDigest(manifest: BuildArtifactManifest): string {
   const lines = manifest.automations.map((entry) => `${entry.name}:${entry.sha256}`);
   // `*` is in no automation name, so the bundle's line cannot pass for one.
   if (manifest.bundle) lines.push(`*bundle:${manifest.bundle.sha256}`);
+  if (manifest.queues?.length)
+    lines.push(
+      `*queues:${artifactSha256(
+        canonicalArtifactJson([...manifest.queues].sort((a, b) => (a.name < b.name ? -1 : 1)))
+      )}`
+    );
   return artifactSha256(lines.sort().join('\n'));
 }
 
@@ -198,6 +230,8 @@ export function verifyBuildArtifact(
       const parsed = SdkWorkflowManifestSchema.safeParse(definition);
       if (!parsed.success) throw new Error(`Invalid workflow manifest: ${entry.file}`);
       if (parsed.data.name !== entry.name) throw new Error(`Workflow name mismatch: ${entry.file}`);
+      if (parsed.data.documentKind !== entry.documentKind)
+        throw new Error(`Document kind mismatch: ${entry.file}`);
       continue;
     }
     if (definition.name !== entry.name) throw new Error(`Workflow name mismatch: ${entry.file}`);

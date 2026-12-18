@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runInProcess } from '../../kernel/testing';
+import { fakeServer, runInProcess } from '../../kernel/testing';
 import { layoutError } from '../runs/lib/start';
 import { exampleRun, toInputs } from './automations';
 
@@ -117,6 +117,7 @@ describe('eigenpal check', () => {
     expect(ok.json()).toEqual({
       ok: true,
       automations: ['payment-review'],
+      queues: [],
       scope: 'project',
       errorCount: 0,
       warningCount: 0,
@@ -226,6 +227,200 @@ describe('eigenpal check', () => {
           'environments.production: this installation has no environment "production" (its environments are dev, staging, prod)',
       }),
     ]);
+  });
+
+  test('connected checks use compiled steps, document kinds, agent review queues and queue definitions', async () => {
+    const { root } = project();
+    const queue = 'payments/payment-review/checks';
+    for (const folder of ['invoice', 'submit', queue]) mkdirSync(join(root, folder));
+    writeFileSync(
+      join(root, 'invoice/extractor.ts'),
+      `import { createExtractor, createParser } from '@eigenpal/automations';
+import { z } from 'zod';
+export default createExtractor({ parser: createParser({}), schema: z.object({ total: z.number() }) });
+`
+    );
+    writeFileSync(
+      join(root, 'submit/workflow.ts'),
+      `import { createWorkflow, file } from '@eigenpal/automations';
+import { z } from 'zod';
+import invoice from '../invoice/extractor';
+export default createWorkflow({ inputSchema: z.object({ files: z.array(file()) }) })
+  .extract({ id: 'read', extractor: invoice, files: ({input}) => input.files })
+  .output(({ steps }) => steps.read.data);
+`
+    );
+    writeFileSync(
+      join(root, queue, 'queue.ts'),
+      "import { createQueue } from '@eigenpal/automations';\nexport default createQueue({});\n"
+    );
+    writeAgent(root, "createAgent({ reviewQueue: 'checks' })");
+    const modules = ['workflows', 'agents'];
+    const server = fakeServer({
+      'GET /v1/auth/check': () => ({ project: { id: 'prj_1', slug: 'finance' }, modules }),
+      'GET /v1/variables': () => ({ data: [{ name: 'SAP_URL' }] }),
+    });
+    try {
+      // An unlinked folder already asks which project the key belongs to.
+      const run = (...names: string[]) =>
+        server.run(['check', '--connected', ...names], { cwd: root });
+      const disabled = await run();
+      expect(server.callsTo('GET', '/v1/auth/check')).toHaveLength(1);
+      expect(disabled.exitCode, disabled.stdout).toBe(1);
+      const { diagnostics } = disabled.json<{ diagnostics: Array<Record<string, unknown>> }>();
+      expect(diagnostics).toHaveLength(4);
+      for (const [file, automation, key] of [
+        ['invoice/extractor.ts', 'invoice', 'extract'],
+        ['submit/workflow.ts', 'submit', 'extract'],
+        ['contracts/contract-reviewer/agent.ts', 'contract-reviewer', 'verification'],
+        [`${queue}/queue.ts`, null, 'verification'],
+      ])
+        expect(diagnostics).toContainEqual(
+          expect.objectContaining({
+            code: 'module_disabled',
+            severity: 'error',
+            file,
+            automation,
+            message: expect.stringContaining(`"${key}"`),
+            next: ['eigenpal status'],
+          })
+        );
+
+      // A queue remains project-wide even when nested inside another automation's folder.
+      const named = await run('submit');
+      expect(named.json()).toMatchObject({
+        errorCount: 2,
+        diagnostics: [
+          { code: 'module_disabled', automation: 'submit' },
+          { code: 'module_disabled', automation: null, file: `${queue}/queue.ts` },
+        ],
+      });
+      // The extractor owns its private parser. A newer installation may report new keys.
+      modules.push('verification', 'extract', 'future_module');
+      const enabled = await run();
+      expect(enabled.exitCode, enabled.stdout).toBe(0);
+      expect(enabled.json()).toMatchObject({ diagnostics: [] });
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('only a reported module list can rule out running an automation', async () => {
+    const { root } = project();
+    let reply: unknown = { modules: [] };
+    const server = fakeServer({
+      'GET /v1/auth/check': () => reply,
+      'GET /v1/variables': () => ({ data: [{ name: 'SAP_URL' }] }),
+    });
+    try {
+      link(root, server.url);
+      const local = await server.run(['check'], { cwd: root });
+      expect(local.exitCode).toBe(0);
+      expect(server.callsTo('GET', '/v1/auth/check')).toHaveLength(0);
+      const run = () => server.run(['check', '--connected'], { cwd: root });
+      const none = await run();
+      expect(none.exitCode).toBe(1);
+      expect(none.json()).toMatchObject({
+        diagnostics: [{ code: 'module_disabled', automation: 'payment-review' }],
+      });
+      for (reply of [{ ok: true }, { modules: [null] }, { status: 503, body: {} }]) {
+        const unknown = await run();
+        expect(unknown.exitCode, unknown.stdout).toBe(0);
+        expect(unknown.json()).toMatchObject({
+          diagnostics: [{ code: 'modules_unchecked', severity: 'warning', automation: null }],
+        });
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('checks standalone model overrides without fetching a disabled release path', async () => {
+    const { root } = project();
+    const configPath = join(root, 'eigenpal.config.ts');
+    writeFileSync(
+      configPath,
+      `export default {
+      models: { default: 'openai-compatible/local' },
+      environments: {
+        standalone: {
+          repo: 'https://github.com/acme/finance', branch: 'main', path: '.',
+          models: { default: 'openai-compatible/missing' },
+        },
+      },
+    };`
+    );
+    const server = fakeServer({
+      'GET /v1/auth/check': () => ({ modules: ['workflows'] }),
+      'GET /v1/variables': () => ({ body: { data: [{ name: 'SAP_URL' }], nextCursor: null } }),
+      'GET /v1/models': () => ({
+        body: { data: [{ id: 'openai-compatible/local', kind: 'llm' }], nextCursor: null },
+        headers: { 'X-Eigenpal-Environment': 'standalone', 'X-Eigenpal-Promotion': 'disabled' },
+      }),
+    });
+    try {
+      link(root, server.url);
+      const result = await server.run(['check', '--connected'], { cwd: root });
+      expect(server.callsTo('GET', '/v1/promotion')).toHaveLength(0);
+      expect(result.exitCode).toBe(1);
+      const { diagnostics } = result.json<{ diagnostics: Array<Record<string, unknown>> }>();
+      expect(diagnostics).toEqual([
+        expect.objectContaining({
+          severity: 'error',
+          code: 'model_unavailable',
+          message: expect.stringContaining('environments.standalone.models.default'),
+        }),
+      ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('checks Git-only environments using installation headers before querying promotion', async () => {
+    const { root } = project();
+    writeFileSync(
+      join(root, 'eigenpal.config.ts'),
+      `export default {
+        environments: {
+          local: { repo: 'https://github.com/acme/finance', branch: 'main', path: '.' },
+        },
+      };`
+    );
+    let legacy = false;
+    const server = fakeServer({
+      'GET /v1/auth/check': () => ({ modules: ['workflows'] }),
+      'GET /v1/variables': () => ({ body: { data: [{ name: 'SAP_URL' }], nextCursor: null } }),
+      'GET /v1/models': () =>
+        legacy
+          ? { status: 404, body: {} }
+          : {
+              body: { data: [], nextCursor: null },
+              headers: { 'X-Eigenpal-Environment': 'local', 'X-Eigenpal-Promotion': 'disabled' },
+            },
+      'GET /v1/promotion': () => ({
+        status: 404,
+        body: { error: { code: 'promotion_disabled' } },
+      }),
+    });
+    try {
+      link(root, server.url);
+      const run = () => server.run(['check', '--connected'], { cwd: root });
+      const result = await run();
+      expect(server.callsTo('GET', '/v1/promotion')).toHaveLength(0);
+      expect(result.exitCode).toBe(0);
+      expect(result.json()).toMatchObject({ diagnostics: [] });
+
+      // A server without a catalog can still report a disabled module via its proxy.
+      legacy = true;
+      const old = await run();
+      expect(server.callsTo('GET', '/v1/promotion')).toHaveLength(1);
+      expect(old.exitCode).toBe(0);
+      const { diagnostics } = old.json<{ diagnostics: Array<{ code: string; hint: string }> }>();
+      expect(diagnostics.map((d) => d.code)).toEqual(['environments_unused']);
+      expect(diagnostics[0]!.hint).not.toContain('environment.name');
+    } finally {
+      await server.close();
+    }
   });
 
   test('models in eigenpal.config.ts the signed-in server does not offer fail check, by role and environment', async () => {
@@ -387,6 +582,114 @@ describe('eigenpal check', () => {
     );
     expect(doc.diagnostics.some((d) => d.message.includes('unused.pdf'))).toBe(false);
   });
+
+  test('a parser, an extractor and a queue: public kinds, data against the schema, queues checked', async () => {
+    const { root } = project();
+    const write = (path: string, text: string) => {
+      mkdirSync(join(root, path, '..'), { recursive: true });
+      writeFileSync(join(root, path), text);
+    };
+    const sdk = "from '@eigenpal/automations';\n";
+    write(
+      'documents/scans/parser.ts',
+      `import { createParser } ${sdk}export default createParser({});\n`
+    );
+    write(
+      'documents/invoice/extractor.ts',
+      `import { z } from 'zod';\nimport { createExtractor } ${sdk}export default createExtractor({ schema: z.object({ total: z.number() }) });\n`
+    );
+    // expected.json holds the data alone, not the { data, fields, documents } around it.
+    write('documents/invoice/dataset/good/input.json', '{"files":[{"$file":"input/a.pdf"}]}\n');
+    write('documents/invoice/dataset/good/input/a.pdf', '%PDF-1.4\n');
+    write('documents/invoice/dataset/good/expected.json', '{"total":12}\n');
+    write(
+      'checks/invoice-checks/queue.ts',
+      `import { createQueue } ${sdk}export default createQueue({ description: 'Totals' });\n`
+    );
+    // A helper that only shares the name is none of them.
+    write('payments/helpers/parser.ts', 'export const parse = (text: string) => text.trim();\n');
+
+    const ok = await runInProcess(['check'], { cwd: root, env: signedOut });
+    expect(ok.exitCode, ok.stdout).toBe(0);
+    expect(ok.json()).toMatchObject({
+      automations: ['invoice', 'scans', 'payment-review'],
+      queues: ['invoice-checks'],
+      diagnostics: [],
+    });
+
+    const list = await runInProcess(['automations', 'list'], { cwd: root, env: signedOut });
+    const listed = list.json<{ items: Array<{ name: string; kind: string }>; queues: unknown }>();
+    expect(listed.items.map((a) => [a.name, a.kind])).toEqual([
+      ['invoice', 'extractor'],
+      ['scans', 'parser'],
+      ['payment-review', 'workflow'],
+    ]);
+    expect(listed.queues).toEqual([{ name: 'invoice-checks', path: 'checks/invoice-checks' }]);
+
+    // Committed, then gone here: still reported by its kind.
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'documents');
+    git(root, 'push', '-q', 'origin', 'main');
+    rmSync(join(root, 'documents/scans'), { recursive: true });
+    const removed = await runInProcess(['automations', 'list'], { cwd: root, env: signedOut });
+    expect(removed.json<{ items: unknown[] }>().items).toContainEqual(
+      expect.objectContaining({ name: 'scans', kind: 'parser', state: 'removed' })
+    );
+
+    write('documents/invoice/dataset/good/expected.json', '{"total":"twelve"}\n');
+    write(
+      'checks/invoice-checks/queue.ts',
+      `import { createQueue } ${sdk}export default createQueue({ webhook: 'https://example.com/hook' });\n`
+    );
+    const bad = await runInProcess(['check'], { cwd: root, env: signedOut });
+    expect(bad.exitCode).toBe(1);
+    const { diagnostics } = bad.json<{ diagnostics: Array<Record<string, unknown>> }>();
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'dataset_expected_mismatch', automation: 'invoice' })
+    );
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'queue_invalid',
+        severity: 'error',
+        file: 'checks/invoice-checks/queue.ts',
+      })
+    );
+  }, 60_000);
+
+  test('queues alone are a project, and an agent may only name a queue that exists', async () => {
+    const { root } = project();
+    rmSync(join(root, 'payments'), { recursive: true, force: true });
+    mkdirSync(join(root, 'invoice-checks'));
+    writeFileSync(
+      join(root, 'invoice-checks/queue.ts'),
+      "import { createQueue } from '@eigenpal/automations';\nexport default createQueue({});\n"
+    );
+    const r = await runInProcess(['check'], { cwd: root, env: signedOut });
+    expect(r.exitCode, r.stdout).toBe(0);
+    expect(r.json()).toMatchObject({
+      ok: true,
+      automations: [],
+      queues: ['invoice-checks'],
+      warningCount: 0,
+      next: ['eigenpal release patch --dry-run'],
+    });
+    const named = await runInProcess(['check', 'invoice-checks'], { cwd: root, env: signedOut });
+    expect(named.exitCode).toBe(5);
+    expect(named.stdout).toContain('verification queue');
+
+    writeAgent(root, "createAgent({ reviewQueue: 'invoice-check' })");
+    const bad = await runInProcess(['check'], { cwd: root, env: signedOut });
+    expect(bad.exitCode).toBe(1);
+    expect(bad.json<{ diagnostics: unknown[] }>().diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'review_queue_unknown',
+        file: 'contracts/contract-reviewer/agent.ts',
+        line: 4,
+        automation: 'contract-reviewer',
+        message: expect.stringContaining('Its queues are: invoice-checks.'),
+      })
+    );
+  }, 60_000);
 
   test('a project with no workflow or agent warns that its build goes live with nothing to run', async () => {
     // Dogfood R4 #10: "No errors in all 0 automations", then the build never went live.
@@ -578,6 +881,7 @@ describe('eigenpal automations', () => {
     expect(r.exitCode, r.stderr).toBe(0);
     expect(r.json()).toEqual({
       project: null,
+      queues: [],
       source: 'local',
       // F12: what state compares with.
       comparedWith: 'origin/main',
@@ -1229,7 +1533,7 @@ describe('eigenpal status', () => {
   });
 
   test('outside a project: the only project is assumed (with a warning), its environments and the projects you can open', async () => {
-    const s = server();
+    const s = server([], { live: { detected: { queues: ['invoice-checks'] } } });
     const cwd = mkdtempSync(join(tmpdir(), 'eigenpal-p-out-'));
     dirs.push(cwd);
     const env = { EIGENPAL_API_KEY: KEY, EIGENPAL_BASE_URL: s.url.origin };
@@ -1238,7 +1542,7 @@ describe('eigenpal status', () => {
     const doc = r.json<Record<string, any>>();
     expect(doc).toMatchObject({
       auth: { user: 'timur@finance.local' },
-      project: { slug: 'finance-ops', id: 'prj_1' },
+      project: { slug: 'finance-ops', id: 'prj_1', queues: ['invoice-checks'] },
       local: null,
       live: { release: '1.7.0' },
       projects: [{ slug: 'finance-ops', id: 'prj_1', url: `${s.url.origin}/finance-ops` }],
@@ -1252,6 +1556,7 @@ describe('eigenpal status', () => {
     const human = await runInProcess(['status', '--no-json'], { cwd, env });
     expect(human.stdout).toContain('Next: eigenpal clone finance-ops');
     expect(human.stdout).toContain('check failed');
+    expect(human.stdout).toContain('invoice-checks');
 
     const named = await runInProcess(['status', '--project', 'prj_1'], { cwd, env });
     const namedDoc = named.json<{

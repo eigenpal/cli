@@ -1,5 +1,21 @@
 # @eigenpal/cli
 
+## 1.2.0
+
+### Minor Changes
+
+- e6afb61: Run parsers and extractors, publish review queues and integrate a document router with Verification from the CLI.
+  - Use `eigenpal check` to validate extractor examples and queue references before release. A project containing only queues can pass checks and ship independently. Release and rollback plans identify queue changes.
+  - `eigenpal check --connected` reports definitions and steps that require disabled modules. It warns if the server cannot report availability. It also checks project model overrides for a named installation even if it has no Promotion path.
+  - `eigenpal automations list` shows parser and extractor definitions and lists queues separately. The run, evaluation and development commands support document definitions, as does `createEvalTest` in `@eigenpal/cli/vitest`. Filter historical runs with `eigenpal runs list --kind parser` or `--kind extractor`.
+  - `eigenpal verification queues list` finds queues you can use. Use `submit` for a record with documents and evidence, `submit-run` for a completed run and `get --wait` for the decision. Retrieve files with `download` or `evidence`. Reviewers follow the Studio link to assign tasks and decide.
+  - `eigenpal reviews list` and `reviews get` show the queue and assignee. The `run` field is null when no run is waiting for that decision.
+  - Use `eigenpal runs evidence` to download a parsed document, lineage graph or rendered PDF by reference.
+
+### Patch Changes
+
+- 01e7fb4: The EigenPal CLI and SDK READMEs now show the latest published versions and link directly to each package's documentation and license.
+
 ## 1.1.4
 
 ### Patch Changes

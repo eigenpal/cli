@@ -4,7 +4,7 @@
  * the production branch when that branch does not hold it yet (EigenPal builds a project from there), then
  * creates the project and links the clone.
  */
-import { discoverAutomations, ROOT_CONFIG_FILE } from '@eigenpal/types';
+import { ROOT_CONFIG_FILE } from '@eigenpal/types';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import {
@@ -23,6 +23,7 @@ import {
 import { ApiError, HtmlResponseError, isServerUnavailable, type ApiClient } from '../../lib/client';
 import { git, gitHead, gitText, gitTopLevel } from '../../lib/git';
 import { remoteRepositoryPath } from '../../lib/link';
+import { discoverAtRef } from '../../lib/local-automations';
 import { projectIdFromOrigin, projectRoot, writeProjectConnection } from '../../lib/project';
 import { discoverRepo } from '../../lib/repo';
 import { studioUrl } from '../../lib/studio-url';
@@ -295,7 +296,7 @@ export async function automationsAt(
 }> {
   const listed = git(root, ['ls-tree', '-r', '-z', '--name-only', ref]);
   const paths = listed.ok ? listed.stdout.split('\0').filter(Boolean) : [];
-  const names = discoverAutomations(paths).automations.map((a) => a.name);
+  const names = paths.length ? (await discoverAtRef(root, ref)).automations.map((a) => a.name) : [];
   const commit = gitText(root, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]) || null;
   const ignored = committedIgnored(root, paths);
   if (ref !== 'HEAD') return { names, commit, leftOut: { files: 0, automations: [] }, ignored };

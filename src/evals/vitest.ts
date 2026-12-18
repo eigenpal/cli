@@ -64,10 +64,10 @@ export const createEvalTest = <D extends EvalDefinition>(
   const name = definition.__eigenpalName;
   if (!name)
     throw new Error(
-      'Evals need the automation imported from its workflow.ts or agent.ts, with eigenpalEvals() from @eigenpal/cli/vitest/config in the Vitest config'
+      'Evals need the automation imported from its own file (workflow.ts, agent.ts, parser.ts or extractor.ts), with eigenpalEvals() from @eigenpal/cli/vitest/config in the Vitest config'
     );
   if (!['workflow', 'agent'].includes(definition.kind))
-    throw new Error('Evals require a workflow or agent');
+    throw new Error('Evals require a workflow, agent, parser or extractor');
   const cwd = options.cwd ?? process.cwd();
   const timeout = positive(options.timeout ?? 120_000, 'timeout');
   // One immutable draft per test file, including local agent dependencies.

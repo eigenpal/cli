@@ -1,11 +1,19 @@
-# @eigenpal/cli
+<p align="center">
+  <a href="https://www.eigenpal.com">
+    <img src="https://raw.githubusercontent.com/eigenpal/cli/main/readme-logo.svg" alt="EigenPal" width="320" height="90" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@eigenpal/cli"><img src="https://img.shields.io/npm/v/@eigenpal/cli?style=flat-square&color=1E8E1E" alt="npm version" /></a>
+  <a href="https://www.npmjs.com/package/@eigenpal/cli"><img src="https://img.shields.io/npm/dm/@eigenpal/cli?style=flat-square&color=1E8E1E" alt="Monthly npm downloads" /></a>
+  <a href="https://github.com/eigenpal/cli/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1E8E1E?style=flat-square&color=1E8E1E" alt="Apache 2.0 license" /></a>
+  <a href="https://docs.eigenpal.com/cli/overview"><img src="https://img.shields.io/badge/Docs-1E8E1E?style=flat-square&color=1E8E1E" alt="CLI documentation" /></a>
+</p>
+
+# EigenPal CLI
 
 Check, run, evaluate and release EigenPal workflows and agents from your terminal. Agent-ready.
-
-[![npm](https://img.shields.io/npm/v/@eigenpal/cli?color=3B5BDB&labelColor=555&label=npm)](https://www.npmjs.com/package/@eigenpal/cli)
-[![downloads](https://img.shields.io/npm/dm/@eigenpal/cli?color=3B5BDB&labelColor=555&label=downloads)](https://www.npmjs.com/package/@eigenpal/cli)
-[![license](https://img.shields.io/badge/license-Apache--2.0-3B5BDB?labelColor=555)](https://github.com/eigenpal/cli/blob/main/LICENSE)
-[![docs](https://img.shields.io/badge/docs-eigenpal%2Fcli-3B5BDB?labelColor=555)](https://github.com/eigenpal/cli)
 
 ## Install
 

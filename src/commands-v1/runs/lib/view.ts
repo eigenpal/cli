@@ -816,7 +816,7 @@ export interface ExperimentContext {
   automation: string | null;
   /** Studio has a page for the automation: false for a workflow that only ever ran as a draft. */
   hasPage?: boolean;
-  /** The file an evaluator goes in (`workflow.ts` or `agent.ts`), relative to here, in a clone. */
+  /** The file an evaluator goes in (`workflow.ts`, `extractor.ts`, ...), relative to here, in a clone. */
   evaluatorFile?: string | null;
 }
 

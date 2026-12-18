@@ -11,6 +11,7 @@
  */
 import { z } from 'zod';
 import { AutomationTriggersSchema } from '../automation/trigger-schema';
+import { DOCUMENT_KINDS, type DocumentKind } from '../modules';
 import { orderedPropertyNames, withPropertyOrder } from './schema-order';
 import type { WorkflowInputDef, WorkflowInputProperty } from './workflow';
 
@@ -25,6 +26,8 @@ const manifestSchema = z
   .object({
     /** The workflow's name: its folder's name. */
     name: z.string().min(1),
+    /** A document definition (`createParser`, `createExtractor`): what it is to people. It runs as a workflow. */
+    documentKind: z.enum(DOCUMENT_KINDS).optional(),
     description: z.string().optional(),
     inputSchema: z.record(z.string(), z.unknown()).optional(),
     outputSchema: z.record(z.string(), z.unknown()).optional(),
@@ -193,6 +196,70 @@ export function workflowInputsOf(definition: unknown): WorkflowInputDef[] {
   const stored = (definition as { inputs?: WorkflowInputDef[] } | null | undefined)?.inputs;
   if (stored?.length || !isSdkWorkflowDefinition(definition)) return stored ?? [];
   return schemaInputsOf(sdkOrderedSchema(definition, 'inputSchema') ?? {});
+}
+
+/** What a stored definition is to people: `parser`, `extractor`, or undefined for an ordinary workflow. */
+export function documentKindOf(definition: unknown): DocumentKind | undefined {
+  return isSdkWorkflowDefinition(definition) ? definition.manifest?.documentKind : undefined;
+}
+
+/**
+ * The output an evaluation compares. An extractor answers an envelope (`data`, with its evidence beside it),
+ * and a dataset's expected output is the complete intended `data`: the evidence is never scored. Every other
+ * automation is compared whole. Project with this before scoring, and validate with
+ * {@link documentEvaluationSchema}.
+ */
+export function documentEvaluationOutput(
+  manifest: Pick<SdkWorkflowManifest, 'documentKind'>,
+  output: unknown
+): unknown {
+  if (manifest.documentKind !== 'extractor') return output;
+  return output && typeof output === 'object' && Object.hasOwn(output, 'data')
+    ? (output as { data: unknown }).data
+    : undefined;
+}
+
+/** The JSON Schema of what {@link documentEvaluationOutput} gives: for an extractor, the schema its author wrote. */
+export function documentEvaluationSchema(
+  manifest: Pick<SdkWorkflowManifest, 'documentKind' | 'outputSchema'>
+): Record<string, unknown> | undefined {
+  if (manifest.documentKind !== 'extractor') return manifest.outputSchema;
+  const properties = manifest.outputSchema?.properties as Record<string, unknown> | undefined;
+  return standaloneRefs(properties?.data) as Record<string, unknown> | undefined;
+}
+
+/** The references of the schema at `properties.data` point into the envelope; alone, the schema is its own root. */
+function standaloneRefs(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(standaloneRefs);
+  if (!schema || typeof schema !== 'object') return schema;
+  return Object.fromEntries(
+    Object.entries(schema).map(([key, value]) => [
+      key,
+      key === '$ref' && typeof value === 'string'
+        ? value.replace(/^#\/properties\/data(?=\/|$)/, '#')
+        : standaloneRefs(value),
+    ])
+  );
+}
+
+/**
+ * The verification queues a manifest's `review` steps name in writing, at any depth, with the step of each.
+ * A queue computed while the run runs is not listed: the run refuses one that is not there.
+ */
+export function queueReferences(manifest: unknown): Array<{ step: string; queue: string }> {
+  const walk = (nodes: unknown): Array<{ step: string; queue: string }> =>
+    (Array.isArray(nodes) ? nodes : []).flatMap((node) => {
+      const queue = node?.type === 'review' ? node.settings?.queue : undefined;
+      return [
+        ...(typeof queue === 'string' && !queue.includes('{{')
+          ? [{ step: String(node.id), queue }]
+          : []),
+        ...(Array.isArray(node?.groups) ? node.groups : []).flatMap((g: { nodes?: unknown }) =>
+          walk(g?.nodes)
+        ),
+      ];
+    });
+  return walk((manifest as { outline?: unknown } | null | undefined)?.outline);
 }
 
 /** The variable names an SDK workflow's steps declare (`env: [...]`), from its manifest. */

@@ -139,17 +139,24 @@ export {
   AUTOMATION_KINDS,
   AUTOMATION_KIND_NAMES,
   AUTOMATION_NAME_PATTERN,
+  DOCUMENT_ENTRIES,
   LEGACY_SOURCE_DIR,
+  QUEUE_ENTRY,
   ROOT_CONFIG_FILE,
   ROOT_CONFIG_TEMPLATE,
   automationFolder,
   automationKindOfFile,
   automationName,
   automationOfEntry,
+  definitionOfEntry,
   discoverAutomations,
+  isDefinitionSource,
   parseRootConfig,
+  queueOfEntry,
   type AutomationKind,
+  type DiscoverOptions,
   type DiscoveredAutomation,
+  type DiscoveredQueue,
   type DiscoveryDiagnostic,
   type DiscoveryResult,
   type RootConfig,
@@ -211,6 +218,15 @@ export * from './deploy-rules';
 export * from './project-branches';
 export * from './project-digest';
 export * from './pull-request-preview';
+export {
+  VERIFICATION_QUEUE_INSTRUCTIONS_MAX,
+  VerificationQueueDefinitionSchema,
+  VerificationQueueNameSchema,
+  VerificationQueueSettingsSchema,
+  VerificationQueueWebhookSchema,
+  type VerificationQueueDefinition,
+  type VerificationQueueSettings,
+} from './verification-queue';
 
 export {
   WORKFLOW_VERSION_EXACT_PATTERN,

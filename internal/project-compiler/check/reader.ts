@@ -47,6 +47,8 @@ export interface Unit {
   /** invoke: the release a workflow of another project is pinned to, from 'project/wf@^2' or `version: '^2'`. */
   version?: string;
   mode?: 'inline' | 'child';
+  /** `.parse` and `.extract`, which are invokes of a parser or an extractor. */
+  document?: 'parser' | 'extractor';
   /** branch and parallel: the inner chain `(branch) => branch.case(...)...` / `(parallel) => parallel.lane(...)...`. */
   inner?: { param: string; rootEnd: number; end: number; arrow: ts.ArrowFunction };
   /** 'code', a platform step name, or `custom:<name>` for a step made with createStep. */
@@ -92,7 +94,17 @@ export const unparen = (e: ts.Expression): ts.Expression =>
     : e;
 export const textOf = (e: ts.Expression | undefined) =>
   e && (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) ? e.text : undefined;
-const METHODS = new Set(['step', 'branch', 'if', 'forEach', 'parallel', 'invoke', 'output']);
+const METHODS = new Set([
+  'step',
+  'branch',
+  'if',
+  'forEach',
+  'parallel',
+  'invoke',
+  'parse',
+  'extract',
+  'output',
+]);
 /** What may follow the workflow's `.output(...)`: its evaluator chain (packages/automations evaluation-chain.ts). */
 const EVALUATION_METHODS = new Set(['defineEvaluator', 'defineEvalPass']);
 
@@ -370,6 +382,29 @@ export function read(source: string, file: string): Read {
             holder: object,
           })
         );
+      } else if (l.method === 'parse' || l.method === 'extract') {
+        unit.kind = 'invoke';
+        unit.document = l.method === 'parse' ? 'parser' : 'extractor';
+        const node = prop(object, unit.document);
+        const x = node ? unparen(node) : undefined;
+        const name = textOf(x);
+        const imp = x && ts.isIdentifier(x) ? importOf(sf, x.text) : undefined;
+        // The default export of a parser.ts or extractor.ts is named by its folder; any other is private.
+        const folder =
+          imp?.imported === 'default'
+            ? new RegExp(`(?:^|/)([^/]+)/${unit.document}(?:\\.[jt]s)?$`).exec(imp.from)?.[1]
+            : undefined;
+        const at = name?.indexOf('@') ?? -1;
+        unit.target =
+          folder ?? (at >= 0 ? name!.slice(0, at) : name) ?? `(private ${unit.document})`;
+        if (at >= 0) unit.version = name!.slice(at + 1);
+        unit.mode = at >= 0 ? 'child' : 'inline';
+        if (!node)
+          problems.push({
+            pos: object.getStart(sf),
+            rule: 'shape',
+            message: `.${l.method}({ id: '${unit.id}' }) needs ${unit.document}: an imported ${unit.document}, its name, or 'other-project/name@^2'.`,
+          });
       } else if (l.method === 'invoke') {
         unit.kind = 'invoke';
         const agentNode = prop(object, 'agent');

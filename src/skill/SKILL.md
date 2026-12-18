@@ -11,7 +11,8 @@ metadata:
 
 # EigenPal CLI
 
-An EigenPal project stores workflows, agents, datasets and evaluators in Git.
+An EigenPal project stores workflows, agents, parsers, extractors,
+verification queues, datasets and evaluators in Git.
 Edit, commit and push with Git. Use the CLI to check, run, evaluate, inspect
 and release automations.
 
@@ -92,6 +93,7 @@ and release automations.
 | Move a release to the next environment | `eigenpal promote <version> --to <environment>` |
 | Releases and where each is live | `eigenpal releases list` |
 | Runs waiting for a person | `eigenpal reviews list` |
+| Have people check a record | `eigenpal verification submit <queue> @record.json` |
 | Set a variable or secret | `eigenpal variables set <NAME>` |
 | Read the docs | `eigenpal docs read <topic>`, `eigenpal docs search <words>` |
 

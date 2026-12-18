@@ -35,8 +35,9 @@
  * the SDK version (`buildDigest`).
  *
  * 2.0.0: manifests carry no version number (agents record `sdkVersion` like workflows), build manifests are format 4 (EigenPal 1.1).
+ * 2.1.0: document definitions and verification queues enter the build and its digest.
  */
-export const PROJECT_COMPILER_VERSION = '2.0.0';
+export const PROJECT_COMPILER_VERSION = '2.1.0';
 
 /** The file that makes a folder a project. */
 export const PROJECT_CONFIG_FILE = 'eigenpal.config.ts';

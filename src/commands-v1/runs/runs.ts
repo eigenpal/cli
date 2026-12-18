@@ -1,3 +1,4 @@
+import { PUBLIC_AUTOMATION_KINDS } from '@eigenpal/types';
 import {
   AUTOMATION_FILTER,
   defineCommand,
@@ -31,6 +32,13 @@ export const runsList = defineCommand({
       summary: 'Only runs in this status',
     },
     {
+      name: 'kind',
+      type: 'string',
+      value: '<kind>',
+      choices: PUBLIC_AUTOMATION_KINDS,
+      summary: 'Only runs of this kind of automation',
+    },
+    {
       name: 'since',
       type: 'string',
       value: '<duration|date>',
@@ -60,7 +68,7 @@ export const runsList = defineCommand({
     'eigenpal runs list --experiment evb_41 --all',
   ],
   result: [
-    'items[]{id,automation,project,source (live, draft or preview),trigger (what started it: api, cli, eval, ...),parentRunId,status,createdAt (the order of the list),startedAt,durationMs (worked time, without queue and review waits),error{code,step,message},url}',
+    'items[]{id,automation,project,kind (workflow, agent, parser or extractor),source (live, draft or preview),trigger (what started it: api, cli, eval, ...),parentRunId,status,createdAt (the order of the list),startedAt,durationMs (worked time, without queue and review waits),error{code,step,message},url}',
     'nextCursor',
   ],
   exitCodes: { 0: 'listed', 2: 'bad filter value', 4: 'not signed in: eigenpal auth login' },
@@ -102,7 +110,11 @@ export const runsGet = defineCommand({
     5: 'no such run: eigenpal runs list',
   },
   confirm: 'read',
-  seeAlso: ['eigenpal runs logs <run>', 'eigenpal runs download <run>'],
+  seeAlso: [
+    'eigenpal runs logs <run>',
+    'eigenpal runs download <run>',
+    'eigenpal runs evidence <run>',
+  ],
   handler: (ctx) => handlers.get(ctx),
 });
 
@@ -152,6 +164,47 @@ export const runsDownload = defineCommand({
   confirm: 'read',
   seeAlso: ['eigenpal runs get <run>'],
   handler: (ctx) => handlers.download(ctx),
+});
+
+export const runsEvidence = defineCommand({
+  path: 'runs evidence',
+  sdk: { op: 'runs.evidence.get', also: ['projects.list'] },
+  lane: 'R',
+  group: 'records',
+  summary: 'Download lineage, a parsed document or a rendered PDF from a run.',
+  description:
+    'Copy the reference from the run output. Pass its artifactId and, for JSON, its sha256. The CLI checks the downloaded bytes before writing the file.',
+  args: [RUN_ARG],
+  flags: [
+    {
+      name: 'artifact-id',
+      type: 'string',
+      required: true,
+      value: '<id>',
+      summary: 'The artifactId from the evidence reference',
+    },
+    {
+      name: 'sha256',
+      type: 'string',
+      value: '<sha256>',
+      summary: 'SHA-256 from the reference (required for JSON)',
+    },
+    outFlag(),
+  ],
+  examples: [
+    'eigenpal runs evidence exec_8f2a --artifact-id "$ARTIFACT_ID" --sha256 "$SHA256" --out lineage.json',
+    'eigenpal runs evidence exec_8f2a --artifact-id "$PARSED_ID" --sha256 "$PARSED_SHA256" --out parsed.json',
+    'eigenpal runs evidence exec_8f2a --artifact-id "$PDF_ID" --out rendered.pdf',
+  ],
+  result: ['id', 'files[]{path,bytes,savedTo (absolute),sha256}'],
+  exitCodes: {
+    0: 'downloaded',
+    5: 'no such run or evidence',
+    6: 'the evidence does not match the supplied SHA-256',
+  },
+  confirm: 'read',
+  seeAlso: ['eigenpal runs get <run>', 'eigenpal verification submit <queue> <record>'],
+  handler: (ctx) => handlers.evidence(ctx),
 });
 
 export const runsCancel = defineCommand({
@@ -250,6 +303,7 @@ export const runsCommands = [
   runsGet,
   runsLogs,
   runsDownload,
+  runsEvidence,
   runsCancel,
   runsRerun,
   runsCompare,

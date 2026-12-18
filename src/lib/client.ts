@@ -19,13 +19,20 @@ export class ApiError extends Error {
   }
 
   /**
-   * The stable error code, when the server sent one (`code` on the body, or on
-   * its first issue). Branch on this, not on the message, which may be reworded.
+   * The stable error code on the body or its first issue. The module gate can
+   * answer before the route runs and uses `error.code` instead.
    */
   get code(): string | undefined {
     if (typeof this.body !== 'object' || this.body === null) return undefined;
-    const body = this.body as { code?: unknown; issues?: Array<{ code?: unknown }> };
-    const code = body.code ?? (Array.isArray(body.issues) ? body.issues[0]?.code : undefined);
+    const body = this.body as {
+      code?: unknown;
+      issues?: Array<{ code?: unknown }>;
+      error?: { code?: unknown };
+    };
+    const code =
+      body.code ??
+      (Array.isArray(body.issues) ? body.issues[0]?.code : undefined) ??
+      body.error?.code;
     return typeof code === 'string' ? code : undefined;
   }
 }
@@ -206,12 +213,13 @@ function namingUrl(url: string, err: unknown): unknown {
     : err;
 }
 
-/** `/v1/auth/check` project per key, asked at most once per process. */
-const envKeyProjects = new Map<string, Promise<KeyProject | null>>();
+/** Project scope and effective modules come from the same /v1/auth/check response. */
+type KeyAccess = { project: KeyProject | null; modules?: readonly string[] };
+const keyAccess = new Map<string, Promise<KeyAccess | null>>();
 
 /** Test hook: forget the memoized key projects. */
 export function resetEnvKeyProjectCache(): void {
-  envKeyProjects.clear();
+  keyAccess.clear();
 }
 
 /** Query parameters; a list is sent as the key repeated. */
@@ -276,30 +284,40 @@ export class ApiClient {
     }
   }
 
-  /**
-   * The project an `EIGENPAL_API_KEY` project key is for, from one memoized
-   * `/v1/auth/check`. A login caches it in the profile; an env key has no
-   * profile. Null when the key has no project or the check fails.
-   */
-  private envKeyProject(): Promise<KeyProject | null> {
-    const cacheKey = `${this.baseUrl}\n${this.apiKey}`;
-    let pending = envKeyProjects.get(cacheKey);
+  /** One lookup for this command, even if project inference already asked about the key. */
+  private access(): Promise<KeyAccess | null> {
+    const cacheKey = `${this.baseUrl}\n${this.tenantId ?? ''}\n${this.apiKey}`;
+    let pending = keyAccess.get(cacheKey);
     if (!pending) {
       pending = (async () => {
         try {
           const url = resolveRequestUrl(this.baseUrl, '/v1/auth/check');
           const res = await this.send(url, { headers: this.headers() });
           if (!res.ok) return null;
-          const body = (await res.json()) as { project?: { id?: unknown; slug?: unknown } | null };
-          const { id, slug } = body.project ?? {};
-          return typeof id === 'string' && typeof slug === 'string' ? { id, slug } : null;
+          const { project, modules } = (await res.json()) as {
+            project?: { id?: unknown; slug?: unknown } | null;
+            modules?: unknown;
+          };
+          const { id, slug } = project ?? {};
+          return {
+            project: typeof id === 'string' && typeof slug === 'string' ? { id, slug } : null,
+            modules:
+              Array.isArray(modules) && modules.every((key) => typeof key === 'string')
+                ? modules
+                : undefined,
+          };
         } catch {
           return null;
         }
       })();
-      envKeyProjects.set(cacheKey, pending);
+      keyAccess.set(cacheKey, pending);
     }
     return pending;
+  }
+
+  /** An empty list means core only. Older or unreachable servers leave availability unknown. */
+  async serverModules(): Promise<readonly string[] | undefined> {
+    return (await this.access())?.modules;
   }
 
   /**
@@ -308,7 +326,7 @@ export class ApiClient {
    * list or create projects, so commands that would ask for its own project.
    */
   async keyProject(): Promise<KeyProject | null> {
-    return this.cachedKeyProject ?? this.envKeyProject();
+    return this.cachedKeyProject ?? (await this.access())?.project ?? null;
   }
 
   private async buildUrl(path: string, params?: QueryParams, method = 'GET'): Promise<string> {
@@ -324,7 +342,7 @@ export class ApiClient {
       // Nothing about the run goes in the query string.
     } else if (!named && isProjectScopedPath(path, method)) {
       if (this.keyFromEnv) {
-        const keyProject = await this.envKeyProject();
+        const keyProject = await this.keyProject();
         if (keyProject) {
           if (this.project) assertKeyProject(keyProject, this.project, this.linkedProject);
           else this.project = keyProject.id;
@@ -337,7 +355,7 @@ export class ApiClient {
       // project costs one `/v1/auth/check`, so reads skip that lookup.
       const read = method === 'GET' || method === 'HEAD';
       const keyProject =
-        this.cachedKeyProject ?? (this.keyFromEnv && !read ? await this.envKeyProject() : null);
+        this.cachedKeyProject ?? (this.keyFromEnv && !read ? await this.keyProject() : null);
       if (keyProject) query.set('project', keyProject.id);
     }
     const qs = query.toString();
@@ -384,9 +402,14 @@ export class ApiClient {
   }
 
   async get(path: string, params?: QueryParams): Promise<unknown> {
+    return (await this.getWithHeaders(path, params)).body;
+  }
+
+  /** A normal GET plus response metadata such as the model catalog's environment. */
+  async getWithHeaders(path: string, params?: QueryParams) {
     const url = await this.buildUrl(path, params);
     const res = await this.send(url, { headers: this.headers() });
-    return this.handleResponse(res, url);
+    return { body: await this.handleResponse(res, url), headers: res.headers };
   }
 
   /**

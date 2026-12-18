@@ -71,6 +71,7 @@ A person checks and corrects `data`. The run waits until they finish. Was `contr
 | `selection` | `one of several shapes` | Which fields the person must confirm one by one. Default ({ mode: "explicit" } naming nothing): none; the person reads the whole record, corrects what is wrong and approves or rejects it. Use { mode: "all" } to make every field need a confirmation, or include, fields and confidence to pick the ones that need a person. |
 | `files` | `object` | default `{"includeRunInputs":true,"attachments":[]}`; Run input files and more files of this run for the person: `attachments` takes files steps made (`steps.sheet.file`) or their file ids. |
 | `instructions` | `string` | Free-form guidance shown above the review workspace |
+| `queue` | `string` | The verification queue of this project the task goes to, by name (the folder of its queue.ts). Its schema, selection and instructions apply where the step sets none. |
 
 ### `wait`: Wait
 

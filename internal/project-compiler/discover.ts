@@ -1,7 +1,7 @@
 /**
  * The workflows and agents of a project folder on disk, found the way the platform finds them in a Git tree
- * (`discoverAutomations` in @eigenpal/types): any `workflow.ts` or `agent.ts` anywhere, named by the folder
- * that holds it. `eigenpal check`, `build`, `types` and the server build all go through here.
+ * (`discoverAutomations` in @eigenpal/types): any `workflow.ts`, `agent.ts`, `parser.ts`, `extractor.ts` or
+ * `queue.ts` anywhere, named by the folder that holds it. `eigenpal check`, `build`, `types` and the server build all go through here.
  */
 import {
   discoverAutomations,
@@ -181,12 +181,29 @@ export async function listProjectFilesAsync(root: string): Promise<string[]> {
   return found.sort();
 }
 
-/** Every automation of the project at `root`, and what discovery refused (duplicates, root files). */
+/**
+ * The text of a project's files by project-relative path, for `discoverAutomations({ read })`: a `parser.ts`,
+ * `extractor.ts` or `queue.ts` is a definition only when its text says so.
+ */
+export const projectReader =
+  (root: string) =>
+  (path: string): string | undefined => {
+    try {
+      return readFileSync(join(root, path), 'utf8');
+    } catch {
+      return undefined;
+    }
+  };
+
+/** Every definition of the project at `root`, and what discovery refused (duplicates, root files). */
 export function discoverProject(root: string): DiscoveryResult {
-  return discoverAutomations(listProjectFiles(root));
+  return discoverAutomations(listProjectFiles(root), { read: projectReader(root) });
 }
 
-/** The automations of one kind: name to entry file (absolute), sorted by name. */
+/**
+ * The automations of one kind: name to entry file (absolute), sorted by name. Parsers and extractors run as
+ * workflows, so they are among the workflows.
+ */
 export function automationFiles(
   root: string,
   kind: AutomationKind,

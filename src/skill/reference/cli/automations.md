@@ -1,6 +1,6 @@
 # eigenpal automations
 
-The workflows and agents of a project: what is in this folder, or what is live, and what one of them takes and returns.
+The workflows, agents, parsers and extractors of a project: what is in this folder, or what is live, and what one of them takes and returns.
 
 | Command                                        | What it does                                                                      |
 | ---------------------------------------------- | --------------------------------------------------------------------------------- |
@@ -39,7 +39,7 @@ eigenpal automations list --project finance-ops --live
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ project, source, comparedWith (local: the ref state compares with, origin/main), items[]{name,kind,path,state,examples,error}, nextCursor }
+{ project, source, comparedWith (local: the ref state compares with, origin/main), items[]{name,kind (workflow, agent, parser or extractor),path,state,examples,error}, queues[]{name,path} (local: the project's verification queues, which never run), nextCursor }
 ```
 
 ### Exit codes

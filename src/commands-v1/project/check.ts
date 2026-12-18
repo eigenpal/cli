@@ -4,6 +4,7 @@ import {
   type LocalAgent,
 } from '@eigenpal/project-compiler';
 import {
+  documentEvaluationSchema,
   modelCatalogFromList,
   projectEnvironmentProblems,
   projectModelProblems,
@@ -69,6 +70,10 @@ const HINTS: Record<string, string> = {
     'Set a model the server offers in eigenpal.config.ts (models, or environments.<env>.models for one environment), or ask an admin to add it to the installation. `eigenpal models list` lists what the server offers.',
   models_unchecked:
     'Run `eigenpal check --connected` again when the server answers; `eigenpal models list` lists its models.',
+  module_disabled:
+    'Check the server and organization with `eigenpal status`. Ask an operator to enable the module or remove the dependency.',
+  modules_unchecked:
+    'Check the connection with `eigenpal status`. Older servers may omit the module list.',
   environments_unchecked:
     'Run `eigenpal check --connected` again when the server answers; `eigenpal status` shows its environments.',
   package_json: 'Fix package.json: it must be valid JSON.',
@@ -85,17 +90,23 @@ const HINTS: Record<string, string> = {
   invoke_target_not_found:
     'Fix the name of the invoked automation, or create it; `eigenpal automations list --live` lists what exists.',
   invoke_target_unnamed:
-    "Import the agent or workflow from its own agent.ts or workflow.ts in this project, or name it ('reviewer').",
+    "Import the automation from its own file (agent.ts, workflow.ts, parser.ts, extractor.ts) in this project, or name it ('reviewer').",
   variable_missing:
     'Set it with `eigenpal variables set <NAME>` (add --secret for a secret), or remove it from the workflow.',
   tests_missing: 'Add a "test" script to package.json, or leave out --tests.',
   tests_none:
     'Add a test next to the automation (`<automation>/workflow.test.ts`; `eigenpal docs read guides/typescript-workflows` shows how), or leave out --tests.',
   no_automations:
-    'Add a workflow (<name>/workflow.ts) or an agent (<name>/agent.ts) to the project folder before you push to the production branch or release: `eigenpal docs read cli/add-an-automation` shows how.',
+    'Add a workflow (<name>/workflow.ts), an agent (agent.ts), a parser (parser.ts), an extractor (extractor.ts) or a verification queue (queue.ts) to the project folder before you push to the production branch or release: `eigenpal docs read cli/add-an-automation` shows how.',
+  queue:
+    'Name a queue of this project: the name of the folder that holds its queue.ts, written as plain text.',
+  queue_invalid:
+    'Fix the queue.ts: it default-exports createQueue({ ... }) with settings only. Access, assignments and webhook addresses are set on the server, not in Git.',
+  review_queue_unknown:
+    'Set reviewQueue to the name of a folder of this project that holds a queue.ts, add that queue, or leave reviewQueue out.',
   variables_unchecked: 'Run `eigenpal variables list` to see what is set, or check again later.',
   environments_unused:
-    'Leave environments out on a server that does not promote, or ignore this: it changes nothing here.',
+    'Keep the environments for other installations or omit them if this project has no release path or named model overrides.',
   email_address_taken: 'Give each automation a unique address in triggers.email.aliases.',
   step_timeout_over_run:
     "`timeout` of createWorkflow is the longest a whole run may take. If it is meant as the limit of each step, name it `stepTimeout`; otherwise make it longer, or the step's own timeout shorter.",
@@ -133,6 +144,9 @@ function nextFor(code: string, input: { fixable?: boolean; variable?: string } =
       return [setVariableCommand(input.variable ?? '<NAME>')];
     case 'variables_unchecked':
       return ['eigenpal variables list'];
+    case 'module_disabled':
+    case 'modules_unchecked':
+      return ['eigenpal status'];
     case 'no_automations':
       return ['eigenpal docs read cli/add-an-automation'];
     default:
@@ -142,7 +156,10 @@ function nextFor(code: string, input: { fixable?: boolean; variable?: string } =
 
 export const check = defineCommand({
   path: 'check',
-  sdk: { local: 'Checks the files in this folder.', also: ['automations.get', 'variables.list'] },
+  sdk: {
+    local: 'Checks the files in this folder.',
+    also: ['auth.check', 'automations.get', 'variables.list', 'models.list', 'promotion.get'],
+  },
   lane: 'P',
   group: 'project',
   summary: 'Check the project the way the server build will. Changes nothing unless --fix.',
@@ -153,7 +170,8 @@ export const check = defineCommand({
     {
       name: 'connected',
       type: 'boolean',
-      summary: 'Also check against the server (variables, models, invoked automations)',
+      summary:
+        'Also check modules, variables, models, environments and invoked automations on the server',
     },
     { name: 'tests', type: 'boolean', summary: "Also run the project's test script" },
     { name: 'fix', type: 'boolean', summary: 'Apply the mechanical fixes and report what changed' },
@@ -167,6 +185,7 @@ export const check = defineCommand({
   result: [
     'ok',
     'automations[]',
+    "queues[] (the project's verification queues, always checked)",
     'scope',
     'errorCount',
     'warningCount',
@@ -215,6 +234,11 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
   const names = (ctx.args.automation as string[] | undefined) ?? [];
   const only = names.map((name) => {
     const found = resolveLocalAutomation(repo, name);
+    if (!found && repo.queues.some((queue) => queue.name === name))
+      throw new CliError('not_found', `${name} is a verification queue, not an automation.`, {
+        hint: 'Every check covers all queues of the project: leave the name out.',
+        next: ['eigenpal check'],
+      });
     // `check` reads the source in this folder: an id names an automation on the server, not a folder.
     if (!found && isAutomationId(name))
       throw new CliError('invalid_value', `${name} is an id, and \`check\` reads folders.`, {
@@ -255,6 +279,7 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
       {
         ok: false,
         automations: only.length ? only : repo.automations.map((a) => a.name),
+        queues: repo.queues.map((queue) => queue.name),
         scope: only.length ? 'named' : 'project',
         errorCount: 1,
         warningCount: 0,
@@ -286,16 +311,15 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
   // "No errors in all 0 automations" said nothing about what an empty project does. While nothing is
   // live, an empty build goes live with nothing to run; once something is live, EigenPal refuses it
   // and keeps the previous build live (it never retires everything at once).
-  if (!only.length && repo.automations.length === 0)
+  if (!only.length && repo.automations.length === 0 && repo.queues.length === 0)
     diagnostics.push(
       projectWarning(
         'no_automations',
-        'The project holds no workflow or agent. If nothing of it is live yet, its build goes live with nothing to run. If something is live, EigenPal refuses to put this build live and the previous build stays live.'
+        'The project holds no automation and no verification queue. If nothing of it is live yet, its build goes live with nothing to run. If something is live, EigenPal refuses to put this build live and the previous build stays live.'
       )
     );
   if (connected && signIn) diagnostics.push(...(await variableDiagnostics(repo, signIn)));
-  if (signIn) diagnostics.push(...(await environmentDiagnostics(repo.root, signIn, connected)));
-  if (signIn) diagnostics.push(...(await modelDiagnostics(repo.root, signIn, connected)));
+  if (signIn) diagnostics.push(...(await projectConfigDiagnostics(repo.root, signIn, connected)));
   diagnostics.push(...(await datasetDiagnostics(repo, agents)));
 
   const shown = only.length
@@ -310,6 +334,7 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
       ok: errors === 0,
       // The automations whose diagnostics this reports; project-wide ones (no automation) always.
       automations: only.length ? only : repo.automations.map((a) => a.name),
+      queues: repo.queues.map((queue) => queue.name),
       scope: only.length ? 'named' : 'project',
       errorCount: errors,
       warningCount: warnings,
@@ -326,7 +351,7 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
       ...(written(fixed).length
         ? commitNext(fixed)
         : errors === 0
-          ? { next: successNext(only) }
+          ? { next: successNext(only, repo.automations.length === 0 && repo.queues.length > 0) }
           : {}),
     },
     (value) => renderCheck(value as CheckDocument)
@@ -341,9 +366,10 @@ function commitNext(fixed: Array<{ file: string; message: string }>): { next?: s
 
 /**
  * After a clean check (F12): the next step of the loop. For named automations, the first one's inputs and
- * ready run command, then its eval; for the whole project, the automations to pick one from.
+ * ready run command, then its eval; for the whole project, the automations to pick one from. Queues alone run nothing: releasing is next.
  */
-function successNext(only: string[]): string[] {
+function successNext(only: string[], queuesAlone: boolean): string[] {
+  if (queuesAlone) return ['eigenpal release patch --dry-run'];
   return only.length
     ? [`eigenpal automations get ${only[0]}`, `eigenpal eval ${only[0]}`]
     : ['eigenpal automations list'];
@@ -354,6 +380,7 @@ const written = (fixed: Array<{ file: string; message: string }>) => fixed.map((
 type CheckDocument = {
   ok: boolean;
   automations: string[];
+  queues: string[];
   scope: 'named' | 'project';
   errorCount: number;
   warningCount: number;
@@ -404,65 +431,19 @@ function toDiagnostic(
   };
 }
 
-/**
- * Signed in: the environments `eigenpal.config.ts` names must be the server's, in its release order
- * from the first. A server that does not promote ignores them (a warning). Without --connected a
- * server that does not answer skips the check silently.
- */
-async function environmentDiagnostics(
-  root: string,
-  signIn: { config: CliConfig },
-  connected: boolean
-): Promise<CheckDiagnostic[]> {
-  let config: ProjectConfig;
-  try {
-    const read = readProjectConfig(readFileSync(join(root, ROOT_CONFIG_FILE), 'utf8'), {
-      strict: false,
-    });
-    if (!read.ok || !read.config.environments) return [];
-    config = read.config;
-  } catch {
-    return [];
-  }
-  const { ApiClient, ApiError } = await import('../../lib/client');
-  let path: string[];
-  try {
-    const settings = (await new ApiClient(signIn.config).get('/v1/promotion')) as {
-      path?: Array<{ name: string }>;
-    };
-    path = (settings.path ?? []).map((env) => env.name);
-  } catch (error) {
-    if (error instanceof ApiError && error.code === 'promotion_disabled')
-      return [
-        projectWarning(
-          'environments_unused',
-          'This server does not promote, so environments in eigenpal.config.ts are not used here: the project runs on its tracked branch.',
-          ROOT_CONFIG_FILE
-        ),
-      ];
-    if (!connected) return [];
-    const why = error instanceof Error ? ` (${error.message})` : '';
-    return [
-      projectWarning(
-        'environments_unchecked',
-        `The server did not list its environments${why}, so environments in eigenpal.config.ts were not checked.`,
-        ROOT_CONFIG_FILE
-      ),
-    ];
-  }
-  return projectEnvironmentProblems(config, { environments: path }).map((message) => ({
-    ...projectWarning('environments_invalid', message, ROOT_CONFIG_FILE),
-    severity: 'error' as const,
-  }));
+interface CatalogModel {
+  id: string;
+  kind: string;
+  aliases?: string[];
+  available?: boolean;
 }
 
 /**
- * Signed in: the models eigenpal.config.ts pins (`models`, and `environments.<env>.models` of the server's
- * environment) must be ones the server offers, for their role. A pin never falls back, so a missing one
- * fails the build, the promotion and the run there; check says so first. The server's public catalog
- * tells LLMs from OCR models; its build checks the exact roles (judge, agents).
+ * A standalone installation can apply its named model overrides without a release path.
+ * Older servers report the local name only through the path, so share that lookup with
+ * the release checks. Without --connected a server that does not answer skips the check.
  */
-export async function modelDiagnostics(
+async function projectConfigDiagnostics(
   root: string,
   signIn: { config: CliConfig },
   connected: boolean
@@ -480,29 +461,79 @@ export async function modelDiagnostics(
   const pins =
     config.models ||
     Object.values(config.environments ?? {}).some((environment) => environment.models);
-  if (!pins) return [];
-  const { ApiClient } = await import('../../lib/client');
+  if (!pins && !config.environments) return [];
+  const { ApiClient, ApiError } = await import('../../lib/client');
   const client = new ApiClient(signIn.config);
-  let models: Array<{ id: string; kind: string; aliases?: string[]; available?: boolean }>;
+  const diagnostics: CheckDiagnostic[] = [];
+  let models: CatalogModel[] | undefined;
   let environment: string | null = null;
+  let standalone = false;
+  // The headers identify standalone deployments even for Git-only environments.
+  // Old servers may lack this endpoint. Their promotion settings are still useful.
   try {
-    const body = (await client.get('/v1/models')) as { data?: typeof models };
-    models = body.data ?? [];
-    environment = await client
-      .get('/v1/promotion')
-      .then((settings) => (settings as { environment?: string }).environment ?? null)
-      .catch(() => null);
+    const { body, headers } = await client.getWithHeaders('/v1/models');
+    if (pins) models = (body as { data?: CatalogModel[] }).data ?? [];
+    environment = headers.get('X-Eigenpal-Environment');
+    standalone = headers.get('X-Eigenpal-Promotion') === 'disabled';
   } catch (error) {
-    if (!connected) return [];
-    const why = error instanceof Error ? ` (${error.message})` : '';
-    return [
-      projectWarning(
-        'models_unchecked',
-        `The server did not list its models${why}, so the models in eigenpal.config.ts were not checked.`,
-        ROOT_CONFIG_FILE
-      ),
-    ];
+    if (pins && connected) {
+      const why = error instanceof Error ? ` (${error.message})` : '';
+      diagnostics.push(
+        projectWarning(
+          'models_unchecked',
+          `The server did not list its models${why}, so the models in eigenpal.config.ts were not checked.`,
+          ROOT_CONFIG_FILE
+        )
+      );
+    }
   }
+  if (config.environments && !standalone) {
+    try {
+      const settings = (await client.get('/v1/promotion')) as {
+        environment?: string;
+        path?: Array<{ name: string }>;
+      };
+      environment ??= settings.environment ?? null;
+      const environments = (settings.path ?? []).map((env) => env.name);
+      for (const message of projectEnvironmentProblems(config, { environments }))
+        diagnostics.push({
+          ...projectWarning('environments_invalid', message, ROOT_CONFIG_FILE),
+          severity: 'error',
+        });
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'promotion_disabled') standalone = true;
+      else if (connected) {
+        const why = error instanceof Error ? ` (${error.message})` : '';
+        diagnostics.push(
+          projectWarning(
+            'environments_unchecked',
+            `The server did not list its environments${why}, so environments in eigenpal.config.ts were not checked.`,
+            ROOT_CONFIG_FILE
+          )
+        );
+      }
+    }
+  }
+  if (config.environments && standalone && !environment)
+    diagnostics.push(
+      projectWarning(
+        'environments_unused',
+        pins
+          ? 'This installation follows the tracked branch and reported no environment name for model overrides.'
+          : 'This installation follows the tracked branch and does not use a release path.',
+        ROOT_CONFIG_FILE
+      )
+    );
+  if (models) diagnostics.push(...modelDiagnostics(config, environment, models));
+  return diagnostics;
+}
+
+/** The public catalog tells LLMs from OCR models. Server builds also check the exact roles. */
+function modelDiagnostics(
+  config: ProjectConfig,
+  environment: string | null,
+  models: CatalogModel[]
+): CheckDiagnostic[] {
   const catalog = modelCatalogFromList({
     models: models
       .filter((model) => model.available !== false)
@@ -594,17 +625,23 @@ async function datasetDiagnostics(
   const out: CheckDiagnostic[] = [];
   for (const automation of withData) {
     const agent = agents.get(automation.name);
+    const manifest = build.manifests.get(automation.name);
     const compiled =
-      automation.kind === 'workflow'
-        ? build.manifests.get(automation.name)
-        : agent && agentDetails(automation, agent);
+      automation.kind === 'workflow' ? manifest : agent && agentDetails(automation, agent);
     for (const item of checks) {
       const found = await item.check({
         root: repo.root,
         automation,
         examples: datasetExamples(repo.root, automation),
         inputSchema: compiled?.inputSchema,
-        outputSchema: compiled?.outputSchema,
+        // An extractor's examples hold the extracted data alone, never the envelope around it.
+        outputSchema:
+          automation.documentKind && manifest
+            ? documentEvaluationSchema({
+                documentKind: automation.documentKind,
+                outputSchema: manifest.outputSchema as Record<string, unknown> | undefined,
+              })
+            : compiled?.outputSchema,
         evaluation: compiled?.evaluation,
       });
       for (const d of found)
@@ -656,6 +693,15 @@ async function applyFixes(
   return fixed;
 }
 
+/** "3 automations", "1 verification queue" or both. */
+function counted({ automations, queues }: CheckDocument): string {
+  const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+  const held = queues.length ? count(queues.length, 'verification queue') : '';
+  return automations.length || !held
+    ? `${count(automations.length, 'automation')}${held ? ` and ${held}` : ''}`
+    : held;
+}
+
 function renderCheck(doc: CheckDocument): string {
   const lines: string[] = [];
   for (const fix of doc.fixed) lines.push(`${pc.green('✓')} ${fix.file}: ${fix.message}`);
@@ -687,7 +733,7 @@ function renderCheck(doc: CheckDocument): string {
       ? `${doc.automations.filter((name) => !notChecked.includes(name)).join(', ') || 'none of the named automations'} and the project-wide checks`
       : notChecked.length
         ? `${checked} of the ${doc.automations.length} automations of the project`
-        : `all ${doc.automations.length} automation${doc.automations.length === 1 ? '' : 's'} of the project`;
+        : `all ${counted(doc)} of the project`;
   const unchecked = notChecked.length ? ` Not checked: ${notChecked.join(', ')} (see above).` : '';
   lines.push(
     doc.ok

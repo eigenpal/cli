@@ -8,6 +8,7 @@ Runs of automations: list them, read one, follow its log, download its files, ca
 | `eigenpal runs get <run>`                                      | A run: its status, output, error and a step summary.                                                 |
 | `eigenpal runs logs <run>`                                     | Print the log of a run, as text (or JSON lines with --out).                                          |
 | `eigenpal runs download <run> [path...]`                       | Download the output files of a run (all of them without paths), or an input file by its input/ path. |
+| `eigenpal runs evidence <run>`                                 | Download lineage, a parsed document or a rendered PDF from a run.                                    |
 | `eigenpal runs cancel <run>`                                   | Cancel a queued, running or waiting run.                                                             |
 | `eigenpal runs rerun <run>[@<version\|range\|live\|original>]` | Run the same input again, on what is live or another version.                                        |
 | `eigenpal runs compare <run> <other-run>`                      | Compare the outputs and steps of two runs.                                                           |
@@ -37,6 +38,7 @@ eigenpal runs list --experiment evb_41 --all
 | -------------------------- | ----------------------------------------------------- |
 | `--automation <name\|id>`  | Only this automation, by name or id                   |
 | `--status <status>`        | Only runs in this status                              |
+| `--kind <kind>`            | Only runs of this kind of automation                  |
 | `--since <duration\|date>` | Started after: 2h, 7d or an ISO date                  |
 | `--until <date>`           | Started before this ISO date                          |
 | `--tag <tag>`              | Only runs with this tag (repeatable: any of the tags) |
@@ -51,7 +53,7 @@ eigenpal runs list --experiment evb_41 --all
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ items[]{id,automation,project,source (live, draft or preview),trigger (what started it: api, cli, eval, ...),parentRunId,status,createdAt (the order of the list),startedAt,durationMs (worked time, without queue and review waits),error{code,step,message},url}, nextCursor }
+{ items[]{id,automation,project,kind (workflow, agent, parser or extractor),source (live, draft or preview),trigger (what started it: api, cli, eval, ...),parentRunId,status,createdAt (the order of the list),startedAt,durationMs (worked time, without queue and review waits),error{code,step,message},url}, nextCursor }
 ```
 
 ### Exit codes
@@ -117,7 +119,7 @@ JSON with `--json`, automatic when stdout is not a terminal:
 
 Reads only; never asks.
 
-See also: `eigenpal runs logs <run>`, `eigenpal runs download <run>`.
+See also: `eigenpal runs logs <run>`, `eigenpal runs download <run>`, `eigenpal runs evidence <run>`.
 
 ## eigenpal runs logs
 
@@ -217,6 +219,58 @@ JSON with `--json`, automatic when stdout is not a terminal:
 Reads only; never asks.
 
 See also: `eigenpal runs get <run>`.
+
+## eigenpal runs evidence
+
+Download lineage, a parsed document or a rendered PDF from a run.
+
+Copy the reference from the run output. Pass its artifactId and, for JSON, its sha256. The CLI checks the downloaded bytes before writing the file.
+
+```text
+eigenpal runs evidence <run>
+```
+
+### Examples
+
+```bash
+eigenpal runs evidence exec_8f2a --artifact-id "$ARTIFACT_ID" --sha256 "$SHA256" --out lineage.json
+eigenpal runs evidence exec_8f2a --artifact-id "$PARSED_ID" --sha256 "$PARSED_SHA256" --out parsed.json
+eigenpal runs evidence exec_8f2a --artifact-id "$PDF_ID" --out rendered.pdf
+```
+
+### Arguments
+
+| Argument | Meaning                      |
+| -------- | ---------------------------- |
+| `run`    | Run id (run\_...) (required) |
+
+### Flags
+
+| Flag                 | Meaning                                           |
+| -------------------- | ------------------------------------------------- |
+| `--artifact-id <id>` | The artifactId from the evidence reference        |
+| `--sha256 <sha256>`  | SHA-256 from the reference (required for JSON)    |
+| `--out <path>`       | Where to write: a file, a folder, or - for stdout |
+
+### Output
+
+JSON with `--json`, automatic when stdout is not a terminal:
+
+```text
+{ id, files[]{path,bytes,savedTo (absolute),sha256} }
+```
+
+### Exit codes
+
+| Code | Meaning                                          |
+| ---- | ------------------------------------------------ |
+| 0    | downloaded                                       |
+| 5    | no such run or evidence                          |
+| 6    | the evidence does not match the supplied SHA-256 |
+
+Reads only; never asks.
+
+See also: `eigenpal runs get <run>`, `eigenpal verification submit <queue> <record>`.
 
 ## eigenpal runs cancel
 

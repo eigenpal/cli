@@ -18,7 +18,13 @@ import {
 } from '../../kernel';
 import { isServerUnavailable, type ApiClient } from '../../lib/client';
 import { git, gitText } from '../../lib/git';
-import { automationState, removedAutomations } from '../../lib/local-automations';
+import {
+  automationState,
+  discoverAtRef,
+  localBaselineRef,
+  publicKind,
+  removedAutomations,
+} from '../../lib/local-automations';
 import { discoverRepo } from '../../lib/repo';
 import { localGitState } from './lib/git-state';
 import {
@@ -321,16 +327,25 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
       ? await sourceAutomations(resolved.root)
       : null;
   const automations = planned.automations ?? fromSource;
+  // A project may hold verification queues alone: nothing runs, but its build is not empty.
+  const local =
+    planned.queues == null && fromBranch && resolved.root
+      ? await discoverRepo(resolved.root).catch(() => null)
+      : null;
+  const queues = planned.queues ?? local?.queues.map((queue) => queue.name) ?? null;
+  const queueChanges =
+    planned.queueChanges ??
+    (local && resolved.root ? await sourceQueueChanges(resolved.root, local.queues) : undefined);
   const offline = (automations ?? []).filter((a) => a.removed).map((a) => a.name);
   const held = (automations ?? []).filter((a) => !a.removed);
   // An empty build never retires everything that is live: the server refuses to put it live and
   // keeps the previous build, so such a release merges and then waits for a build that never goes live.
-  if (automations && !held.length && fromBranch && !already)
+  if (automations && !held.length && fromBranch && !already && !queues?.length)
     warning(
       'release_holds_no_automations',
       offline.length
-        ? `${fromBranch} holds no workflow or agent. EigenPal does not put a build with none live while ${listNames(offline)} ${offline.length === 1 ? 'is' : 'are'} live, so the release would merge it and then wait for a build that never goes live (the live build stays). Keep at least one workflow or agent before you release.`
-        : `${fromBranch} holds no workflow or agent: once it is live nothing runs. Add one (or keep the starter) before you release.`
+        ? `${fromBranch} holds nothing that runs. EigenPal does not put a build with none live while ${listNames(offline)} ${offline.length === 1 ? 'is' : 'are'} live, so the release would merge it and then wait for a build that never goes live (the live build stays). Keep at least one automation before you release.`
+        : `${fromBranch} holds no automation and no verification queue: once it is live nothing runs. Add one (or keep the starter) before you release.`
     );
   else if (offline.length && fromBranch && !already)
     warning(
@@ -369,6 +384,9 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
       // Each marked `changed` against the newest release, and `removed` when it is live now and the
       // release takes it out; from this clone's source while the branch head is not built yet.
       automations: automations ?? null,
+      // The verification queues of this clone's source; null where there is none to read.
+      queues,
+      ...(queueChanges?.length ? { queueChanges } : {}),
       automationsFrom: planned.automations ? 'build' : fromSource ? 'source' : null,
       // Why a field is still null: a person reads these words instead of a bare "-".
       pending: present({
@@ -398,6 +416,7 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
     [
       'automations',
       'automationsFrom',
+      'queues',
       'tag',
       'commit',
       'buildId',
@@ -619,6 +638,8 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
         request: answer.request,
         check: answer.check,
         notes: released?.notes ?? notes,
+        ...(answer.queueChanges ? { queueChanges: answer.queueChanges } : {}),
+        ...(answer.queues ? { queues: answer.queues } : {}),
         automations: answer.automations ?? [],
         note: liveNote,
         url,
@@ -648,7 +669,7 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
  * to use instead: an eval of the branch preview before releasing (dogfood R7 #11).
  */
 function mergesFirst(branch: string, automations: GateAutomations): string {
-  return `It builds the branch head first and merges only when that build passes (compile, type check, the \`eigenpal check\` rules); it does not wait for evals and goes live before any eval scores it (to see scores first, run ${evalCommands(automations, branch)} before releasing)`;
+  return `It builds the branch head first and merges only when that build passes (compile, type check, the \`eigenpal check\` rules); it does not wait for evals and goes live before any eval scores it${nothingRuns(automations) ? '' : ` (to see scores first, run ${evalCommands(automations, branch)} before releasing)`}`;
 }
 
 type GateAutomations = ReadonlyArray<{
@@ -660,6 +681,11 @@ type GateAutomations = ReadonlyArray<{
 
 /** How many eval commands a hint names before it says "and N more". */
 const GATE_COMMANDS = 3;
+
+/** Known to hold nothing that runs (a project of verification queues): there is nothing to eval. */
+function nothingRuns(automations: GateAutomations): boolean {
+  return automations !== null && !automations.some((a) => !a.removed);
+}
 
 /**
  * The automations the release changes, for the eval commands that score them first: workflows before
@@ -738,6 +764,23 @@ function listNames(names: string[]): string {
     : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
+/** Before a branch has a build, compare queue folders with the fetched tracked branch. */
+async function sourceQueueChanges(root: string, queues: Array<{ name: string; dir: string }>) {
+  const ref = localBaselineRef(root);
+  const baseline = await discoverAtRef(root, ref).catch(() => null);
+  if (!baseline) return undefined;
+  const previous = new Map(baseline.queues.map((queue) => [queue.name, queue.dir]));
+  const changes: NonNullable<ReleaseAnswer['queueChanges']> = [];
+  for (const { name, dir } of queues) {
+    if (!previous.has(name)) changes.push({ name, change: 'added' });
+    else if (previous.get(name) !== dir || !git(root, ['diff', '--quiet', ref, '--', dir]).ok)
+      changes.push({ name, change: 'modified' });
+    previous.delete(name);
+  }
+  for (const name of previous.keys()) changes.push({ name, change: 'deleted' });
+  return changes.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /**
  * What the branch holds, from this clone's source: every workflow and agent, `changed` against the
  * tracked branch as fetched here, then those the tracked branch has and the branch removed. Null when
@@ -745,21 +788,21 @@ function listNames(names: string[]): string {
  */
 async function sourceAutomations(root: string): Promise<ReleaseAnswer['automations'] | null> {
   try {
-    const { automations, diagnostics } = await discoverRepo(root);
-    const repo = { root, automations, diagnostics };
+    const repo = { root, ...(await discoverRepo(root)) };
+    const { automations } = repo;
     // `new` against the tracked branch reads as added, as the server's plan says it (dogfood R7 #36).
     const held = automations.map((a) => {
       const state = automationState(root, a);
       return {
         name: a.name,
-        kind: a.kind,
+        kind: publicKind(a),
         changed: state !== 'unchanged',
         ...(state === 'new' ? { added: true } : {}),
       };
     });
     const removed = (await removedAutomations(repo)).map((a) => ({
       name: a.name,
-      kind: a.kind,
+      kind: publicKind(a),
       changed: true,
       removed: true,
     }));

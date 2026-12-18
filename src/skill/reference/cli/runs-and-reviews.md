@@ -63,3 +63,21 @@ eigenpal reviews reject <task> --reason "Wrong supplier" --yes
 
 Approve or reject only when the user asked. `reviews` is this queue of paused runs; `datasets reviews` is a person
 checking dataset examples (`eigenpal docs read cli/datasets-and-evaluators`). They are different things.
+
+## Verification queues
+
+A project's `queue.ts` defines a queue where people check records: those a review step sends
+(`queue: 'invoice-checks'`), those of an agent with `reviewQueue`, and those you submit. No run has to wait.
+
+```bash
+eigenpal verification queues list
+eigenpal verification submit invoice-checks @record.json --file invoice=./invoice.pdf
+eigenpal verification submit-run invoice-checks <run>      # the output of a finished run
+eigenpal verification get <task> --wait --timeout 2h       # result.data: the corrected record
+eigenpal verification evidence <task> result --out ./evidence/
+```
+
+A record is `{"data": {...}}`, with optional evidence in `fields` by JSON pointer; the output of an extractor fits as
+it is. Submitting again with the same `--idempotency-key` and record returns the same task. You can pull only what
+your own account submitted. Deciding, assigning a task and giving people access to a queue need a person signed in to
+Studio, never an API key: open the `url` of the queue or the task.
