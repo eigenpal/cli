@@ -1,5 +1,11 @@
 # @eigenpal/cli
 
+## 1.2.2
+
+### Patch Changes
+
+- 4840600: The bundled docs say that on a multi-tenant installation every organization has the anonymizer and the document reading playground once the deployment offers them, unless an operator switches one off.
+
 ## 1.2.1
 
 ### Minor Changes

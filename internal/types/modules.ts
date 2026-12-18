@@ -8,6 +8,13 @@ export interface ModuleDefinition {
   label: string;
   /** Existing features stay available on upgrade. New opt-in features need an operator grant. */
   defaultOn: boolean;
+  /**
+   * What a hosted organization gets once the deployment offers the module,
+   * when no operator decided otherwise. Defaults to `defaultOn`. The tools set
+   * it, so listing them in `EIGENPAL_MODULES` is enough; Process Discovery
+   * keeps needing a grant per organization.
+   */
+  organizationDefaultOn?: boolean;
   /** The module requires an inference provider, even when used on its own. */
   requiresModels?: boolean;
   pages?: readonly string[];
@@ -136,6 +143,7 @@ export const MODULES = {
     // `/api/anonymize/*` (the per-run Anonymize dialog) is not part of this module.
     label: 'Document anonymizer',
     defaultOn: false,
+    organizationDefaultOn: true,
     requiresModels: true,
     pages: ['/tools/anonymize'],
     api: ['/api/v1/tools/anonymize'],
@@ -160,6 +168,7 @@ export const MODULES = {
   playground: {
     label: 'Document reading playground',
     defaultOn: false,
+    organizationDefaultOn: true,
     requiresModels: true,
     pages: ['/tools/playground'],
     api: ['/api/tools/playground'],
@@ -187,6 +196,12 @@ export function isTenantModule(value: string): value is TenantModule {
 }
 
 export const DEFAULT_MODULES = TENANT_MODULES.filter((key) => MODULES[key].defaultOn);
+
+/** Whether a hosted organization has a deployed module when no operator overrode it. */
+export function organizationDefault(key: TenantModule): boolean {
+  const definition: ModuleDefinition = MODULES[key];
+  return definition.organizationDefaultOn ?? definition.defaultOn;
+}
 
 export type ModuleEnvironment = {
   EIGENPAL_MODULES?: string;
