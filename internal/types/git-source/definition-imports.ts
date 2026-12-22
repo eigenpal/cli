@@ -63,8 +63,7 @@ export function definitionPlainImports(source: string): Set<string> {
 
 function assetMode(node: {
   attributes?:
-    | { key: { type: string; name?: string; value?: string }; value: { value: string } }[]
-    | null;
+    { key: { type: string; name?: string; value?: string }; value: { value: string } }[] | null;
 }): 'text' | 'bytes' | undefined {
   const mode = node.attributes?.find(
     (attribute) =>
@@ -108,8 +107,7 @@ export function untagDefinitionImport(specifier: string): {
 
 /** Source modules are UTF-8; explicit byte imports preserve arbitrary file formats. */
 export type CapturedSourceFile =
-  | string
-  | { encoding: 'base64'; content: string; executable?: boolean };
+  string | { encoding: 'base64'; content: string; executable?: boolean };
 export function sourceFileText(file: CapturedSourceFile): string {
   return typeof file === 'string'
     ? file

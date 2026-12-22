@@ -58,8 +58,8 @@ function ipv4Span(entry: string): [number, number] | undefined {
   return [lo, lo + size - 1];
 }
 
-const PRIVATE_SPANS = PRIVATE_IPV4_RANGES.map(
-  ([network, prefix]) => ipv4Span(`${network}/${prefix}`)!
+const PRIVATE_SPANS = PRIVATE_IPV4_RANGES.map(([network, prefix]) =>
+  ipv4Span(`${network}/${prefix}`)!
 );
 
 /** True when an IPv4 address or CIDR reaches any private, loopback, link-local or reserved address. */

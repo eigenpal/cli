@@ -1,5 +1,14 @@
 # @eigenpal/cli
 
+## 1.2.3
+
+### Patch Changes
+
+- 00b6d0c: The CLI installation guide explains how to connect Amazon Bedrock models through an OpenAI-compatible gateway. Self-hosted installations now report a configuration error if a model uses an unsupported direct Bedrock connection.
+- 8020bf2: Commands that wait (`eigenpal run`, `eval`, `release`, `runs get --wait` and others) no longer give up when the server limits the request rate while they follow what they wait for. They ask again after the time the server names, up to `--timeout`. Before, `eigenpal run` ended with `outcome_unknown` although the run went on.
+- 43b38b5: When `eigenpal init` is stopped after it created the project (a rate limit, for example), the error now names the project it left on the server and the command that finishes it. A rate limit is reported as `rate_limited` instead of `server_error`.
+- dec23ab: `eigenpal webhooks rotate --dry-run` no longer creates a secret URL or bearer secret when the automation has none yet. It now shows the plan and changes nothing, as it already did when replacing one.
+
 ## 1.2.2
 
 ### Patch Changes

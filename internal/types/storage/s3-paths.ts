@@ -469,8 +469,7 @@ type TemplateParts<Template extends string> = Template extends `${infer Head}/${
   : [TemplatePart<Template>];
 
 type S3PathTemplateInputFor<Node extends PathNode> =
-  | S3PathTemplates<Node>
-  | `${S3PathTemplates<Node>}/`;
+  S3PathTemplates<Node> | `${S3PathTemplates<Node>}/`;
 type S3PathTemplateNodeFor<
   Node extends PathNode,
   Template extends S3PathTemplateInputFor<Node>,

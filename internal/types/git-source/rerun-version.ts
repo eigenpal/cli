@@ -11,9 +11,7 @@ export const RERUN_ORIGINAL_VERSION = 'original' as const;
 export type RerunVersionKind = 'live' | 'original' | 'explicit';
 
 export type ParsedRerunVersion =
-  | { kind: 'live' }
-  | { kind: 'original' }
-  | { kind: 'explicit'; value: string };
+  { kind: 'live' } | { kind: 'original' } | { kind: 'explicit'; value: string };
 
 export type AgentRunSourceProvenance = {
   requestedSourceRef?: string | null;

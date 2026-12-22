@@ -141,10 +141,13 @@ export async function rotateWebhook(ctx: HandlerContext): Promise<void> {
   const label = kind === 'url' ? 'secret URL' : 'bearer secret';
   const before = await readStatus(t);
   const exists = kind === 'url' ? before.url : before.bearer;
+  // Creating the first one replaces nothing, so it skips the prompt; --dry-run still only prints the plan.
   if (
-    exists &&
+    (exists || ctx.flags.dryRun === true) &&
     !(await confirm(ctx, {
-      summary: `Rotate the ${label} of ${t.name}: the current one stops working at once`,
+      summary: exists
+        ? `Rotate the ${label} of ${t.name}: the current one stops working at once`
+        : `Create the ${label} of ${t.name}`,
       automation: t.name,
       kind,
     }))

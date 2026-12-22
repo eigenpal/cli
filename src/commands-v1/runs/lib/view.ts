@@ -172,9 +172,10 @@ function runError(value: unknown, steps: Obj[] = []): Obj | null {
   const depth = (step: Obj) => pathParts(str(step.name) ?? '').length;
   const failed = steps
     .filter((step) => stepState(step.state) === 'failed')
-    .reduce<
-      Obj | undefined
-    >((deepest, step) => (!deepest || depth(step) > depth(deepest) ? step : deepest), undefined);
+    .reduce<Obj | undefined>(
+      (deepest, step) => (!deepest || depth(step) > depth(deepest) ? step : deepest),
+      undefined
+    );
   const failedName = failed ? str(failed.name) : null;
   const named = str(error.step);
   const step = named ?? failedName;
@@ -1280,10 +1281,7 @@ export function experimentSummary(c: {
  */
 /** Why an eval graded nothing; `no examples at <ref>` for a branch preview or a release. */
 export type NothingCheckedWhy =
-  | 'no evaluator'
-  | 'no examples'
-  | 'no live examples'
-  | `no examples at ${string}`;
+  'no evaluator' | 'no examples' | 'no live examples' | `no examples at ${string}`;
 
 export function nothingChecked(automation: string | null, why: NothingCheckedWhy): string {
   return `Nothing was checked: ${automation ?? 'the automation'} has ${why}`;

@@ -94,10 +94,7 @@ const IDENTITY_VALUE_NOT_SCALAR = '(identity value must be a JSON scalar)';
 const DUPLICATE_IDENTITY = '(duplicate identity)';
 
 type IdentityAtom =
-  | readonly ['s', string]
-  | readonly ['n', number]
-  | readonly ['b', boolean]
-  | readonly ['z'];
+  readonly ['s', string] | readonly ['n', number] | readonly ['b', boolean] | readonly ['z'];
 
 export function normalizeExactDiffMatchBy(matchBy: string | readonly string[]): string[] {
   return (Array.isArray(matchBy) ? [...matchBy] : [matchBy]).map((path) => path.trim());

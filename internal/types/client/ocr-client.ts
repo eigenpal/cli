@@ -18,7 +18,8 @@ export type { BoundingRegion, CoordinateUnit, Point };
  */
 export interface OCRWord {
   text: string;
-  confidence: number;
+  /** Recognition score in [0, 1]; absent when the provider did not score the word. */
+  confidence?: number;
   boundingRegion?: BoundingRegion;
 }
 

@@ -459,8 +459,7 @@ const ONE_ONE = '1.1.0';
 /** The range a project asks for, in package.json, wherever it lists the SDK. */
 function sdkRange(packageJson: string): string | undefined {
   const parsed = parseJson(packageJson) as
-    | Record<string, Record<string, string> | undefined>
-    | undefined;
+    Record<string, Record<string, string> | undefined> | undefined;
   for (const section of ['dependencies', 'devDependencies', 'peerDependencies']) {
     const range = parsed?.[section]?.[SDK];
     if (typeof range === 'string') return range;

@@ -29,9 +29,7 @@ export interface ExpectedDocumentsValueRecord {
   [key: string]: ExpectedDocumentRef | ExpectedDocumentsValueArray | ExpectedDocumentsValueRecord;
 }
 export type ExpectedDocumentsValue =
-  | ExpectedDocumentRef
-  | ExpectedDocumentsValueArray
-  | ExpectedDocumentsValueRecord;
+  ExpectedDocumentRef | ExpectedDocumentsValueArray | ExpectedDocumentsValueRecord;
 
 /**
  * Schema for expectedDocuments values (ref, array of same, or nested record).

@@ -113,8 +113,7 @@ export function constOf(
   sf: ts.SourceFile,
   name: string
 ):
-  | { decl: ts.VariableDeclaration; statement: ts.VariableStatement; exported: boolean }
-  | undefined {
+  { decl: ts.VariableDeclaration; statement: ts.VariableStatement; exported: boolean } | undefined {
   for (const s of sf.statements)
     if (ts.isVariableStatement(s))
       for (const d of s.declarationList.declarations)

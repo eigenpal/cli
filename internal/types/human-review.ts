@@ -1279,14 +1279,12 @@ export function applyHumanReviewEdits(
     }
     const segments = decodeHumanReviewJsonPointer(pointer);
     const original = valueAtHumanReviewPointer(machineData, pointer);
-    if (
-      !(
-        original === null ||
-        typeof original === 'string' ||
-        typeof original === 'number' ||
-        typeof original === 'boolean'
-      )
-    ) {
+    if (!(
+      original === null ||
+      typeof original === 'string' ||
+      typeof original === 'number' ||
+      typeof original === 'boolean'
+    )) {
       throw new Error(`JSON Pointer "${pointer}" does not reference a scalar field`);
     }
     // Dataset review has no effective schema to validate against — the

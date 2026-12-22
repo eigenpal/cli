@@ -47,23 +47,10 @@ import type { HandlerContext } from './types';
 export { HOSTED_BASE_URL };
 
 export type SignInSource =
-  | 'base-url'
-  | 'profile-flag'
-  | 'env'
-  | 'env-key'
-  | 'env-profile'
-  | 'link'
-  | 'active';
+  'base-url' | 'profile-flag' | 'env' | 'env-key' | 'env-profile' | 'link' | 'active';
 
 export type ProjectSource =
-  | 'flag'
-  | 'env'
-  | 'link'
-  | 'origin'
-  | 'repository'
-  | 'key'
-  | 'only'
-  | null;
+  'flag' | 'env' | 'link' | 'origin' | 'repository' | 'key' | 'only' | null;
 
 export interface ResolvedProject {
   /** What the API accepts: the id when known, else the slug. */

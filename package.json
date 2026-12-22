@@ -1,6 +1,6 @@
 {
   "name": "@eigenpal/cli",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "EigenPal CLI: check, run, evaluate and release document workflows and agents from your terminal. Agent-ready.",
   "keywords": [
     "eigenpal",
@@ -70,7 +70,7 @@
     "picocolors": "^1.1.1",
     "pizzip": "^3.3.0",
     "prettier": "^3.8.1",
-    "semver": "7.8.5",
+    "semver": "7.8.6",
     "sucrase": "3.35.1",
     "typescript": "^7.0.2",
     "typescript-api": "npm:typescript@6.0.3",

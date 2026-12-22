@@ -101,8 +101,7 @@ export function buildModuleProblems(
   for (const item of build.manifest.automations) {
     const file = build.files[item.file];
     let manifest:
-      | { definition?: CompiledDeclarations; outline?: unknown; steps?: unknown }
-      | undefined;
+      { definition?: CompiledDeclarations; outline?: unknown; steps?: unknown } | undefined;
     try {
       if (file) manifest = JSON.parse(file);
     } catch {

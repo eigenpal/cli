@@ -49,12 +49,23 @@ export type ProjectRemoteResult =
        * makes `init` exit non-zero.
        */
       attempted: boolean;
-      /** Set when the project exists but the push did not go through. */
+      /** Set when the project exists but setting up its repository or the push did not go through. */
       project?: Project;
+      /** True when this run created `project`; false when it found one already there. */
+      createdProject?: boolean;
+      /**
+       * Where it stopped: `api` while finding or creating the project and reading its repository,
+       * `git` in the Git steps after that (commit, origin, push).
+       */
+      stage?: 'api' | 'git';
       /** Signing in (again) is the fix: signed out, or the key was refused. */
       signIn?: boolean;
       /** The server refused the create (409) for a reason of its own, in `reason`. */
       conflict?: boolean;
+      /** The server limited the request rate (429): the same command works in a moment. */
+      rateLimited?: boolean;
+      /** Seconds the server asked to wait (its `Retry-After`), with `rateLimited`. */
+      retryAfterSeconds?: number;
     };
 
 /** A project slug from an init name: lowercase letters, digits and single hyphens. */
@@ -219,8 +230,8 @@ export async function createProjectRemote(input: {
     return { ok: false, attempted: true, reason: `"${name}" gives no usable project name.` };
 
   const client = new ApiClient(config);
-  let project: Project;
-  let existing: boolean;
+  let project: Project | undefined;
+  let existing = false;
   let remoteUrl: string;
   let gitRepositoryPath: string;
   try {
@@ -238,13 +249,20 @@ export async function createProjectRemote(input: {
       reason: apiMessage(error, config.baseUrl),
       signIn: error instanceof ApiError && error.status === 401,
       conflict: error instanceof ApiError && error.status === 409,
+      rateLimited: error instanceof ApiError && error.status === 429,
+      retryAfterSeconds: error instanceof ApiError ? error.retryAfterSeconds : undefined,
+      project,
+      createdProject: project ? !existing : undefined,
+      stage: 'api',
     };
   }
+  const found = { project, createdProject: !existing };
   const failed = (reason: string): ProjectRemoteResult => ({
     ok: false,
     attempted: true,
     reason,
-    project,
+    ...found,
+    stage: 'git',
   });
   const gitAuth = gitBootstrapAuthEnv(config, {}, remoteUrl);
   // Continuing an existing project is safe only while its repository is

@@ -26,8 +26,7 @@ export interface InputValidationIssue {
 }
 
 export type InputValidationResult =
-  | { ok: true; value: Record<string, unknown> }
-  | { ok: false; issues: InputValidationIssue[] };
+  { ok: true; value: Record<string, unknown> } | { ok: false; issues: InputValidationIssue[] };
 
 /**
  * Workflow-side input definition shape (kept loose here to avoid a circular

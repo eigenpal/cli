@@ -113,6 +113,22 @@ export function isServerUnavailable(err: unknown): boolean {
 }
 
 /**
+ * The seconds a rate limit (HTTP 429) asks to wait, also when the failure was mapped onto a CliError: 0 when
+ * the server named no time, null when `err` is no rate limit.
+ */
+export function rateLimitedFor(err: unknown): number | null {
+  let cursor: unknown = err;
+  for (let i = 0; i < 4 && cursor instanceof Error; i++) {
+    if (cursor instanceof ApiError)
+      return cursor.status === 429 ? (cursor.retryAfterSeconds ?? 0) : null;
+    // A rate limit from the edge in front of the API comes as a web page.
+    if (cursor instanceof HtmlResponseError) return cursor.status === 429 ? 0 : null;
+    cursor = cursor.cause;
+  }
+  return null;
+}
+
+/**
  * Throw a structured error when the server sends back HTML instead of the
  * expected JSON envelope. Skips reading the body: Next.js 404 pages weigh
  * ~100 KB and dumping them buries the actual problem.

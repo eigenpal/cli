@@ -118,7 +118,7 @@ export async function assertNoNestedProjects(
   const top = options.upperBound ? resolve(options.upperBound) : gitRoot(root);
   const base = top && isInside(top, root) ? top : dirname(root);
   if (top && isInside(top, root)) {
-    for (let directory = root; directory !== top; ) {
+    for (let directory = root; directory !== top;) {
       directory = dirname(directory);
       if (existsSync(join(directory, PROJECT_CONFIG)))
         throw nestedProjectError(directory, root, base);

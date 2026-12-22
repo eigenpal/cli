@@ -202,8 +202,7 @@ export const PROJECT_CONFIG_KEYS = ['environments', 'models', 'pullRequests', 'p
 const CONFIG_EXPORT = 'export default { ... } satisfies EigenPalConfig';
 
 export type ProjectConfigResult =
-  | { ok: true; config: EigenPalConfig; warnings: string[] }
-  | { ok: false; message: string };
+  { ok: true; config: EigenPalConfig; warnings: string[] } | { ok: false; message: string };
 
 /**
  * Check what `eigenpal.config.ts` exports. `strict` (the CLI, where the author is) refuses an

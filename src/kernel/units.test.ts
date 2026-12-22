@@ -10,7 +10,7 @@ import { ApiError, HtmlResponseError } from '../lib/client';
 import { renderCompletion } from './completion';
 import { resolveContext } from './context';
 import { renderDocsPages } from './docs';
-import { CliError, toCliError } from './errors';
+import { CliError, fromApiError, toCliError } from './errors';
 import { GUIDES } from './guides';
 import {
   emitLine,
@@ -558,6 +558,71 @@ describe('long waits without a terminal', () => {
     const tty = await waitLines({ json: true, stderrIsTTY: true }, 75);
     expect(tty.some((line) => line.startsWith('waiting:'))).toBe(false);
     expect(await waitLines({ json: true, quiet: true }, 75)).toEqual([]);
+  });
+});
+
+describe('a rate limit during a wait', () => {
+  const waitThrough = async (polls: Array<string | Error>, timeoutMs = 600_000) => {
+    let now = 0;
+    const slept: number[] = [];
+    resetOutput({ json: true, quiet: true });
+    try {
+      const result = await waitFor({
+        poll: async () => {
+          const next = polls.length > 1 ? polls.shift()! : polls[0]!;
+          if (next instanceof Error) throw next;
+          return next;
+        },
+        done: (value) => value === 'succeeded',
+        timeoutMs,
+        intervalMs: 2000,
+        now: () => now,
+        sleep: async (ms) => {
+          slept.push(ms);
+          now += ms;
+        },
+      });
+      return { ...result, slept };
+    } finally {
+      resetOutput({});
+    }
+  };
+
+  test('waits as long as the server asks, then goes on', async () => {
+    const limited = new ApiError(429, { message: 'rate limit exceeded' }, 45);
+    expect(await waitThrough(['running', limited, 'succeeded'])).toEqual({
+      value: 'succeeded',
+      timedOut: false,
+      slept: [2000, 45_000],
+    });
+    // The very first read, and one already mapped onto the CLI catalog.
+    expect(await waitThrough([fromApiError(limited), 'succeeded'])).toMatchObject({
+      value: 'succeeded',
+      slept: [45_000],
+    });
+  });
+
+  test('never past the timeout: the last answer goes out as timed out', async () => {
+    const limited = new ApiError(429, { message: 'rate limit exceeded' }, 3600);
+    expect(await waitThrough(['running', limited], 10_000)).toEqual({
+      value: 'running',
+      timedOut: true,
+      slept: [2000, 8000],
+    });
+  });
+
+  test('a rate limit sent as a web page is waited out too', async () => {
+    const page = new HtmlResponseError('http://x/v1/runs/run_1', 429);
+    expect(await waitThrough(['running', page, 'succeeded'])).toMatchObject({
+      value: 'succeeded',
+      slept: [2000, 2000],
+    });
+  });
+
+  test('any other refusal still ends the wait', async () => {
+    await expect(waitThrough(['running', new ApiError(403, {})])).rejects.toMatchObject({
+      status: 403,
+    });
   });
 });
 

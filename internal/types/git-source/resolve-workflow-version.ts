@@ -86,12 +86,7 @@ export interface WorkflowVersionLookup<Row extends WorkflowVersionRowLike> {
 }
 
 export type WorkflowVersionFailureReason =
-  | 'invalid'
-  | 'no_current'
-  | 'no_match'
-  | 'not_found'
-  | 'not_in_release'
-  | 'version_scheme_changed';
+  'invalid' | 'no_current' | 'no_match' | 'not_found' | 'not_in_release' | 'version_scheme_changed';
 
 export type WorkflowVersionResolution<Row extends WorkflowVersionRowLike = WorkflowVersionRowLike> =
   | {

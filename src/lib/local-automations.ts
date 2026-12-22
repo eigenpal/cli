@@ -312,9 +312,7 @@ export async function localAgentsInvokedDeep(
 
 /** Where a draft build stands while the CLI waits for it (F12). */
 export type DraftPhase =
-  | { stage: 'uploading' }
-  | { stage: 'queued'; ahead: number }
-  | { stage: 'building' };
+  { stage: 'uploading' } | { stage: 'queued'; ahead: number } | { stage: 'building' };
 
 /** The phase as the wait line says it: "waiting for a build slot, 3 ahead", "building". */
 export function draftPhaseText(phase: DraftPhase): string {

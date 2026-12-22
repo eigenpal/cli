@@ -582,7 +582,7 @@ async function finishRemote(
     return result;
   }
   const rerun = `cd ${shown} && eigenpal init ${name} --dir .`;
-  if (result.project && originOf(target))
+  if (result.project && result.stage === 'git' && originOf(target))
     throw new CliError(
       'network',
       `Project ${result.project.slug} exists, but the push failed: ${result.reason}`,
@@ -595,17 +595,41 @@ async function finishRemote(
     ? 'conflict'
     : result.signIn
       ? 'key_rejected'
-      : /cannot create projects/.test(result.reason)
-        ? 'forbidden'
-        : /already has commits|already exists/.test(result.reason)
-          ? 'already_exists'
-          : result.conflict
-            ? 'conflict'
-            : /Could not reach/.test(result.reason)
-              ? 'network'
-              : 'server_error';
-  throw new CliError(code, `Scaffolded ${shown} only: ${result.reason}`, {
-    hint: `When that is sorted out, create its repository and push from the folder: \`${rerun}\`.`,
+      : result.rateLimited
+        ? 'rate_limited'
+        : /cannot create projects/.test(result.reason)
+          ? 'forbidden'
+          : /already has commits|already exists/.test(result.reason)
+            ? 'already_exists'
+            : result.conflict
+              ? 'conflict'
+              : /Could not reach/.test(result.reason)
+                ? 'network'
+                : 'server_error';
+  const wait = !result.rateLimited
+    ? null
+    : result.retryAfterSeconds !== undefined
+      ? `Wait ${result.retryAfterSeconds}s`
+      : 'Wait a moment';
+  // The project exists but nothing was pushed: name it, or a project this run made stays behind
+  // empty and unnoticed. (A project that already has commits is someone's own, not a leftover.)
+  if (result.project && code !== 'already_exists') {
+    // A rerun in the folder (`--dir .`) scaffolded nothing new.
+    const scaffolded = shown === '.' ? '' : `Scaffolded ${shown}. `;
+    throw new CliError(
+      code,
+      result.createdProject
+        ? `${scaffolded}Project ${result.project.slug} exists, but nothing was pushed to it: ${result.reason}`
+        : `${scaffolded}Project ${result.project.slug} exists; this command pushed nothing to it: ${result.reason}`,
+      {
+        hint: `${result.createdProject ? 'This command created the project, and it is empty. ' : ''}${wait ? `${wait}, then finish` : 'Finish'} it from the folder: \`${rerun}\`.`,
+        next: [rerun],
+        data: { project: result.project },
+      }
+    );
+  }
+  throw new CliError(code, `Scaffolded ${folderName(shown)} only: ${result.reason}`, {
+    hint: `${wait ? `${wait}, then` : 'When that is sorted out,'} create its repository and push from the folder: \`${rerun}\`.`,
     next: [rerun],
   });
 }

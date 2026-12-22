@@ -7,8 +7,10 @@
  * A server that is away for a moment (a restart: HTTP 502/503/504, or no
  * connection) does not end the wait: what is followed goes on without the
  * CLI, so the wait keeps asking until the server answers or the time is up.
+ * A rate limit (HTTP 429) does not end it either: the wait asks again after
+ * the time the server names.
  */
-import { isServerUnavailable } from '../lib/client';
+import { isServerUnavailable, rateLimitedFor } from '../lib/client';
 import {
   clearWaitingLine,
   pipedWaitDue,
@@ -55,25 +57,32 @@ export async function waitFor<T>(options: {
   const intervalMs = options.intervalMs ?? 2000;
   const started = now();
   const cadence = options.pipedClock ?? { started, last: null };
-  let away = false;
-  /** One poll; false while the server is away (then the last answer stands). */
+  /** Why the server is away (null while it answers); without a terminal, its line goes out once per reason. */
+  let away: string | null = null;
+  /** Until the next poll: longer when a rate limit asked for it. */
+  let pauseMs = intervalMs;
+  /** One poll; null while the server is away or refuses for now (then the last answer stands). */
   const poll = async (last: T | undefined): Promise<{ value: T } | null> => {
     try {
       const value = await options.poll();
-      away = false;
+      away = null;
+      pauseMs = intervalMs;
       options.onPoll?.(value, now() - started);
       return { value };
     } catch (err) {
-      if (!isServerUnavailable(err)) throw err;
+      const limited = rateLimitedFor(err);
+      if (limited === null && !isServerUnavailable(err)) throw err;
+      pauseMs = Math.max(intervalMs, (limited ?? 0) * 1000);
       const what =
         last !== undefined && options.describe
           ? options.describe(last, now() - started)
           : 'waiting';
-      const line = `${what} (the server is not answering, asking again: ${err instanceof Error ? err.message : String(err)})`;
+      const why = limited === null ? 'the server is not answering' : 'rate limited';
+      const line = `${what} (${why}, asking again: ${err instanceof Error ? err.message : String(err)})`;
       waitingLine(line);
-      // Once per outage without a terminal, not every poll.
-      if (!away) pipedWaitLine(line);
-      away = true;
+      // Once per outage without a terminal, not every poll (and again when the reason changes).
+      if (away !== why) pipedWaitLine(line);
+      away = why;
       // Nothing read yet and no time left: the outage is the answer.
       if (last === undefined && now() - started >= options.timeoutMs) throw err;
       return null;
@@ -82,7 +91,7 @@ export async function waitFor<T>(options: {
   try {
     let first = await poll(undefined);
     while (!first) {
-      await sleep(intervalMs);
+      await sleep(Math.min(pauseMs, Math.max(0, options.timeoutMs - (now() - started))));
       first = await poll(undefined);
     }
     let value = first.value;
@@ -100,7 +109,7 @@ export async function waitFor<T>(options: {
           pipedWaitLine(line);
         }
       }
-      await sleep(Math.min(intervalMs, Math.max(0, options.timeoutMs - elapsed)));
+      await sleep(Math.min(pauseMs, Math.max(0, options.timeoutMs - elapsed)));
       value = (await poll(value))?.value ?? value;
     }
     return { value, timedOut: false };

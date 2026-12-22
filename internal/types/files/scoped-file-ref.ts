@@ -50,8 +50,7 @@ export interface ScopedArtifactPath {
 }
 
 export type ScopedArtifactPathValidation =
-  | { ok: true; value: ScopedArtifactPath }
-  | { ok: false; reason: string };
+  { ok: true; value: ScopedArtifactPath } | { ok: false; reason: string };
 
 export interface FileReferenceMatch {
   path: string[];

@@ -100,6 +100,8 @@ function instance(
       siblings?: string[];
     };
     refusePush?: boolean;
+    /** The first read of a project's repository is refused with a rate limit (429). */
+    limitRepositoryOnce?: boolean;
     /** The production branch takes changes only through a pull request: what the server says. */
     protectedMain?: 'merges' | 'needs_approval';
     /** What the Git host does when EigenPal merges that pull request (`fromBranch` into main). */
@@ -117,6 +119,8 @@ function instance(
     created: [] as unknown[],
     gitAuth: [] as string[],
     refusePush: options.refusePush ?? false,
+    /** Reads of a project's repository still to refuse with a rate limit (429). */
+    limitRepository: options.limitRepositoryOnce ? 1 : 0,
   };
   if (options.existing) {
     spawnSync('git', ['init', '-q', '--bare', '--initial-branch=main', bare]);
@@ -277,6 +281,14 @@ function instance(
         return Response.json({ data: rows });
       }
       if (url.pathname.endsWith('/v1/source/repository')) {
+        if (state.limitRepository > 0) {
+          state.limitRepository -= 1;
+          // Longer than the CLI waits by itself, so the command ends.
+          return Response.json(
+            { code: 'rate_limited', message: 'rate limit exceeded' },
+            { status: 429, headers: { 'retry-after': '120' } }
+          );
+        }
         const project = url.searchParams.get('project') ?? '';
         if (project !== 'prj_1' && project !== 'prj_core' && !project.startsWith('prj_s'))
           return Response.json({ error: 'Not found' }, { status: 404 });
@@ -402,6 +414,29 @@ const git = (cwd: string, ...args: string[]) =>
   spawnSync('git', args, { cwd, encoding: 'utf8' }).stdout.trim();
 
 describe('eigenpal init', () => {
+  test('a rate limit after the create names the project it left, and the next command finishes it', async () => {
+    const cwd = tempDir('eigenpal-init-cwd-');
+    const { server, state, bare } = instance({ limitRepositoryOnce: true });
+    const r = await cli(cwd, server.url.origin, ['init', 'alpha', '--starter', 'blank']);
+    expect(r.code).toBe(1);
+    const { error } = r.json();
+    expect(error).toMatchObject({
+      code: 'rate_limited',
+      project: { id: 'prj_1', slug: 'alpha' },
+      next: ['cd alpha && eigenpal init alpha --dir .'],
+    });
+    expect(error.message).toStartWith(
+      'Scaffolded alpha. Project alpha exists, but nothing was pushed to it: '
+    );
+    expect(error.hint).toContain('This command created the project, and it is empty. Wait 120s');
+    const again = await cli(join(cwd, 'alpha'), server.url.origin, ['init', 'alpha', '--dir', '.']);
+    expect(again.code, again.err).toBe(0);
+    expect(state.created).toHaveLength(1);
+    expect(git(bare, 'rev-parse', 'refs/heads/main')).toBe(
+      git(join(cwd, 'alpha'), 'rev-parse', 'HEAD')
+    );
+  });
+
   test('creates the project, pushes the scaffold as main, links it and installs the skill', async () => {
     const cwd = tempDir('eigenpal-init-cwd-');
     const { server, state, bare } = instance();
@@ -770,6 +805,25 @@ describe('eigenpal init', () => {
     expect(rerun.code, rerun.err).toBe(0);
     expect(fake.state.created).toHaveLength(1);
     expect(git(fake.bare, 'rev-parse', 'refs/heads/main')).toBe(git(root, 'rev-parse', 'HEAD'));
+  });
+
+  test('a rate limit on the rerun of a failed push is a rate limit, not another failed push', async () => {
+    const cwd = tempDir('eigenpal-init-cwd-');
+    const fake = instance({ refusePush: true });
+    expect((await cli(cwd, fake.server.url.origin, ['init', 'loans'])).code).toBe(1);
+    const root = join(cwd, 'loans');
+    fake.state.refusePush = false;
+    fake.state.limitRepository = 1;
+    const r = await cli(root, fake.server.url.origin, ['init', 'loans', '--dir', '.']);
+    expect(r.code).toBe(1);
+    const { error } = r.json();
+    expect(error).toMatchObject({
+      code: 'rate_limited',
+      project: { id: 'prj_1', slug: 'loans' },
+      next: ['cd . && eigenpal init loans --dir .'],
+    });
+    expect(error.message).toStartWith('Project loans exists; this command pushed nothing to it: ');
+    expect(error.hint).toContain('Wait 120s');
   });
 
   test('starters list prints the starters; an unknown starter or bad name is exit 2', async () => {

@@ -120,6 +120,24 @@ describe('webhooks rotate', () => {
     expect(server.calls.some((c) => c.method === 'POST')).toBe(false);
   });
 
+  test('--dry-run creates nothing when there is no credential yet', async () => {
+    server = fakeServer({
+      ...LIST,
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => NONE,
+      'POST /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => ({ kind: 'bearer' }),
+    });
+    const r = await server.run(
+      ['webhooks', 'rotate', 'slack-events', '--kind', 'bearer', '--dry-run'],
+      { env: PROJECT }
+    );
+    expect(r.exitCode).toBe(0);
+    expect(r.json()).toMatchObject({
+      applied: false,
+      plan: { summary: 'Create the bearer secret of slack-events', kind: 'bearer' },
+    });
+    expect(server.calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+
   test('Twilio without a public base URL: the server refusal is shown with exit 6', async () => {
     const message =
       'Twilio signs the public URL it calls, and this installation has no public base URL. Set SERVER_BASE_URL.';
