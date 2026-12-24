@@ -16,7 +16,7 @@ import { CLONE_RULE } from '../../lib/clone-rule';
 import { gitBranch, gitOrigin } from '../../lib/git';
 import { isKeyProject, listProjectsForKey } from '../../lib/key-projects';
 import { remoteRepositoryPath } from '../../lib/link';
-import { writeProjectConnection } from '../../lib/project';
+import { hideProjectConnection, writeProjectConnection } from '../../lib/project';
 import { assertReachableGitRemote, gitBootstrapAuthEnv } from '../../lib/source-git';
 import { studioUrl } from '../../lib/studio-url';
 import { installCommandLine, installDependencies, shellPath } from './lib/dependencies';
@@ -225,7 +225,9 @@ export const clone = defineCommand({
         }
       );
     const linked = existsSync(join(root, '.eigenpal', 'project.json'));
-    if (!cloned || !linked)
+    // A link an older CLI wrote may still show in `git status`.
+    if (cloned && linked) hideProjectConnection(root);
+    else
       await writeProjectConnection(root, {
         version: 1,
         name: found.slug,
@@ -236,10 +238,11 @@ export const clone = defineCommand({
       });
     // The skill where the agent works: the project folder, else the clone, else the folder it ran in.
     const here = invocationCwd();
-    const skills = installSkillForTools(root, [
-      target,
-      ...(target.startsWith(`${here}${sep}`) ? [here] : []),
-    ]);
+    const skills = installSkillForTools(
+      root,
+      [target, ...(target.startsWith(`${here}${sep}`) ? [here] : [])],
+      { untracked: true }
+    );
     // Installed here, so `check` and `run` work at once; a failed install is a warning with the command.
     let dependencies: { installed: boolean; command: string; skippedScripts: string[] } | null =
       null;

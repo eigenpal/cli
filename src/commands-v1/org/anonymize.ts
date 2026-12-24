@@ -16,6 +16,14 @@ const PATHS_ARG = {
   required: true,
   variadic: true,
 };
+/** A file too large for one request goes to storage first. */
+const UPLOAD_OPS = [
+  'files.uploads.create',
+  'files.uploads.parts.list',
+  'files.uploads.parts.presign',
+  'files.uploads.chunks.put',
+  'files.uploads.abort',
+];
 const INCLUDE_UNREVIEWED = {
   name: 'include-unreviewed',
   type: 'boolean' as const,
@@ -30,6 +38,7 @@ export const anonymize = defineCommand({
     custom: true,
     also: [
       'tools.anonymize.documents.create',
+      ...UPLOAD_OPS,
       'tools.anonymize.batches.get',
       'tools.anonymize.batches.download',
     ],
@@ -166,7 +175,7 @@ export const anonymizeBatchesAdd = defineCommand({
   sdk: {
     op: 'tools.anonymize.documents.create',
     custom: true,
-    also: ['tools.anonymize.batches.get'],
+    also: [...UPLOAD_OPS, 'tools.anonymize.batches.get'],
   },
   lane: 'O',
   group: 'organization',

@@ -54,6 +54,12 @@ import {
 /** Between calls while the build is not live, when the server names no Retry-After. */
 const DEFAULT_RETRY_S = 5;
 
+/** The first files of `git status --porcelain` lines, so a refusal says what to commit. */
+function changedFiles(lines: string[]): string {
+  const files = lines.slice(0, 3).map((line) => line.replace(/^\s*\S{1,2}\s+/, ''));
+  return `${files.join(', ')}${lines.length > 3 ? ` and ${lines.length - 3} more` : ''}`;
+}
+
 export const release = defineCommand({
   path: 'release',
   sdk: {
@@ -69,9 +75,9 @@ export const release = defineCommand({
   lane: 'L',
   group: 'project',
   summary:
-    'Release this branch: it is built, merged only when the build passes (it never waits for evals), goes live and is tagged; its evals then score the live build.',
+    'Release this branch: it is built, merged only when the build passes (it never waits for evals), goes live and is tagged; on GitHub and GitLab its evals then score the live build.',
   description:
-    'The one way to ship a change: edit on a branch, `eigenpal check`, commit, `git push -u origin <branch>`, then `eigenpal release patch` on that branch (never push to the tracked branch yourself). On GitHub and GitLab it opens (or reuses) the request into the tracked branch, builds the branch head first (compile, type check and the `eigenpal check` rules, as `eigenpal check` runs them; a head built already is not built again) and merges it only when that build passed and the branch rules let you; a head that does not build is never merged: it stops with build_failed (exit 1), the first error with its file and line, the request left open and what is live unchanged. Then it waits until the build is live and tags the commit that landed it on the tracked branch (a merge commit where the repository allows one, so the branch shares its history and the next change can go on from it; where the repository allows only squash merges, a squash commit, and the next change starts from the tracked branch). It does not wait for evals: the build goes live before any eval scores it, and the evals of the release then score the live build. To see scores first, run `eigenpal eval <automation>@<branch>` before releasing. The project check EigenPal / <project> (its evals) is shown in the plan and the result (`check`: status, summary, commit, url) but never waited for, so a pending or failed check does not hold the release. Piped, stdout stays empty while it waits (stderr gets a `waiting: ...` line after 10s, then every 30s) and the final document lists what happened in `waited` (building the head, the build passed, merging, waiting until it is live). When the Git host is still preparing the request (status merging, waiting host; also while it lists the request at an older head than the branch, `request.head`) the server keeps trying. The server works on the release on its own once asked (a release operation): --no-wait, a timeout or Ctrl+C leaves it running, and the same command again follows the same release. When the branch rules leave merging to a person it stops with approval_required, the request URL and the rule or the reason the Git host gave (the plan warns of it up front): once a person merged it (that merge is the approval, whatever the check says), the server numbers it on its own, and the same command run again follows it at once. A commit that was released already answers that release (changed false) instead of numbering it twice. Then `eigenpal promote --to <environment>` from this environment ships the release on (no sign-in to the other environment; merging the promotion request there is its approval). When the tracked branch moved since the branch left it, release merges it into the branch first (as Update in Studio), says so in `waited`, then lands the new head; only a real conflict stops (conflict, exit 6, with the files and the commands to merge by hand). On the tracked branch itself it numbers what is live. The size is required, for the plan (--dry-run) too: patch for a fix, minor for a new capability, major for a breaking change, or the exact X.Y.Z; without one it exits 2 (missing_argument) and next holds the command with each size. The plan counts aheadOfTracked and behindTracked: the commits of the branch the tracked branch lacks, and the commits of the tracked branch (in any folder) the branch lacks, which release merges in itself. They differ from the behindLive of `eigenpal status`, which counts against the commit live in this environment. A dry run with uncommitted changes in the project folder still shows the plan, and plan.blockedBy says the release itself would be refused. Merged through a request, `commit` is the commit on the tracked branch (live and tagged): a squash commit that holds the files of request.head, or a merge commit that holds request.head itself; note says which. When the tracked branch moved and changed the same files as the branch, the plan says so (warning release_conflicts, blockedBy conflict) before anything merges.',
+    'The one way to ship a change: edit on a branch, `eigenpal check`, commit, `git push -u origin <branch>`, then `eigenpal release patch` on that branch (never push to the tracked branch yourself). On GitHub and GitLab it opens (or reuses) the request into the tracked branch, builds the branch head first (compile, type check and the `eigenpal check` rules, as `eigenpal check` runs them; a head built already is not built again) and merges it only when that build passed and the branch rules let you; a head that does not build is never merged: it stops with build_failed (exit 1), the first error with its file and line, the request left open and what is live unchanged. Then it waits until the build is live and tags the commit that landed it on the tracked branch (a merge commit where the repository allows one, so the branch shares its history and the next change can go on from it; where the repository allows only squash merges, a squash commit, and the next change starts from the tracked branch). It does not wait for evals: the build goes live before any eval scores it, and on GitHub and GitLab the evals of the release then score the live build. To see scores first, run `eigenpal eval <automation>@<branch>` before releasing. The project check EigenPal / <project> (its evals) is shown in the plan and the result (`check`: status, summary, commit, url) but never waited for, so a pending or failed check does not hold the release. Piped, stdout stays empty while it waits (stderr gets a `waiting: ...` line after 10s, then every 30s) and the final document lists what happened in `waited` (building the head, the build passed, merging, waiting until it is live). When the Git host is still preparing the request (status merging, waiting host; also while it lists the request at an older head than the branch, `request.head`) the server keeps trying. The server works on the release on its own once asked (a release operation): --no-wait, a timeout or Ctrl+C leaves it running, and the same command again follows the same release. When the branch rules leave merging to a person it stops with approval_required, the request URL and the rule or the reason the Git host gave (the plan warns of it up front): once a person merged it (that merge is the approval, whatever the check says), the server numbers it on its own, and the same command run again follows it at once. A commit that was released already answers that release (changed false) instead of numbering it twice. Then `eigenpal promote --to <environment>` from this environment ships the release on (no sign-in to the other environment; merging the promotion request there is its approval). When the tracked branch moved since the branch left it, release merges it into the branch first (as Update in Studio), says so in `waited`, then lands the new head; only a real conflict stops (conflict, exit 6, with the files and the commands to merge by hand). On the tracked branch itself it numbers what is live. The size is required, for the plan (--dry-run) too: patch for a fix, minor for a new capability, major for a breaking change, or the exact X.Y.Z; without one it exits 2 (missing_argument) and next holds the command with each size. The plan counts aheadOfTracked and behindTracked: the commits of the branch the tracked branch lacks, and the commits of the tracked branch (in any folder) the branch lacks, which release merges in itself. They differ from the behindLive of `eigenpal status`, which counts against the commit live in this environment. A dry run with uncommitted changes in the project folder still shows the plan, and plan.blockedBy says the release itself would be refused. Merged through a request, `commit` is the commit on the tracked branch (live and tagged): a squash commit that holds the files of request.head, or a merge commit that holds request.head itself; note says which. When the tracked branch moved and changed the same files as the branch, the plan says so (warning release_conflicts, blockedBy conflict) before anything merges.',
   usage: '<patch|minor|major|X.Y.Z>',
   args: [
     {
@@ -210,7 +216,7 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
       branch = local.branch;
       head = local.head;
       if (local.uncommitted.length) {
-        const changes = `The project folder has ${local.uncommitted.length} uncommitted change${local.uncommitted.length === 1 ? '' : 's'}; a release holds only what is pushed`;
+        const changes = `The project folder has ${local.uncommitted.length} uncommitted change${local.uncommitted.length === 1 ? '' : 's'} (${changedFiles(local.uncommitted)}); a release holds only what is pushed`;
         // A dry run still shows the plan, and says up front that the release itself would be refused.
         if (ctx.flags.dryRun === true) {
           blockedBy = {
@@ -278,7 +284,21 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
   const fromBranch =
     branch && planned.branch && branch !== planned.branch.trackedBranch ? branch : null;
   const tracked = planned.branch?.trackedBranch ?? (branch && !fromBranch ? branch : null);
-  if (!fromBranch && branch && head && planned.commit && planned.commit !== head)
+  if (!fromBranch && branch && head && planned.commit && planned.commit !== head) {
+    // After a release from another branch the local tracked branch still lacks the merged commit: waiting
+    // never helps, `git pull` does. A push that is still building holds what is live in its history
+    // (a shallow clone, as in CI, cannot tell).
+    const root = resolved.root ?? process.cwd();
+    const holdsLive = git(root, ['merge-base', '--is-ancestor', planned.commit, head]).ok;
+    if (!holdsLive && gitText(root, ['rev-parse', '--is-shallow-repository']) !== 'true')
+      throw new CliError(
+        'behind_live',
+        `Your ${branch} is at ${short(head)} and does not have the commit that is live, ${short(planned.commit)}.`,
+        {
+          hint: `Run \`git pull\` first. To ship a change, edit on a new branch (\`git switch -c <branch>\`), push it and release it from there; or number what is live with \`--ref ${short(planned.commit)}\`.`,
+          next: ['git pull', retry],
+        }
+      );
     throw new CliError(
       'not_live',
       `${branch} is at ${short(head)}, but what is live is ${short(planned.commit)}: the build of ${short(head)} is not live yet.`,
@@ -287,6 +307,7 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
         next: [nextCommand(ctx, ['status']), retry],
       }
     );
+  }
   const version = planned.version ?? requested ?? null;
   // A size names the step from the release before; the first release has none, so it is 0.1.0 whatever
   // the size (a size never reaches 0.1.0 after it). Said in the plan, so `version 0.1.0` next to
@@ -619,9 +640,17 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
           : `Live and tagged is ${short(liveCommit)}, the commit that landed your branch head ${short(requestHead)} (request.head) on ${tracked}.`
       : null;
   // It merged at once and went live before any eval scored it: say so where it happens (dogfood R7 #11).
+  // A live build is scored only when the project is on a Git host whose requests EigenPal checks.
+  const provider = after?.project?.provider;
+  const evals =
+    provider === 'eigenpal'
+      ? ', and no evals start by themselves for a project on EigenPal Git'
+      : provider
+        ? `; they now score the live build (\`eigenpal releases get ${releasedVersion}\` shows them)`
+        : '';
   const unscored =
     changed && fromBranch
-      ? `It went live without waiting for evals; they now score the live build (\`eigenpal releases get ${releasedVersion}\` shows them). Next time, to see scores first, run ${evalCommands(answer.automations ?? null, fromBranch)} before releasing.`
+      ? `It went live without waiting for evals${evals}. Next time, to see scores first, run ${evalCommands(answer.automations ?? null, fromBranch)} before releasing.`
       : null;
   const takenOffline = (answer.automations ?? []).filter((a) => a.removed).map((a) => a.name);
   emitChange(
@@ -927,6 +956,10 @@ function releaseRefusal(err: unknown, ctx: HandlerContext, retry: string): CliEr
       status: e.status,
       requestId: e.requestId,
     });
+  // The server says when the source is not to blame: its hint stands, `check` would find nothing.
+  const cause = (e.data?.build as { failureCause?: string } | null | undefined)?.failureCause;
+  if (e.code === 'build_failed' && (cause === 'eigenpal' || cause === 'other'))
+    return withAdvice(e, { hint: e.hint, next: [nextCommand(ctx, ['status']), retry] });
   if (e.code === 'build_failed')
     return withAdvice(e, {
       hint: 'Run `eigenpal check` to see what does not build, fix it, push, then release again.',

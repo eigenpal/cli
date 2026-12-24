@@ -13,6 +13,7 @@ import { gitOrigin, gitTopLevel } from '../../lib/git';
 import { isKeyProject, listProjectsForKey } from '../../lib/key-projects';
 import { chooseProject, type LinkableProject } from '../../lib/link';
 import {
+  hideProjectConnection,
   ProjectConnectionSchema,
   readProjectConnection,
   writeProjectConnection,
@@ -137,7 +138,9 @@ export const link = defineCommand({
       });
       if (!ok) return;
     }
-    if (!same) await writeProjectConnection(repo.root, connection);
+    // A link an older CLI wrote may still show in `git status`.
+    if (same) hideProjectConnection(repo.root);
+    else await writeProjectConnection(repo.root, connection);
 
     await setUpLinkedGit(resolved, top, origin);
     const url = studioUrl(config.baseUrl, linked.slug, '');

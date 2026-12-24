@@ -240,6 +240,7 @@ describe('a new project and its formatter', () => {
         const options = JSON.parse(readFileSync(join(root, '.prettierrc.json'), 'utf8'));
         const unformatted: string[] = [];
         for (const file of files(root)) {
+          if (ignore.split('\n').includes(file)) continue;
           if (!/\.(ts|json|md)$/.test(file) || /(^|\/)(dataset|skills)\//.test(file)) continue;
           const text = readFileSync(join(root, file), 'utf8');
           if (!(await prettier.check(text, { ...options, filepath: join(root, file) })))

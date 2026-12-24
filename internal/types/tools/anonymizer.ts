@@ -195,6 +195,20 @@ export const AnonymizerPdfRegionSchema = z.object({
 });
 export type AnonymizerPdfRegion = z.infer<typeof AnonymizerPdfRegionSchema>;
 
+/** The part of a region that is on the page (text can cross the page edge). */
+export function clampAnonymizerPdfRegion(region: AnonymizerPdfRegion): AnonymizerPdfRegion {
+  const clamp = (n: number) => Math.min(1, Math.max(0, n));
+  const x = clamp(region.x);
+  const y = clamp(region.y);
+  return {
+    page: region.page,
+    x,
+    y,
+    width: clamp(region.x + region.width) - x,
+    height: clamp(region.y + region.height) - y,
+  };
+}
+
 /**
  * A box the reviewer drew (same limits as `/api/anonymize/render`). `text` is
  * fake text the reviewer typed; it is never logged.
@@ -248,6 +262,22 @@ export const AnonymizerAnalysisFileSchema = z.object({
   model: z.string().optional(),
 });
 export type AnonymizerAnalysisFile = z.infer<typeof AnonymizerAnalysisFileSchema>;
+
+const StoredPdfRegionSchema = AnonymizerPdfRegionSchema.extend({
+  x: z.number(),
+  y: z.number(),
+  width: z.number(),
+  height: z.number(),
+}).transform(clampAnonymizerPdfRegion);
+
+/**
+ * Reads a stored `analysis.json`. Files written before regions were clamped can
+ * hold a word that crosses the page edge; it is cut to the page, not refused.
+ */
+export const StoredAnonymizerAnalysisSchema = AnonymizerAnalysisFileSchema.extend({
+  regions: z.record(z.string(), StoredPdfRegionSchema).optional(),
+  words: z.array(StoredPdfRegionSchema).optional(),
+});
 
 // ---------------------------------------------------------------------------
 // Document state (database jsonb columns)

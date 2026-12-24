@@ -38,7 +38,7 @@ the warning `dataset_file_unreferenced`. Keep the source PDF somewhere else in t
 
 ## Evaluators
 
-An evaluator is two calls after `.output(...)` in `workflow.ts` (or `agent.ts`); both are needed:
+An evaluator is two calls, both needed. In `workflow.ts` they follow `.output(...)`:
 
 ```ts
 import { exactDiff, weightedScore } from '@eigenpal/automations';
@@ -47,6 +47,18 @@ import { exactDiff, weightedScore } from '@eigenpal/automations';
   .defineEvaluator('fields', exactDiff({ select: (output) => output }))
   .defineEvalPass(weightedScore({ weights: { fields: 1 }, threshold: 1 }));
 ```
+
+An agent has no `.output(...)`: in `agent.ts` the same two calls follow `createAgent({ ... })`, which needs an
+`outputSchema` so the evaluator knows the fields:
+
+```ts
+export default createAgent({ instructions, outputSchema })
+  .defineEvaluator('fields', exactDiff({ select: (output) => output }))
+  .defineEvalPass(weightedScore({ weights: { fields: 1 }, threshold: 1 }));
+```
+
+On an extractor they follow `createExtractor({ ... })`, and `output` is its `data`. On a parser they follow
+`createParser({ ... })`; compare its text: `select: (output) => ({ text: output.text })`.
 
 `exactDiff` compares the output with `expected.json` field by field; its options set tolerances, ignored fields and
 array matching. Other evaluators: `llmJudge({ prompt, select })`, or a callback that returns a score from 0 to 1.
@@ -58,7 +70,7 @@ Every option: `eigenpal docs read reference/evaluators`.
 - `ungraded` means the example ran and nothing compared it: the automation has no evaluator. When every example is
   ungraded nothing was checked: eval exits 4 with the error `not_checked` (never a pass), its message (the first
   line) is "Nothing was checked: <automation> has no evaluator", `next[0]` is the exact edit (the two calls,
-  after `.output(...)`, in the absolute path of its workflow.ts), `next[1]` the eval to rerun, and `result`
+  where they go and the absolute path of the automation's file), `next[1]` the eval to rerun, and `result`
   holds the examples that ran (status `not_checked`, `checked: false`).
 - No examples (or, with `@live`, none live yet; with `@<branch>`, none pushed to that branch): `not_checked`
   too ("Nothing was checked: <automation> has no examples", "no live examples" or "no examples at <branch>"),

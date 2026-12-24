@@ -74,6 +74,15 @@ describe('webhooks get', () => {
     });
   });
 
+  test('a workflow that is not live yet: the hint says to release it first', async () => {
+    server = fakeServer({ 'GET /v1/automations': () => ({ data: [], nextCursor: null }) });
+    const r = await server.run(['webhooks', 'rotate', 'intake'], { env: PROJECT });
+    expect(r.exitCode).toBe(5);
+    const { error } = r.json() as { error: { code: string; hint: string } };
+    expect(error.code).toBe('not_found');
+    expect(error.hint).toContain('release it with `eigenpal release`');
+  });
+
   test('a workflow you do not manage exits 5', async () => {
     server = fakeServer({
       ...LIST,
@@ -150,6 +159,23 @@ describe('webhooks rotate', () => {
     const r = await server.run(['webhooks', 'rotate', 'slack-events'], { env: PROJECT });
     expect(r.exitCode).toBe(6);
     expect(r.stdout + r.stderr).toContain('SERVER_BASE_URL');
+  });
+
+  test('a kind the live trigger does not accept: exit 6, and the way out is --kind', async () => {
+    server = fakeServer({
+      ...LIST,
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => NONE,
+      'POST /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () =>
+        Response.json(
+          { code: 'webhook_credential_not_accepted', message: 'It lists "bearer".', issues: [] },
+          { status: 409 }
+        ),
+    });
+    const r = await server.run(['webhooks', 'rotate', 'slack-events'], { env: PROJECT });
+    expect(r.exitCode).toBe(6);
+    expect(r.stdout + r.stderr).toContain('It lists');
+    expect(r.stdout + r.stderr).toContain('--kind bearer');
+    expect(r.stdout + r.stderr).not.toContain('public base URL');
   });
 });
 

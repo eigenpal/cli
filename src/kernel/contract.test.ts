@@ -244,7 +244,17 @@ const chatty = defineCommand({
   },
 });
 
-const table = [record, broken, twice, destroy, chatty];
+const contentThatFails = defineCommand({
+  ...record,
+  path: 'things print',
+  content: true,
+  handler: () => {
+    warning('thing_old', 'This thing is old.');
+    throw new Error('boom');
+  },
+});
+
+const table = [record, broken, twice, destroy, chatty, contentThatFails];
 
 function oneDocument(stdout: string): unknown {
   // Exactly one JSON document: parses as a whole.
@@ -256,6 +266,17 @@ describe('output contract', () => {
     const r = await runInProcess(['things', 'get', 't_1'], { commands: table });
     expect(r.exitCode).toBe(0);
     expect(oneDocument(r.stdout)).toEqual({ id: 't_1', url: null, warnings: [] });
+  });
+
+  test('a content command that fails still shows its warnings', async () => {
+    const r = await runInProcess(['things', 'print', 't_1'], { commands: table });
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout + r.stderr).toContain('This thing is old.');
+    const person = await runInProcess(['things', 'print', 't_1'], {
+      commands: table,
+      terminal: { stdoutIsTTY: true, stderrIsTTY: false },
+    });
+    expect(person.stderr).toContain('This thing is old.');
   });
 
   test('both streams piped: exactly one JSON document and nothing on stderr; warnings inside it', async () => {

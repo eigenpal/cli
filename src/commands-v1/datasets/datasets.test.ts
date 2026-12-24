@@ -471,6 +471,75 @@ describe('eigenpal datasets add --from-run', () => {
     expect(outside.json<{ error: Obj }>().error.code).toBe('not_a_project');
   });
 
+  test('corrections made in Verification: named when used, and nothing is written when they conflict', async () => {
+    const { root } = project();
+    const dir = join(root, 'payments/payment-review/dataset/run-exec_1');
+    const refused = (code: string) => () => ({
+      status: 422,
+      body: {
+        code,
+        message: 'Refused.',
+        hint: 'Ask the submitter.',
+        issues: [{ field: '<root>', message: 'Refused.', code }],
+      },
+    });
+    on('GET', '/v1/runs/exec_3/example', refused('verification_conflict'));
+    const conflict = await cli(['datasets', 'add', '--from-run', 'exec_3'], root);
+    expect(conflict.exitCode).toBe(6);
+    expect(conflict.json<{ error: Obj }>().error).toMatchObject({ code: 'conflict' });
+    on('GET', '/v1/runs/exec_4/example', refused('verification_not_readable'));
+    const hidden = await cli(['datasets', 'add', '--from-run', 'exec_4'], root);
+    expect(hidden.exitCode).toBe(4);
+    expect(hidden.json<{ error: Obj }>().error.hint).toMatch(
+      /^Ask the submitter\. .*--verification none/
+    );
+    // An empty shell variable must not fall back to another correction in silence.
+    const empty = await cli(
+      ['datasets', 'add', '--from-run', 'exec_4', '--verification', ''],
+      root
+    );
+    expect(empty.json<{ error: Obj }>().error).toMatchObject({ code: 'invalid_value' });
+    expect(existsSync(dir)).toBe(false);
+
+    on('GET', '/v1/runs/exec_1/example', (req) => ({
+      body: {
+        ...runExample(),
+        files: [],
+        verificationTaskId: req.query.verificationTaskId ?? null,
+        warnings: [{ code: 'verification_open', message: 'A verification is still open.' }],
+      },
+    }));
+    const named = await cli(
+      ['datasets', 'add', '--from-run', 'exec_1', '--verification', 'hrt_1'],
+      root
+    );
+    expect(named.exitCode, named.stderr).toBe(0);
+    expect(named.json<Obj>()).toMatchObject({
+      verification: 'hrt_1',
+      warnings: [{ code: 'verification_open' }],
+    });
+    rmSync(dir, { recursive: true });
+    await cli(['datasets', 'add', '--from-run', 'exec_1', '--verification', 'none'], root);
+    expect(calls().some((call) => call.query.ignoreVerification === 'true')).toBe(true);
+
+    // A server that does not know about these corrections: say so instead of writing in silence.
+    rmSync(dir, { recursive: true });
+    on('GET', '/v1/runs/exec_5/example', () => ({ body: { ...runExample(), files: [] } }));
+    const old = await cli(['datasets', 'add', '--from-run', 'exec_5'], root);
+    expect(old.json<Obj>().warnings).toMatchObject([{ code: 'verification_not_checked' }]);
+
+    // An even older one drops the named verification: its answer is not the corrected output.
+    rmSync(dir, { recursive: true });
+    const uncorrected = { ...runExample(), files: [], expectedSource: 'output' };
+    on('GET', '/v1/runs/exec_6/example', () => ({ body: uncorrected }));
+    const dropped = await cli(
+      ['datasets', 'add', '--from-run', 'exec_6', '--verification', 'hrt_1'],
+      root
+    );
+    expect(dropped.exitCode).toBe(5);
+    expect(existsSync(dir)).toBe(false);
+  });
+
   test('refuses a file path from the server that leaves the example folder', async () => {
     const { root } = project();
     const evil = runExample();

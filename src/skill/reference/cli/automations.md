@@ -83,7 +83,7 @@ eigenpal automations get invoice-extraction@live
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ name, kind, path (its folder, relative to the project folder), dir (that folder on disk, absolute; null for what is live), source, inputs[]{name,type,required,file,default,values,description}, outputSchema, variables[]{name,defined,scope}, dataset{examples,names,counted ('clone' when @live counted the examples of this clone)}, evaluator (true when eval can grade it: .defineEvaluator after .output; null when the server does not say), example, exampleJson, url, note }
+{ name, kind, path (its folder, relative to the project folder), dir (that folder on disk, absolute; null for what is live), source, inputs[]{name,type,required,file,default,values,description}, outputSchema, variables[]{name,defined,scope}, dataset{examples,names,counted ('clone' when @live counted the examples of this clone)}, evaluator (true when eval can grade it: .defineEvaluator in its source; null when the server does not say), example, exampleJson, url, note }
 ```
 
 ### Exit codes

@@ -95,13 +95,13 @@ JSON with `--json`, automatic when stdout is not a terminal:
 
 ### Exit codes
 
-| Code | Meaning                                                                             |
-| ---- | ----------------------------------------------------------------------------------- |
-| 0    | created or rotated                                                                  |
-| 2    | replacing one needs --yes without a terminal                                        |
-| 4    | not allowed: you need Manager on the automation and a key that is not a project key |
-| 5    | no such automation, it is not deployed, or you are not a Manager of it              |
-| 6    | the trigger verifies Twilio signatures and the installation has no public base URL  |
+| Code | Meaning                                                                                                                                |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | created or rotated                                                                                                                     |
+| 2    | replacing one needs --yes without a terminal                                                                                           |
+| 4    | not allowed: you need Manager on the automation and a key that is not a project key                                                    |
+| 5    | no such automation, it is not deployed, or you are not a Manager of it                                                                 |
+| 6    | the live trigger does not accept this kind of credential, or it verifies Twilio signatures and the installation has no public base URL |
 
 Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
 

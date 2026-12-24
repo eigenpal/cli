@@ -138,6 +138,7 @@ export {
 export {
   humanReviewInputFieldFromArtifactPath,
   humanReviewRunInputFieldNames,
+  humanReviewRunInputs,
   inferHumanReviewFileRole,
   isHumanReviewRunInputArtifactPath,
   normalizeHumanReviewFiles,
@@ -353,7 +354,9 @@ export {
   encodeGroundingPathSegment,
   excelSheetNameIssue,
   extractSourceTextFromResolvedConfig,
+  isAgentEvaluationRun,
   isFilePathDescriptor,
+  isWorkflowEvaluationRun,
   noopTracingContext,
   normalizeExtractInputToText,
   parseGroundingPathSegments,
@@ -434,6 +437,7 @@ export {
 
 // Parser types (document parsing)
 export {
+  ASIC_MIME_TYPE_BY_EXTENSION,
   // Schemas
   BoundingRegionSchema,
   CoordinateUnitSchema,
@@ -474,6 +478,9 @@ export {
   getAllSupportedMimeTypes,
   getParserCategory,
   getSupportedFormatsLabel,
+  isAsicContainerFilename,
+  isAsicContainerMimeType,
+  isAsicMetadataPath,
   isKreuzbergOutputFormat,
   isNativeLayoutCompatible,
   isPaginatedOfficeMimeType,
@@ -599,6 +606,7 @@ export {
   RUN_STATES,
   RUN_TRIGGER_TYPES,
   TERMINAL_EXECUTION_STATUSES,
+  WORKER_CRASH_LOOP,
   compareTriggeredByActors,
   executionPhaseDurationMs,
   executionPhaseLabel,

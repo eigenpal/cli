@@ -1,13 +1,12 @@
-import { describe, expect, test } from 'bun:test';
-
 import {
   aggregateByEvaluator,
   buildBatchDiff,
   buildExperimentOutputDiff,
   diffOutputJson,
-  fetchExperimentOutputs,
   type CompareInputRow,
-} from './experiment-compare';
+} from '@eigenpal/types';
+import { describe, expect, test } from 'bun:test';
+import { fetchExperimentOutputs } from './experiment-compare';
 
 describe('experiment output comparison', () => {
   test('compares actual outputs by example with structured paths', () => {

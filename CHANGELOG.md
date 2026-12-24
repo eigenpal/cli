@@ -1,5 +1,29 @@
 # @eigenpal/cli
 
+## 1.3.0
+
+### Patch Changes
+
+- 0af3621: `eigenpal run` and `eigenpal eval` say `no_match` when no release matches a version range. After `eigenpal release` in a project on EigenPal Git, the message no longer says that evals score the live build, because none start there by themselves.
+- f41a571: `eigenpal` uploads `.asice`, `.sce`, `.asics` and `.scs` files as signed containers.
+- cb36530: A project made with `eigenpal init` or `eigenpal clone` can be released right away. The files these commands add for you alone (the EigenPal skill and the link in `.eigenpal/`) no longer count as uncommitted changes that `eigenpal release` refuses, and a skill your repository already holds is left as it is. `eigenpal init` also writes and commits the generated types of the project, which `eigenpal dev` used to add later, and the refusal names the files that are not committed.
+
+  Clearer answers to common mistakes: `eigenpal release` on a `main` that lacks the last release says to run `git pull`, `eigenpal webhooks` on a workflow that is not live yet says to release it first, a mistyped automation name lists the names the project has, a mistyped command followed by arguments (`eigenpal inti payments`) gets a suggestion, and a server address without `http://` says what to type.
+
+- 17dd748: `eigenpal anonymize`, `eigenpal anonymize-batches add` and the SDKs add documents up to 25 MB on EigenPal Cloud. Before, files over 4.5 MB were refused there.
+- 0eb2346: Some warnings were missing when the CLI prints JSON (`--json`, or a pipe in CI). They are now in `warnings`: for example that packages were installed with `EIGENPAL_PACKAGE_REGISTRY=off`, or that `eigenpal init` could not write `package-lock.json`. `eigenpal dev` prints them while it runs.
+- c653a6f: The description of `email.send` and the docs in the CLI say that `server` takes the name of an email server, its id (`ems_…`) or a variable.
+- 1419def: `eigenpal eval` and `eigenpal experiments get` now say where an evaluator goes for the kind of automation you evaluated. For an agent, a parser or an extractor without an evaluator they name `createAgent({ ... })`, `createParser({ ... })` or `createExtractor({ ... })` in its own file, where they used to point to the `.output(...)` of a workflow. The suggested evaluator also fits the kind: an agent needs an `outputSchema`, and a parser is compared on its text.
+- c6263fd: The help and the bundled docs match what the commands do: `eigenpal init` says which servers host projects on EigenPal Git, setting a secret from a file is shown as `eigenpal variables set NAME @file --secret`, and the SDK guide says to name the project of the workflow or agent you run. The SDK error for a missing or invalid API key names the right place in Studio: Developer → API Keys.
+- 934dbe9: Errors a new project meets early say what helps. When a build fails on EigenPal's side, `eigenpal run`, `eval` and `status` say so, give the reason, and suggest trying again instead of fixing your source. `eigenpal release` does the same for the build of a merged branch, and builds it again. `eigenpal check <name>` suggests an eval only when there are examples, and otherwise how to add one from a run. `eigenpal automations get` explains how to add an evaluator to an agent, and a refused connection to your own computer first asks whether EigenPal is running there.
+
+  The project status names the cause of a failed build: `failureCause` is `project`, `eigenpal` or `other`.
+
+- a6d19c2: `eigenpal init <project>` works with that project's own API key when the project was already created in Studio and is still empty.
+- cea2531: The reference of the `review` step now says what happens: the schema, selection and instructions a verification queue sets replace those of the step.
+- 3eacf68: `eigenpal datasets add --from-run` now writes the corrections approved in Verification. It wrote the uncorrected output before, without saying so. It warns about corrections that are missing from the example, also when they were made in a review step you cannot open. When two corrections of a run differ, nothing is written until you name the right one with the new `--verification` flag. When you cannot read an approved verification, nothing is written either.
+- faeb762: `eigenpal webhooks rotate` no longer prints a secret URL or bearer secret that the live webhook trigger does not accept. It says which one the trigger accepts and changes nothing.
+
 ## 1.2.3
 
 ### Patch Changes

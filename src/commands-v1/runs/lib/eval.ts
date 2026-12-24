@@ -35,7 +35,7 @@ import {
   type ResolvedContext,
 } from '../../../kernel';
 import { ApiError, isServerUnavailable, type ApiClient } from '../../../lib/client';
-import { resolveLocalAutomation } from '../../../lib/local-automations';
+import { publicKind, resolveLocalAutomation } from '../../../lib/local-automations';
 import { experimentNext, renderExperiment } from './experiment-handlers';
 import {
   baselineSummary,
@@ -48,7 +48,7 @@ import {
 } from './experiments';
 import {
   checkRunText,
-  evaluatorFileOf,
+  evaluatorPlaceOf,
   liveAutomation,
   nameOfAutomationRef,
   namesPreview,
@@ -59,7 +59,7 @@ import {
   type PreviewWait,
 } from './start';
 import {
-  ADD_EVALUATOR,
+  addEvaluator,
   experimentFinal,
   experimentView,
   NOT_CHECKED,
@@ -240,9 +240,12 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
     throw serverAway(err, 'Nothing was started yet.', [evalAgain]);
   }
 
+  const recorded = plan.automationRecord?.kind;
+  const kind = local ? publicKind(local) : typeof recorded === 'string' ? recorded : null;
+
   // No examples is a state of the automation, not a missing thing: not_checked (exit 4) with how to add one.
   if (plan.examples?.length === 0)
-    failNothingToEvaluate(plan.automation, repo?.root, local, evaluated);
+    failNothingToEvaluate(plan.automation, kind, repo?.root, local, evaluated);
 
   progress(
     `Evaluating ${plan.automation}${live ? (plan.sourceRef ? `@${plan.sourceRef}` : ' (live)') : ' (local source as a draft)'}`
@@ -275,7 +278,7 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
       err.status === 400 &&
       /no examples/i.test(`${err.message} ${JSON.stringify(err.body ?? null)}`)
     )
-      failNothingToEvaluate(plan.automation, repo?.root, local, evaluated, err.message);
+      failNothingToEvaluate(plan.automation, kind, repo?.root, local, evaluated, err.message);
     throw serverAway(
       err,
       `It may have started the experiment: see \`eigenpal experiments list --automation ${plan.automation} --limit 3\` before you run the eval again.`,
@@ -313,8 +316,7 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
   };
   // A draft's or preview's experiment is listed with its live automation. A workflow that was never live
   // has no page yet; an agent has one from its first draft.
-  let hasPage =
-    (live && !namesPreview(version)) || (local?.kind ?? plan.automationRecord?.kind) === 'agent';
+  let hasPage = (live && !namesPreview(version)) || kind === 'agent';
   if (!hasPage) {
     try {
       const home = (await client.get(`/v1/experiments/${encodeURIComponent(id)}`)) as Obj;
@@ -327,7 +329,7 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
     automationId: plan.automationId,
     automation: plan.automationRecord,
     detail: { status: 'queued', ...created, id },
-    ctx: { ...base, automation: plan.automation, hasPage },
+    ctx: { ...base, automation: plan.automation, kind, hasPage },
   };
   if (ctx.flags.wait === false) {
     const view = { ...experimentView(loaded.detail, loaded.ctx), baseline: null };
@@ -392,11 +394,10 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
     }
   }
   const finished = experimentFinal(view.status);
-  const evaluatorFile =
-    view.checked === false ? await evaluatorFileOf(resolved, plan.automation) : null;
+  const place = view.checked === false ? await evaluatorPlaceOf(resolved, plan.automation) : null;
   const next = timedOut
     ? [`eigenpal experiments get ${id} --wait`]
-    : experimentNext(view, { evaluatorFile });
+    : experimentNext(view, { kind, ...place });
   // Nothing checked is not a pass (F13, Timur): exit 4, code not_checked; the examples ran and are in `result`.
   if (finished && !timedOut && view.status === NOT_CHECKED)
     throw notChecked(view, plan.automation, 'no evaluator', next);
@@ -544,6 +545,7 @@ function definesEvaluator(file: string): boolean | null {
  */
 function failNothingToEvaluate(
   automation: string,
+  kind: string | null,
   root: string | undefined,
   local: DiscoveredAutomation | undefined,
   version: string | null,
@@ -559,8 +561,8 @@ function failNothingToEvaluate(
     evaluated === true
       ? ''
       : evaluated === false
-        ? ` To grade it, the automation needs an evaluator: ${ADD_EVALUATOR}.`
-        : ` If it has no evaluator yet, ${ADD_EVALUATOR}.`;
+        ? ` To grade it, the automation needs an evaluator: ${addEvaluator(kind)}.`
+        : ` If it has no evaluator yet, ${addEvaluator(kind)}.`;
   const examples = `${automation}'s ${here} example${here === 1 ? '' : 's'} in ${dataset}`;
   // A branch or commit (or a release) is named as such, never as @live (dogfood R9 B1).
   const elsewhere = version !== null && version !== 'live' ? version : null;

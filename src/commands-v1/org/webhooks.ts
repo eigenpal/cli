@@ -81,7 +81,7 @@ export const webhooksRotate = defineCommand({
     2: 'replacing one needs --yes without a terminal',
     4: 'not allowed: you need Manager on the automation and a key that is not a project key',
     5: NOT_MANAGED,
-    6: 'the trigger verifies Twilio signatures and the installation has no public base URL',
+    6: 'the live trigger does not accept this kind of credential, or it verifies Twilio signatures and the installation has no public base URL',
   },
   confirm: 'consequential',
   seeAlso: ['eigenpal webhooks revoke <automation>'],

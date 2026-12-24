@@ -19,7 +19,7 @@ The `dataset/` folder is the automation's eval suite: every example runs with `e
 
 Write a dataset example in this folder from a run. You commit it.
 
-The example holds the run's input, its output as expected (a reviewer's corrections win) and its files. When a person changed values in a review step of the run, meta.json holds those values as the step's review fixture, so the eval completes the review the same way.
+The example holds the run's input, its output as expected (a reviewer's corrections win) and its files. The corrections are those of the run's review, or of its approved verification. When two corrections differ, nothing is written: name the right one with --verification. Nothing is written either when you cannot read an approved verification: the person who submitted it can. When a person changed values in a review step of the run, meta.json holds those values as the step's review fixture, so the eval completes the review the same way.
 
 ```text
 eigenpal datasets add
@@ -31,14 +31,16 @@ eigenpal datasets add
 eigenpal datasets add --from-run exec_8f2a
 eigenpal datasets add --from-run exec_8f2a --name over-limit-eur
 eigenpal datasets add --from-run exec_8f2a --project finance-ops
+eigenpal datasets add --from-run exec_8f2a --verification hrt_3c1d
 ```
 
 ### Flags
 
-| Flag               | Meaning                                      |
-| ------------------ | -------------------------------------------- |
-| `--from-run <run>` | The run to turn into an example              |
-| `--name <example>` | Example name (default: derived from the run) |
+| Flag                    | Meaning                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------- |
+| `--from-run <run>`      | The run to turn into an example                                                 |
+| `--name <example>`      | Example name (default: derived from the run)                                    |
+| `--verification <task>` | Take the corrections of this approved verification; `none` ignores Verification |
 
 ### Output
 
@@ -50,11 +52,12 @@ JSON with `--json`, automatic when stdout is not a terminal:
 
 ### Exit codes
 
-| Code | Meaning                                       |
-| ---- | --------------------------------------------- |
-| 0    | written; review and commit it                 |
-| 5    | no such run, or not in a project folder       |
-| 6    | an example with that name exists: pass --name |
+| Code | Meaning                                                                                                  |
+| ---- | -------------------------------------------------------------------------------------------------------- |
+| 0    | written; review and commit it                                                                            |
+| 4    | an approved verification of the run is not yours to read                                                 |
+| 5    | no such run or verification, or not in a project folder                                                  |
+| 6    | an example with that name exists: pass --name; or the corrections of the run differ: pass --verification |
 
 Changes nothing that cannot be undone; never asks.
 

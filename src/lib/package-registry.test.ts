@@ -15,6 +15,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { outputState, resetOutput } from '../kernel/output';
 import {
   applicableRegistry,
   organizationRegistry,
@@ -376,7 +377,15 @@ describe('reading the organization settings', () => {
 
       mode = 'old';
       setOrganizationRegistryForTests(undefined);
+      resetOutput({ json: true });
       expect(await organizationRegistry()).toBeNull();
+      // Said in the JSON document too: the install did not use the organization's registry.
+      expect(outputState().warnings).toEqual([
+        {
+          code: 'package_registry_unsupported',
+          message: expect.stringContaining('installing with your own npm configuration'),
+        },
+      ]);
 
       // A 404 from a host that is not an EigenPal API (wrong base URL, a proxy)
       // is not an older server: the saved settings still apply.
@@ -401,6 +410,7 @@ describe('reading the organization settings', () => {
       expect(String(refused)).toContain('refused the API key (HTTP 401)');
       expect(String(refused)).toContain('EIGENPAL_PACKAGE_REGISTRY=off');
     } finally {
+      resetOutput({});
       setRegistrySignIn(() => null);
       process.env.HOME = previousHome;
       api.close();

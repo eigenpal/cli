@@ -18,8 +18,9 @@ The environments of a project and what is live in each are in `eigenpal status`.
    rules let you, waits until the build is live and tags it. A head that does not build is never merged: the release
    stops with `build_failed` and the first error (file and line), the request stays open and what is live does not
    change. The check `EigenPal / <project>` (its evals) is shown (`check` in the plan and the result), never waited
-   for; a pending or failed check does not hold the release. So the build goes live before any eval scores it, and the release's
-   evals then score the live build (`eigenpal releases get <version>` shows them). For scores before it is live,
+   for; a pending or failed check does not hold the release. So the build goes live before any eval scores it. On GitHub
+   and GitLab the release's evals then score the live build (`eigenpal releases get <version>` shows them); on EigenPal
+   Git none start by themselves. For scores before it is live,
    run `eigenpal eval <automation>@<branch>` on the pushed branch first.
 4. Go on with the next change. The release lands your branch with a merge commit where the repository allows one,
    so the branch is in main's history and the next change can go on from it (the next release merges main into it

@@ -141,6 +141,13 @@ describe('eigenpal check', () => {
       'Next: eigenpal automations get payment-review   eigenpal eval payment-review'
     );
     expect(named.stdout.split('Next:')).toHaveLength(2);
+    // Without examples an eval has nothing to run: how a run becomes the first one.
+    rmSync(join(root, 'payments/payment-review/dataset'), { recursive: true });
+    const bare = await runInProcess(['check', 'payment-review'], { cwd: root, env: signedOut });
+    expect(bare.json<{ next: string[] }>().next).toEqual([
+      'eigenpal automations get payment-review',
+      'eigenpal datasets add --from-run <run>',
+    ]);
 
     writeFileSync(
       join(root, 'payments/payment-review/policy.ts'),
@@ -1330,6 +1337,13 @@ describe('eigenpal automations', () => {
       inputs: [expect.objectContaining({ name: 'text', required: true })],
     });
     expect(paths.filter((path) => path.includes('agent-definition'))).toEqual([]);
+    // An agent has no .output(...): its evaluators are declared on the agent.
+    const human = await runInProcess(['automations', 'get', 'contract-reviewer', '--no-json'], {
+      cwd: root,
+      env: { EIGENPAL_API_KEY: KEY, EIGENPAL_BASE_URL: s.url.origin, NO_COLOR: '1' },
+    });
+    expect(human.stdout).toContain('added with .defineEvaluator(...) on the agent');
+    expect(human.stdout).not.toContain('.output(');
   });
 
   test('outside a project and signed out: not_signed_in (exit 4)', async () => {
@@ -1667,6 +1681,20 @@ describe('eigenpal status', () => {
     const codes = doc.problems.map((p: { code: string }) => p.code);
     expect(codes).toContain('build_failed');
     expect(codes).not.toContain('not_linked');
+    // Only the project's own error is the user's to fix.
+    const hintFor = async (failureCause?: string) => {
+      const live = { ...failed, build: { ...failed.build, failureCause } };
+      const at = server([], { current: null, live });
+      const r = await runInProcess(['status', '--project', 'prj_1'], { cwd: root, env: env(at) });
+      return r
+        .json<{ problems: Array<{ code: string; hint: string }> }>()
+        .problems.find((p) => p.code === 'build_failed')!.hint;
+    };
+    expect(await hintFor()).toContain('`eigenpal check`');
+    expect(await hintFor('project')).toContain('`eigenpal check`');
+    expect(await hintFor('eigenpal')).toContain("on EigenPal's side");
+    expect(await hintFor('eigenpal')).not.toContain('eigenpal check');
+    expect(await hintFor('other')).toContain('Your source is not the cause');
     // An older build is still live: that one is named, with its own commit.
     const older = server([], {
       current: null,

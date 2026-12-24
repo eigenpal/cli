@@ -80,8 +80,12 @@ export {
   type TableCell,
 } from './parser';
 export {
+  ASIC_MIME_TYPE_BY_EXTENSION,
   ZIP_ARCHIVE_MIME_TYPES,
   ZIP_CANONICAL_MIME_TYPE,
+  isAsicContainerFilename,
+  isAsicContainerMimeType,
+  isAsicMetadataPath,
   isZipArchive,
   isZipArchiveFilename,
   isZipArchiveMimeType,

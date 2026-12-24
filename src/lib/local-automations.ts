@@ -75,6 +75,14 @@ export function resolveLocalAutomation(
   );
 }
 
+/** The names a mistyped one is up against, as a sentence for a `not_found` hint. */
+export function knownAutomations(repo: RepoContext): string {
+  const names = repo.automations.map((a) => a.name);
+  if (!names.length) return 'This project has no automations yet.';
+  const more = names.length > 20 ? ` and ${names.length - 20} more` : '';
+  return `Its automations are: ${names.slice(0, 20).join(', ')}${more}.`;
+}
+
 function hasTrackedRef(root: string): boolean {
   return git(root, ['rev-parse', '--verify', '--quiet', `${localBaselineRef(root)}^{commit}`]).ok;
 }

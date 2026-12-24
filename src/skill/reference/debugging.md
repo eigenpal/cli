@@ -95,7 +95,8 @@ read. Ask whoever may release the project to allow it for drafts, for a test
 credential only: "Available to drafts" on the Variables page, or
 `eigenpal variables set NAME --drafts --scope <organization|project>` with the
 scope the error names (no value: the stored one stays). Otherwise release and
-run the released version.
+run the released version. When the message says a run above it has been
+deleted, do not open the secret to drafts: start a new run.
 
 ## 4. Compare two runs
 

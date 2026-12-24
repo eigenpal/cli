@@ -40,6 +40,8 @@ describe('a request that gets no answer names the URL it tried', () => {
     expect(cli.message).toContain('/source/repository');
     expect(cli.message).not.toContain('project=p');
     expect(cli.hint).toContain('127.0.0.1 is this computer');
+    // First whether it runs, then the server's own address.
+    expect(cli.hint).toMatch(/Is EigenPal running here.*SERVER_BASE_URL/);
   });
 
   test('a remote host gets a hint for its error code, and no credentials or query', () => {
@@ -54,5 +56,17 @@ describe('a request that gets no answer names the URL it tried', () => {
       'Could not reach git.acme.test/projects/prj_1.git/info/refs (ENOTFOUND).'
     );
     expect(error.hint).toContain('git.acme.test does not resolve');
+  });
+
+  test('https to a server that speaks plain HTTP says to write http://', () => {
+    const tls = Object.assign(new Error('wrong version number'), {
+      code: 'ERR_SSL_WRONG_VERSION_NUMBER',
+    });
+    const error = new UnreachableError(
+      'https://localhost:3000/v1/auth/check',
+      new TypeError('fetch failed', { cause: tls })
+    );
+    expect(error.hint).toContain('--base-url http://localhost:3000');
+    expect(error.hint).not.toContain('nothing answered');
   });
 });

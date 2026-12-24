@@ -14,6 +14,7 @@ import { lfsPointer, parseLfsPointer } from '@eigenpal/lfs/pointer';
 import { sha256 as sha256Bytes } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { DATASET_EXAMPLE_FOLDER_PATTERN, DatasetMetaSchema } from '../eval/dataset-archive';
+import { datasetExampleFilePath } from '../storage/s3-paths';
 
 /** The folder under an automation's folder that holds its dataset. */
 export const DATASET_DIR = 'dataset';
@@ -275,8 +276,9 @@ export function datasetTreeDigest(entries: readonly DatasetTreeEntry[]): string 
 
 /**
  * The examples of a dataset folder and what is wrong with it. `entries` are the blobs under the folder
- * (paths relative to it); `read` returns a blob's bytes. A problem never throws: it is reported, and an
- * example with an error is left out of `examples`.
+ * (paths relative to it); `read` returns a blob's bytes, and a failure of it is thrown (one with status
+ * 413, a file too large for the host to serve, is a problem of that example). A problem never
+ * throws: it is reported, and an example with an error is left out of `examples`.
  */
 export async function readDatasetTree(
   entries: readonly DatasetTreeEntry[],
@@ -329,15 +331,26 @@ async function readExample(
     );
     return null;
   }
+  /** Null: the Git host does not serve a file of this size (413), now or later. Any other failure throws. */
+  const readBlob = async (blob: string): Promise<Uint8Array | null> => {
+    try {
+      return await read(blob);
+    } catch (error) {
+      if ((error as { status?: unknown } | null)?.status === 413) return null;
+      throw error;
+    }
+  };
   const json = async (rel: string): Promise<unknown> => {
     const entry = list.find((e) => e.path === `${name}/${rel}`);
     if (!entry) return undefined;
-    if ((entry.size ?? 0) > DATASET_JSON_MAX_BYTES) {
+    // A read that fails throws: it says nothing about the file.
+    const bytes = (entry.size ?? 0) > DATASET_JSON_MAX_BYTES ? null : await readBlob(entry.blob);
+    if (!bytes) {
       fail('dataset_json_invalid', `${rel} is larger than 8 MB.`, `${name}/${rel}`);
       return undefined;
     }
     try {
-      return JSON.parse(new TextDecoder().decode(await read(entry.blob))) as unknown;
+      return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
     } catch {
       fail('dataset_json_invalid', `${rel} is not valid JSON.`, `${name}/${rel}`);
       return undefined;
@@ -358,6 +371,8 @@ async function readExample(
       );
   }
   const files: DatasetExampleFile[] = [];
+  /** In the folder, but with a name storage cannot keep: `input/<path>`. */
+  const unstorable = new Set<string>();
   for (const entry of list) {
     const rel = entry.path.slice(name.length + 1);
     const role: DatasetFileRole | null = rel.startsWith('input/')
@@ -366,12 +381,32 @@ async function readExample(
         ? 'expected'
         : null;
     if (!role) continue;
-    const bytes = await read(entry.blob);
+    const path = rel.slice(role.length + 1);
+    try {
+      datasetExampleFilePath(path);
+    } catch {
+      unstorable.add(rel);
+      fail(
+        'dataset_file_ref_invalid',
+        `${rel} has a name the dataset cannot store: use at most 255 characters, without backslashes or control characters.`,
+        entry.path
+      );
+      continue;
+    }
+    const bytes = await readBlob(entry.blob);
+    if (!bytes) {
+      fail(
+        'dataset_file_missing',
+        `${rel} is too large to read from Git: track it with Git LFS.`,
+        entry.path
+      );
+      continue;
+    }
     const pointer = bytes.byteLength === 0 ? { oid: sha256(''), size: 0 } : parseLfsPointer(bytes);
     // Not a pointer: a plain Git file (the repository does not track it with LFS).
     files.push({
       role,
-      path: rel.slice(role.length + 1),
+      path,
       ...(pointer ?? { oid: bytesToHex(sha256Bytes(bytes)), size: bytes.byteLength, bytes }),
     });
   }
@@ -388,7 +423,7 @@ async function readExample(
     const have = new Set(files.filter((f) => f.role === role).map((f) => f.path));
     const named = new Set(datasetFileRefs(value, role));
     for (const path of named)
-      if (!have.has(path))
+      if (!have.has(path) && !unstorable.has(`${role}/${path}`))
         fail(
           'dataset_file_ref_missing',
           `${role}/${path} is named but not in the folder.`,

@@ -59,6 +59,8 @@ export {
   WORKFLOW_EXECUTION_STATUSES,
   WorkflowExecutionStatusSchema,
   WorkflowExecutionStatusValue,
+  isAgentEvaluationRun,
+  isWorkflowEvaluationRun,
   type ExecutionType,
   type StepExecutionStatus,
   type TriggerType,

@@ -96,8 +96,14 @@ export class UnreachableError extends Error {
     } catch {
       // Not a URL: the generic hint below.
     }
+    // `--base-url localhost:3000` means https: a server that speaks plain HTTP there answers with this.
+    if (
+      this.code === 'ERR_SSL_WRONG_VERSION_NUMBER' ||
+      this.code === 'ERR_SSL_PACKET_LENGTH_TOO_LONG'
+    )
+      return `The server at ${new URL(this.url).host} answers plain HTTP, not HTTPS. Give its address with http:// (for example --base-url http://${new URL(this.url).host}).`;
     if (host && isLoopbackHost(host))
-      return `${host} is this computer, and nothing answered there. If the EigenPal server handed out this address, it is the server's internal address: ask its operator to set the server's public URL (SERVER_BASE_URL).`;
+      return `${host} is this computer, and nothing answered there. Is EigenPal running here, on that port? If you start it yourself, start it and run the command again. If the EigenPal server handed out this address, it is the server's internal address: ask its operator to set the server's public URL (SERVER_BASE_URL).`;
     switch (this.code) {
       case 'ENOTFOUND':
       case 'EAI_AGAIN':

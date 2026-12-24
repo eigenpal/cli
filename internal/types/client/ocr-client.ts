@@ -164,6 +164,12 @@ export interface OCRResult {
 
   /** Canonical structured document when the provider exposes openparser@1 layout data. */
   structured?: StructuredDocument;
+
+  /**
+   * The provider's id of the job behind this result, for a provider that answers a repeated `idempotencyKey`
+   * with the job it already ran. One job is billed once, however often its result is read.
+   */
+  jobId?: string;
 }
 
 /**

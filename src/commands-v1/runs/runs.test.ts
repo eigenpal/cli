@@ -96,6 +96,9 @@ function liveAutomation() {
 
 const SNIPPET =
   ".defineEvaluator('fields', exactDiff({ select: (output) => output })).defineEvalPass(weightedScore({ weights: { fields: 1 }, threshold: 1 }))";
+/** The whole output of a parser holds pages and boxes: its text is what expected.json can state. */
+const PARSER_SNIPPET =
+  ".defineEvaluator('text', exactDiff({ select: (output) => ({ text: output.text }) })).defineEvalPass(weightedScore({ weights: { text: 1 }, threshold: 1 }))";
 
 describe('run', () => {
   test('a Studio link names the organization of the sign-in, so it opens there', async () => {
@@ -609,6 +612,36 @@ describe('run', () => {
       },
     });
     expect(calls().some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  test("a preview whose build failed on EigenPal's side is not the branch's to fix", async () => {
+    on('GET', '/v1/automations/payment-review', {
+      status: 404,
+      body: { error: { message: 'Automation not found' } },
+    });
+    let failureCause = 'eigenpal';
+    on('GET', '/v1/projects/finance-ops/status', () => ({
+      body: {
+        previews: [
+          {
+            branch: 'feature/new-vendor',
+            headCommit: 'a'.repeat(40),
+            build: { id: 'bld_1', status: 'failed', commitSha: 'a'.repeat(40), failureCause },
+            previewed: false,
+            waitingForSlot: false,
+            problem: 'The code sandbox could not be started.',
+          },
+        ],
+      },
+    }));
+    const args = ['run', 'payment-review@feature/new-vendor', '--input', 'amount=3'];
+    const ours = (await cli(args)).json<{ error: Record<string, unknown> }>().error;
+    expect(ours).toMatchObject({ code: 'build_failed', next: ['eigenpal status'] });
+    expect(ours.message).toContain('The code sandbox could not be started.');
+    expect(ours.hint).toContain("on EigenPal's side");
+    failureCause = 'project';
+    const source = (await cli(args)).json<{ error: Record<string, unknown> }>().error;
+    expect(source).toMatchObject({ next: ['eigenpal check'] });
   });
 
   test('<project>/<automation> runs it in that project', async () => {
@@ -2100,48 +2133,93 @@ describe('experiments', () => {
     expect(r.json<{ error: Obj }>().error).toMatchObject({ code: 'not_checked' });
   });
 
-  test('in a clone, an experiment that checked nothing names the automation file to add the evaluator to', async () => {
-    on('GET', '/v1/experiments/exp_41', { id: 'exp_41', automationId: 'aut_1' });
-    on('GET', '/v1/automations/aut_1/experiments/exp_41', {
-      ...experiment,
-      runs: experiment.runs.map((r) => ({ ...r, outcome: 'ungraded', evalPassed: null })),
-      resultsByRun: {},
-    });
-    on('GET', '/v1/automations/aut_1', automation);
-    const made = ['eigenpal.config.ts', '.eigenpal', 'finance'];
-    try {
-      writeFileSync(join(dir, 'eigenpal.config.ts'), 'export default {};\n');
-      mkdirSync(join(dir, '.eigenpal'), { recursive: true });
-      writeFileSync(
-        join(dir, '.eigenpal/project.json'),
-        JSON.stringify({
-          version: 1,
-          name: 'finance-ops',
-          baseUrl: server.url,
-          gitRepositoryPath: 'prj_1',
-          remoteUrl: `${server.url}/projects/prj_1.git`,
-          project: { id: 'prj_1', slug: 'finance-ops' },
-        })
-      );
-      mkdirSync(join(dir, 'finance/payment-review'), { recursive: true });
-      writeFileSync(
-        join(dir, 'finance/payment-review/workflow.ts'),
-        "import { createWorkflow } from '@eigenpal/automations';\nexport default createWorkflow({});\n"
-      );
-      const r = await cli(['experiments', 'get', 'exp_41']);
-      expect(r.exitCode).toBe(0);
-      // F12: next[0] is the exact edit (snippet, place, absolute file), next[1] the eval to rerun.
-      expect(r.json()).toMatchObject({
-        checked: false,
-        next: [
-          `add ${SNIPPET} after .output(...) in ${join(realpathSync(dir), 'finance', 'payment-review', 'workflow.ts')} (exactDiff and weightedScore from '@eigenpal/automations')`,
-          'eigenpal eval payment-review --project finance-ops',
-        ],
+  // A parser or an extractor is a workflow with a document kind in the clone: it has no .output(...) either.
+  test.each([
+    [
+      'workflow',
+      'workflow.ts',
+      "import { createWorkflow } from '@eigenpal/automations';\nexport default createWorkflow({});\n",
+      '.output(...)',
+      SNIPPET,
+      '',
+    ],
+    [
+      'agent',
+      'agent.ts',
+      "import { createAgent } from '@eigenpal/automations';\nexport default createAgent({ instructions: 'Review.' });\n",
+      'createAgent({ ... })',
+      SNIPPET,
+      '; the agent needs an outputSchema',
+    ],
+    [
+      'extractor',
+      'extractor.ts',
+      "import { createExtractor } from '@eigenpal/automations';\nexport default createExtractor({ schema: {} });\n",
+      'createExtractor({ ... })',
+      SNIPPET,
+      '',
+    ],
+    [
+      'parser',
+      'parser.ts',
+      "import { createParser } from '@eigenpal/automations';\nexport default createParser();\n",
+      'createParser({ ... })',
+      PARSER_SNIPPET,
+      '',
+    ],
+  ])(
+    'in a clone, %s: what checked nothing names %s to add the evaluator to',
+    async (kind, file, source, place, snippet, needs) => {
+      on('GET', '/v1/experiments/exp_41', { id: 'exp_41', automationId: 'aut_1' });
+      on('GET', '/v1/automations/aut_1/experiments/exp_41', {
+        ...experiment,
+        runs: experiment.runs.map((r) => ({ ...r, outcome: 'ungraded', evalPassed: null })),
+        resultsByRun: {},
       });
-    } finally {
-      for (const name of made) rmSync(join(dir, name), { recursive: true, force: true });
+      on('GET', '/v1/automations/aut_1', { ...automation, kind });
+      on('GET', '/v1/automations/payment-review', { ...automation, kind });
+      on('POST', '/v1/automations/aut_1/experiments', () => ({
+        status: 400,
+        body: { error: { code: 'validation_failed', message: 'The automation has no examples.' } },
+      }));
+      const made = ['eigenpal.config.ts', '.eigenpal', 'finance'];
+      try {
+        writeFileSync(join(dir, 'eigenpal.config.ts'), 'export default {};\n');
+        mkdirSync(join(dir, '.eigenpal'), { recursive: true });
+        writeFileSync(
+          join(dir, '.eigenpal/project.json'),
+          JSON.stringify({
+            version: 1,
+            name: 'finance-ops',
+            baseUrl: server.url,
+            gitRepositoryPath: 'prj_1',
+            remoteUrl: `${server.url}/projects/prj_1.git`,
+            project: { id: 'prj_1', slug: 'finance-ops' },
+          })
+        );
+        mkdirSync(join(dir, 'finance/payment-review'), { recursive: true });
+        writeFileSync(join(dir, `finance/payment-review/${file}`), source);
+        const r = await cli(['experiments', 'get', 'exp_41']);
+        expect(r.exitCode).toBe(0);
+        // F12: next[0] is the exact edit (snippet, place, absolute file), next[1] the eval to rerun.
+        expect(r.json()).toMatchObject({
+          checked: false,
+          next: [
+            `add ${snippet} after ${place} in ${join(realpathSync(dir), 'finance', 'payment-review', file)} (exactDiff and weightedScore from '@eigenpal/automations'${needs})`,
+            'eigenpal eval payment-review --project finance-ops',
+          ],
+        });
+        expect(String(r.json<Obj>().note)).toContain(`after ${place} add ${snippet}`);
+
+        // `eval` reads the kind from the clone, also of what is live.
+        const evaluated = await cli(['eval', 'payment-review@live']);
+        expect(evaluated.exitCode).toBe(4);
+        expect(evaluated.stdout).toContain(`after ${place} add ${snippet}`);
+      } finally {
+        for (const name of made) rmSync(join(dir, name), { recursive: true, force: true });
+      }
     }
-  });
+  );
 
   test('get reports passed and failed examples by field and evaluator', async () => {
     experimentRoutes();
@@ -3000,6 +3078,59 @@ describe('eval', () => {
       next: ['eigenpal experiments get exp_41 --wait --project finance-ops'],
     });
   });
+
+  test.each([
+    // Without an outputSchema an agent's output has no type, and the evaluator does not compile.
+    ['agent', 'agent.ts', 'createAgent({ ... })', SNIPPET, '; the agent needs an outputSchema'],
+    ['extractor', 'extractor.ts', 'createExtractor({ ... })', SNIPPET, ''],
+    ['parser', 'parser.ts', 'createParser({ ... })', PARSER_SNIPPET, ''],
+  ])(
+    'without an evaluator, the advice (%s) names %s and %s, never .output(...)',
+    async (kind, file, place, snippet, needs) => {
+      const record = { ...automation, kind };
+      on('GET', '/v1/automations/payment-review', record);
+      on('GET', '/v1/automations/aut_1', record);
+      let examples = true;
+      on('POST', '/v1/automations/aut_1/experiments', () =>
+        examples
+          ? { status: 200, body: { id: 'exp_41', automationId: 'aut_1' } }
+          : {
+              status: 400,
+              body: {
+                error: { code: 'validation_failed', message: 'The automation has no examples.' },
+              },
+            }
+      );
+      on('GET', '/v1/experiments/exp_41', { id: 'exp_41', automationId: 'aut_1' });
+      const ungraded = {
+        ...experiment,
+        runs: experiment.runs.map((r) => ({ ...r, outcome: 'ungraded', evalPassed: null })),
+        resultsByRun: {},
+      };
+      on('GET', '/v1/automations/aut_1/experiments/exp_41', ungraded);
+      on('GET', '/v1/automations/aut_1/experiments', { data: [ungraded], total: 1 });
+      on('GET', /\/v1\/runs\/exec_/, run('succeeded'));
+      const edit = `add ${snippet} after ${place} in payment-review/${file} of a clone of the project (exactDiff and weightedScore from '@eigenpal/automations'${needs})`;
+
+      const evaluated = await cli(['eval', 'payment-review@live']);
+      expect(evaluated.exitCode).toBe(4);
+      expect((evaluated.json<{ error: Obj }>().error.next as string[])[0]).toBe(edit);
+      expect(evaluated.stdout).toContain(`after ${place} add ${snippet}`);
+      expect(evaluated.stdout).not.toContain('.output(');
+
+      const got = await cli(['experiments', 'get', 'exp_41']);
+      expect((got.json<Obj>().next as string[])[0]).toBe(edit);
+      expect(got.stdout).not.toContain('.output(');
+
+      // Without examples too, the hint to add an evaluator names the right place.
+      examples = false;
+      const empty = await cli(['eval', 'payment-review@live']);
+      expect(empty.exitCode).toBe(4);
+      expect(empty.stdout).toContain('payment-review has no examples');
+      expect(empty.stdout).toContain(`after ${place} add ${snippet}`);
+      expect(empty.stdout).not.toContain('.output(');
+    }
+  );
 
   test('F13: without an evaluator nothing is checked: exit 4 not_checked, said first, the examples still in the result, next is the file that adds the evaluator', async () => {
     liveAutomation();

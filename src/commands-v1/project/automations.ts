@@ -25,6 +25,7 @@ import { fieldsFromJsonSchema, inputTypeLabel, type InputField } from '../../lib
 import { ApiError, type ApiClient } from '../../lib/client';
 import {
   automationState,
+  knownAutomations,
   loadRepo,
   localBaselineRef,
   localDetails,
@@ -330,7 +331,7 @@ export const automationsGet = defineCommand({
     'outputSchema',
     'variables[]{name,defined,scope}',
     "dataset{examples,names,counted ('clone' when @live counted the examples of this clone)}",
-    'evaluator (true when eval can grade it: .defineEvaluator after .output; null when the server does not say)',
+    'evaluator (true when eval can grade it: .defineEvaluator in its source; null when the server does not say)',
     'example',
     'exampleJson',
     'url',
@@ -570,7 +571,7 @@ async function getLocal(
   const automation = resolveLocalAutomation(repo, name);
   if (!automation)
     throw new CliError('not_found', `No automation named ${name} in this project.`, {
-      hint: 'See the automations with `eigenpal automations list`, or the live ones with `eigenpal automations list --live`.',
+      hint: `${knownAutomations(repo)} See them with \`eigenpal automations list\`, or the live ones with \`eigenpal automations list --live\`.`,
       next: ['eigenpal automations list'],
     });
   const detail = await localDetails(repo, automation);
@@ -779,7 +780,7 @@ function renderAutomation(r: Record<string, unknown>): string {
         ? 'not counted (examples are files in the source)'
         : `${dataset.examples} example${dataset.examples === 1 ? '' : 's'}${dataset.counted === 'clone' ? ' in this clone' : ''}`
     }`,
-    `${pc.dim('Evaluator')}  ${r.evaluator === null ? 'unknown' : r.evaluator ? 'yes' : pc.yellow('none: eval checks nothing until one is added after .output(...)')}`
+    `${pc.dim('Evaluator')}  ${r.evaluator === null ? 'unknown' : r.evaluator ? 'yes' : pc.yellow(`none: eval checks nothing until one is added ${r.kind === 'workflow' ? 'after .output(...)' : `with .defineEvaluator(...) on the ${r.kind}`}`)}`
   );
   if (r.url) lines.push(`${pc.dim('Studio')}   ${r.url}`);
   lines.push('', `${pc.dim('Example:')} ${r.example}`);

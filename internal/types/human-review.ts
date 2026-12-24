@@ -433,7 +433,7 @@ export const HumanReviewStepConfigSchema = z
       .max(200)
       .optional()
       .describe(
-        'The verification queue of this project the task goes to, by name (the folder of its queue.ts). Its schema, selection and instructions apply where the step sets none.'
+        'The verification queue of this project the task goes to, by name (the folder of its queue.ts). The schema, selection and instructions it sets replace those of this step.'
       ),
   })
   .strict();
@@ -665,6 +665,8 @@ export const HumanReviewLineageSourceSchema = z
     stepName: z.string().min(1),
     lineageArtifactKey: z.string().min(1).nullable(),
     parsedDocumentArtifactKey: z.string().min(1).nullable(),
+    /** The file the reviewed data was read from, unchanged since. Only on tasks of a queue. */
+    sourceFileId: z.string().min(1).optional(),
   })
   .strict();
 

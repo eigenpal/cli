@@ -19,9 +19,9 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getProcessEnv } from '../env';
+import { warning } from '../kernel/output';
 import { monorepoFile, monorepoSdk } from './monorepo';
 import { organizationRegistry } from './package-registry';
-import { warn } from './ui';
 
 export {
   agentReferencePlugin,
@@ -47,7 +47,7 @@ function cliOptions(): CompileOptions {
   return {
     env: getProcessEnv(),
     registry: organizationRegistry,
-    warn,
+    warn: (line) => warning('build_warning', line),
     nestedProjectCache: NESTED_PROJECTS,
     ...(sdk ? { sdkFallback: { entry: sdk, resolveDir: monorepoFile('packages/cli')! } } : {}),
   };

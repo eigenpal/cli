@@ -44,7 +44,13 @@ async function target(ctx: HandlerContext): Promise<Target> {
   const given = String(ctx.args.automation);
   const rc = await resolveContext(ctx, { preferProject: true });
   const project = rc.project?.ref ?? null;
-  const id = await automationIdByName(rc.client, given, project);
+  const id = await automationIdByName(rc.client, given, project).catch((err: unknown) => {
+    if (!(err instanceof CliError && err.code === 'not_found')) throw err;
+    throw new CliError('not_found', err.message, {
+      hint: 'Check the name. Webhook credentials belong to the live version of a workflow or agent. A new one has none yet: release it with `eigenpal release`, then run this again.',
+      next: ['eigenpal automations list --live'],
+    });
+  });
   let name = given;
   let projectSlug = rc.project?.slug ?? project;
   if (isAutomationId(given)) {
@@ -99,7 +105,10 @@ async function call<T>(t: Target, run: () => Promise<unknown>): Promise<T> {
       });
     if (err instanceof ApiError && err.status === 409)
       throw new CliError('conflict', err.message, {
-        hint: 'Ask the operator of this EigenPal installation to set its public base URL.',
+        hint:
+          err.code === 'webhook_credential_not_accepted'
+            ? 'The message says what the trigger uses. `--kind url` and `--kind bearer` pick the credential here.'
+            : 'Ask the operator of this EigenPal installation to set its public base URL.',
       });
     throw err;
   }

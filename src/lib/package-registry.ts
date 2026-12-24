@@ -24,9 +24,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { env } from '../env';
+import { warning } from '../kernel/output';
 import { resolveRequestUrl } from './api-paths';
 import { configDir } from './credentials';
-import { warn } from './ui';
 
 const FETCH_TIMEOUT_MS = 5_000;
 
@@ -77,7 +77,8 @@ function writeCache(path: string, settings: PackageRegistrySettings): void {
 
 async function load(): Promise<OrganizationRegistry | null> {
   if (/^(off|0|false|no)$/i.test(env.EIGENPAL_PACKAGE_REGISTRY ?? '')) {
-    warn(
+    warning(
+      'package_registry_off',
       "EIGENPAL_PACKAGE_REGISTRY=off: installing with your own npm configuration, not the organization's package registry settings."
     );
     return null;
@@ -104,7 +105,8 @@ async function load(): Promise<OrganizationRegistry | null> {
     // A server from before package registry settings has nothing to apply,
     // but only a server that otherwise answers as EigenPal is one.
     if (response.status === 404 && (await answersAsEigenPal(get))) {
-      warn(
+      warning(
+        'package_registry_unsupported',
         `${config.baseUrl} has no package registry settings (an older server): installing with your own npm configuration.`
       );
       return null;

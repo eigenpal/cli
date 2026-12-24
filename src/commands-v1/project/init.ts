@@ -63,10 +63,9 @@ export const init = defineCommand({
   sdk: { local: 'Writes a new project folder from a starter on this machine.' },
   lane: 'P',
   group: 'project',
-  summary:
-    'Write a new project: files only in a GitHub or GitLab clone, else on EigenPal Git (cloud).',
+  summary: 'Write a new project: files only in a GitHub or GitLab clone, else on EigenPal Git.',
   description:
-    'In a clone of a GitHub or GitLab repository it only writes the files, into the folder you are in (or --dir), next to what the repository holds, and needs no sign-in, and without --starter it writes the one-step blank starter (the first commit goes live as it is); the project is named after the folder of the clone (after the repository when the folder only repeats its name or is a generic one such as repo) unless you name it. A package.json the clone has is merged: what the project needs is added, and what it holds stays. Commit them, then `eigenpal projects create` pushes them to the production branch and creates the project. Elsewhere it creates the project on EigenPal Git, which only EigenPal cloud has (a self-hosted EigenPal answers conflict: use a GitHub or GitLab clone there): without --no-remote it needs a sign-in, and nothing is written when the name is taken. It installs the EigenPal skill for the coding tools the project uses, and runs `eigenpal setup` without its lint step: a pre-push hook that runs `eigenpal check` and, in a GitHub or GitLab clone, the CI job that runs it on every pull or merge request.',
+    'In a clone of a GitHub or GitLab repository it only writes the files, into the folder you are in (or --dir), next to what the repository holds, and needs no sign-in, and without --starter it writes the one-step blank starter (the first commit goes live as it is); the project is named after the folder of the clone (after the repository when the folder only repeats its name or is a generic one such as repo) unless you name it. A package.json the clone has is merged: what the project needs is added, and what it holds stays. Commit them, then `eigenpal projects create` pushes them to the production branch and creates the project. Elsewhere it creates the project on EigenPal Git, which EigenPal cloud and the single-node image have (a Helm install answers conflict: use a GitHub or GitLab clone there): without --no-remote it needs a sign-in, and nothing is written when the name is taken. It installs the EigenPal skill for the coding tools the project uses, and runs `eigenpal setup` without its lint step: a pre-push hook that runs `eigenpal check` and, in a GitHub or GitLab clone, the CI job that runs it on every pull or merge request.',
   args: [{ name: 'name', summary: 'Project name (default: the folder name)' }],
   flags: [
     {
@@ -542,7 +541,7 @@ async function signIn(ctx: HandlerContext): Promise<ResolvedContext> {
   } catch (err) {
     if (err instanceof CliError && err.code === 'not_signed_in')
       throw new CliError('not_signed_in', err.message, {
-        hint: 'Sign in with `eigenpal auth login` to create the project on EigenPal Git, or add --no-remote to only write the files. A self-hosted EigenPal keeps projects in GitHub or GitLab: run `eigenpal init` in a clone of your repository instead (it needs no sign-in), commit, then `eigenpal projects create`.',
+        hint: 'Sign in with `eigenpal auth login` to create the project on EigenPal Git, or add --no-remote to only write the files. On a server without EigenPal Git (a Helm install), or to keep the project in GitHub or GitLab, run `eigenpal init` in a clone of your repository instead (it needs no sign-in), commit, then `eigenpal projects create`.',
         next: ['eigenpal auth login'],
       });
     throw err;
@@ -642,8 +641,9 @@ async function done(input: {
   created: (ProjectRemoteResult & { ok: true }) | null;
   resolved: ResolvedContext | null;
 }): Promise<void> {
-  const skills = installSkillForTools(input.target);
   const { created, resolved, shown } = input;
+  // The first commit is pushed already: the skill stays out of `git status`, or `release` would refuse.
+  const skills = installSkillForTools(input.target, [], { untracked: created !== null });
   // After the push: the hook runs `eigenpal check`, which needs the project's dependencies. EigenPal Git
   // checks every push itself and runs no CI. A folder that is no repository yet (--no-remote) gets none.
   const { changes: setup, next: setupNext } = existsSync(join(input.target, '.git'))
@@ -664,7 +664,7 @@ async function done(input: {
     {
       changed: true,
       message: created
-        ? `Created project ${created.project.slug} on EigenPal Git and pushed its first commit${setupNote(setup)}.`
+        ? `${created.createdProject ? `Created project ${created.project.slug} on EigenPal Git and pushed its first commit` : `Pushed the first commit to project ${created.project.slug} on EigenPal Git`}${setupNote(setup)}.`
         : `Wrote the project files in ${folderName(shown)}${setupNote(setup)} (not on EigenPal yet).`,
       url,
       next: created

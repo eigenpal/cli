@@ -28,6 +28,14 @@ import { parseDuration, parseInputFlag } from './values';
 import { waitFor } from './wait';
 
 describe('server errors map to the catalog', () => {
+  test('a version the server cannot resolve keeps its code', () => {
+    for (const code of ['no_match', 'not_in_release'])
+      expect(fromApiError(new ApiError(404, { code, message: 'No.' }))).toMatchObject({
+        code,
+        exitCode: 5,
+      });
+  });
+
   const cases: Array<[number, unknown, string, number]> = [
     [401, { issues: [{ message: 'Invalid API key' }] }, 'key_rejected', 4],
     [403, { error: 'Forbidden' }, 'forbidden', 4],

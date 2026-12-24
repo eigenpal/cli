@@ -216,6 +216,98 @@ describe('eigenpal anonymize', () => {
     });
   });
 
+  describe('a document over the request limit of EigenPal Cloud', () => {
+    const DOCUMENTS = '/v1/tools/anonymize/batches/anb_1/documents';
+    const UPLOADS = '/v1/files/uploads';
+
+    /** Runs the command with an 8 MB document; answers what the server got. */
+    async function add(
+      transport: 'http_chunked' | 'multipart',
+      document: Parameters<FakeServer['on']>[2]
+    ) {
+      server = fakeServer();
+      writeFileSync(join(server.cwd, 'Žiadosť.pdf'), Buffer.alloc(8 * 1024 * 1024, 1));
+      server.on('POST', '/v1/tools/anonymize/batches', () => ({ status: 201, body: batch([]) }));
+      server.on('POST', UPLOADS, () =>
+        transport === 'multipart'
+          ? { transport, url: '/v1/files', maxFileSizeBytes: 1e8 }
+          : {
+              transport,
+              uploadId: 'fup_1',
+              fileId: 'file_1',
+              chunkSizeBytes: 4 * 1024 * 1024,
+              chunkCount: 2,
+              chunksUrl: `${UPLOADS}/fup_1/chunks`,
+              completeUrl: `${UPLOADS}/fup_1/complete`,
+              expiresAt: NOW,
+              maxFileSizeBytes: 1e8,
+            }
+      );
+      for (const n of [0, 1])
+        server.on('PUT', `${UPLOADS}/fup_1/chunks/${n}`, () => ({
+          accepted: true,
+          chunkIndex: n,
+          size: 4 * 1024 * 1024,
+        }));
+      server.on('DELETE', `${UPLOADS}/fup_1`, () => ({ deleted: true }));
+      server.on('POST', DOCUMENTS, document);
+      server.on('GET', '/v1/tools/anonymize/batches/anb_1', () =>
+        batch([doc(1, 'Žiadosť.pdf', 'queued')])
+      );
+      const r = await server.run(['anonymize', 'Žiadosť.pdf']);
+      return { r, sent: server.callsTo('POST', DOCUMENTS).map((call) => call.body) };
+    }
+    const added = () => ({ status: 201, body: doc(1, 'Žiadosť.pdf', 'queued') });
+
+    test('goes to storage first and is added by its upload', async () => {
+      const { r, sent } = await add('http_chunked', added);
+      expect(r.exitCode).toBe(0);
+      expect(sent).toEqual([{ uploadId: 'fup_1', filename: 'Žiadosť.pdf' }]);
+      // The upload is not completed (it would become a file) and does not get the document's name.
+      expect(server.callsTo('POST', `${UPLOADS}/fup_1/complete`)).toEqual([]);
+      expect(server.callsTo('POST', UPLOADS)[0]!.body).toMatchObject({ filename: 'document.pdf' });
+    });
+
+    test('goes in the request when the server takes it', async () => {
+      const { r, sent } = await add('multipart', added);
+      expect(r.exitCode).toBe(0);
+      expect(sent).toHaveLength(1);
+      expect((sent[0]!.file as File).size).toBe(8 * 1024 * 1024);
+      expect(sent[0]!.uploadId).toBeUndefined();
+    });
+
+    test('goes in the request to a server that does not know uploadId, without leaving the upload', async () => {
+      const { r, sent } = await add('http_chunked', (call) =>
+        call.body.file
+          ? reply(413, { code: 'file_too_large', message: 'Files over 4 MB cannot be anonymized.' })
+          : reply(400, { code: 'bad_request', message: 'Missing file' })
+      );
+      expect(r.exitCode).toBe(1);
+      expect(sent).toHaveLength(2);
+      expect(server.callsTo('DELETE', `${UPLOADS}/fup_1`)).toHaveLength(1);
+      expect(r.json()).toMatchObject({
+        uploaded: 0,
+        rejected: [{ path: 'Žiadosť.pdf', message: 'Files over 4 MB cannot be anonymized.' }],
+      });
+    });
+
+    test('a refused document deletes the upload, is listed and is not sent again', async () => {
+      for (const [status, message] of [
+        [400, 'The filename is too long.'],
+        [410, 'The upload is gone.'],
+      ] as const) {
+        const { r, sent } = await add('http_chunked', () =>
+          reply(status, { code: 'refused', message })
+        );
+        expect(r.exitCode).toBe(1);
+        expect(r.json()).toMatchObject({ rejected: [{ path: 'Žiadosť.pdf', message }] });
+        expect(sent).toHaveLength(1);
+        expect(server.callsTo('DELETE', `${UPLOADS}/fup_1`)).toHaveLength(1);
+        server.close();
+      }
+    });
+  });
+
   test('nothing supported is a usage error before any request', async () => {
     server = fakeServer();
     writeFileSync(join(server.cwd, 'photo.png'), 'png');

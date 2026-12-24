@@ -38,7 +38,13 @@ const RepositorySchema = z.object({
 type Project = { id: string; slug: string };
 
 export type ProjectRemoteResult =
-  | { ok: true; project: Project; remoteUrl: string }
+  | {
+      ok: true;
+      project: Project;
+      remoteUrl: string;
+      /** True when this run created `project`; false when it filled one already there. */
+      createdProject: boolean;
+    }
   | {
       ok: false;
       /** Why the repository was not created or pushed, one sentence. */
@@ -112,21 +118,21 @@ export function connectionCause(error: unknown): string {
 }
 
 /**
- * The project to push to: a new EigenPal Git project, or the one an earlier
- * `init` of this folder created (its slug answers 409, or it is already the
- * folder's origin). Another kind of project of that name is refused.
+ * The project to push to: a new EigenPal Git project, or one that is already
+ * there (its slug answers 409, it is the folder's origin, or the key belongs to
+ * it). Another kind of project of that name is refused.
  */
 async function findOrCreateProject(
   client: ApiClient,
   slug: string,
   originProject: string | undefined
 ): Promise<{ project: Project; existing: boolean }> {
-  // A project key cannot create projects: only a rerun for its own project goes on.
+  // A project key cannot create projects: it fills its own, made in Studio or by an earlier run.
   const keyProject = await client.keyProject();
-  if (keyProject && !(originProject && isKeyProject(keyProject, originProject)))
+  if (keyProject && !isKeyProject(keyProject, originProject ?? slug))
     throw otherProjectError(keyProject, `create project ${slug}`);
   let refused: ApiError | null = null;
-  if (!originProject) {
+  if (!originProject && !keyProject) {
     try {
       const created = ProjectSchema.parse(
         // A replay of a create that went through answers 409, handled below: never two projects.
@@ -310,5 +316,5 @@ export async function createProjectRemote(input: {
     gitAuth
   );
   if (!push.ok) return failed(`git push failed: ${push.err.trim() || 'no output'}`);
-  return { ok: true, project, remoteUrl };
+  return { ok: true, project, remoteUrl, createdProject: !existing };
 }

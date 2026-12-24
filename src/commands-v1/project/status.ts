@@ -11,6 +11,7 @@ import {
 } from '../../kernel';
 import { HOSTED_BASE_URL } from '../../kernel/context';
 import { linkedFoldersBelow } from '../../kernel/cwd';
+import { buildFailureHint } from '../../lib/build-failure';
 import { ApiError, type ApiClient } from '../../lib/client';
 import { listProfiles } from '../../lib/credentials';
 import { isConnectionFailure } from '../../lib/format-error';
@@ -79,6 +80,8 @@ interface ProjectStatusBody {
       id: string;
       commitSha: string;
       status?: 'queued' | 'running' | 'succeeded' | 'failed';
+      /** Whose problem a failed build is; an older server does not say. */
+      failureCause?: string | null;
       activatedAt?: string | null;
     } | null;
     /** The build that is live, when it is not the latest one. */
@@ -443,7 +446,10 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
         problems.push({
           code: 'build_failed',
           message: body.live.problem,
-          hint: 'Run `eigenpal check` to see what does not build, fix it and push.',
+          hint: buildFailureHint(
+            body.live.build?.failureCause,
+            'Run `eigenpal check` to see what does not build, fix it and push.'
+          ),
         });
       // A failed promotion check or a problem of an environment is that environment's state:
       // it stays on the environment, not in problems (which are about this folder and sign-in).

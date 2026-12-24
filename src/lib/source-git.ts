@@ -4,12 +4,12 @@ import { delimiter, join, sep } from 'node:path';
 import { z } from 'zod';
 import { getProcessEnv } from '../env';
 import { CliError } from '../kernel/errors';
+import { warning } from '../kernel/output';
 import { ApiClient } from './client';
 import { requireApiKey, resolveApiKey, resolveSource, type CliConfig } from './config';
 import { readActiveCredentials } from './credentials';
 import { describeUrl, isLoopbackHost } from './format-error';
 import { gitInteractive, gitText, gitTopLevel, git as runGit, withGitConfig } from './git';
-import { warn } from './ui';
 
 export type SourceRepository = { gitRepositoryPath: string; remoteUrl: string };
 type GitAuthorEnv = Pick<
@@ -251,7 +251,8 @@ export async function configureSourceGitRepo(input: {
   // A project that depends on the CLI gets it with `npm install`, which its
   // next steps already say; warn only when nothing in the repository provides it.
   if (helper.startsWith('!npx ') && !dependsOnCli(input.gitRoot))
-    warn(
+    warning(
+      'git_sign_in_needs_install',
       'git pull and git push sign in through `npx eigenpal`: run `npm install` in the project first, or install the CLI globally (npm install -g @eigenpal/cli).'
     );
   runGitStrict(['config', '--local', 'credential.useHttpPath', 'true'], input.gitRoot);

@@ -815,6 +815,8 @@ export interface ExperimentContext {
   baseUrl: string;
   project: string | null;
   automation: string | null;
+  /** `workflow`, `agent`, `parser` or `extractor`: where an evaluator goes. Not known: advised as a workflow. */
+  kind?: string | null;
   /** Studio has a page for the automation: false for a workflow that only ever ran as a draft. */
   hasPage?: boolean;
   /** The file an evaluator goes in (`workflow.ts`, `extractor.ts`, ...), relative to here, in a clone. */
@@ -1168,12 +1170,45 @@ export function isFailedExample(example: Obj): boolean {
   );
 }
 
-/** The two calls that make an automation gradable: one evaluator over the whole output and its pass rule. */
-export const EVALUATOR_SNIPPET =
-  ".defineEvaluator('fields', exactDiff({ select: (output) => output })).defineEvalPass(weightedScore({ weights: { fields: 1 }, threshold: 1 }))";
+/** The two calls that make an automation gradable: one evaluator and its pass rule. */
+const evaluatorSnippet = (name: string, select: string) =>
+  `.defineEvaluator('${name}', exactDiff({ select: (output) => ${select} })).defineEvalPass(weightedScore({ weights: { ${name}: 1 }, threshold: 1 }))`;
 
-/** How to add an evaluator: the two calls after `.output(...)` (both are needed). */
-export const ADD_EVALUATOR = `after .output(...) add ${EVALUATOR_SNIPPET} (exactDiff and weightedScore from '@eigenpal/automations'; eigenpal docs read reference/evaluators)`;
+/** One evaluator over the whole output. */
+const EVALUATOR_SNIPPET = evaluatorSnippet('fields', 'output');
+
+/**
+ * Where an evaluator goes, by kind, and one that compiles there. Only a workflow has `.output(...)`; the other
+ * kinds chain evaluators on the call that creates them.
+ */
+const EVALUATOR_PLACE: Record<
+  string,
+  { after: string; file: string; snippet?: string; needs?: string }
+> = {
+  workflow: { after: '.output(...)', file: 'workflow.ts' },
+  agent: {
+    after: 'createAgent({ ... })',
+    file: 'agent.ts',
+    // Without one the type of the output is not known, and the evaluator does not compile.
+    needs: 'the agent needs an outputSchema',
+  },
+  parser: {
+    after: 'createParser({ ... })',
+    file: 'parser.ts',
+    // The whole output of a parser (pages, words, boxes) is not something to write down in expected.json.
+    snippet: evaluatorSnippet('text', '({ text: output.text })'),
+  },
+  extractor: { after: 'createExtractor({ ... })', file: 'extractor.ts' },
+};
+
+const evaluatorPlace = (kind: string | null | undefined) =>
+  EVALUATOR_PLACE[kind ?? 'workflow'] ?? EVALUATOR_PLACE.workflow!;
+
+/** How to add an evaluator to an automation of this kind: the two calls (both are needed) and where they go. */
+export function addEvaluator(kind: string | null | undefined): string {
+  const { after, snippet = EVALUATOR_SNIPPET, needs } = evaluatorPlace(kind);
+  return `after ${after} add ${snippet} (exactDiff and weightedScore from '@eigenpal/automations'${needs ? `; ${needs}` : ''}; eigenpal docs read reference/evaluators)`;
+}
 
 /** One line for an experiment with ungraded examples: why, and how to grade them. */
 /**
@@ -1230,13 +1265,14 @@ export function notScoredClause(
 export function ungradedNote(
   automation: string | null,
   ungraded: number,
-  total = ungraded
+  total = ungraded,
+  kind?: string | null
 ): string | null {
   if (ungraded === 0) return null;
   const ran = `${ungraded} example${ungraded === 1 ? '' : 's'} ran`;
   return ungraded >= total
-    ? `${ran}, none graded (${automation ?? 'the automation'} has no evaluator); to compare outputs with expected.json, ${ADD_EVALUATOR}.`
-    : `${ran} ungraded, not failed (no evaluator); to grade ${ungraded === 1 ? 'it' : 'them'}, ${ADD_EVALUATOR}.`;
+    ? `${ran}, none graded (${automation ?? 'the automation'} has no evaluator); to compare outputs with expected.json, ${addEvaluator(kind)}.`
+    : `${ran} ungraded, not failed (no evaluator); to grade ${ungraded === 1 ? 'it' : 'them'}, ${addEvaluator(kind)}.`;
 }
 
 /**
@@ -1292,12 +1328,12 @@ export function nothingChecked(automation: string | null, why: NothingCheckedWhy
  * clone; outside one, the automation's file in a clone of the project).
  */
 export function addEvaluatorNext(
-  ctx: Pick<ExperimentContext, 'automation' | 'evaluatorFile'>
+  ctx: Pick<ExperimentContext, 'automation' | 'kind' | 'evaluatorFile'>
 ): string {
+  const { after, file: entry, snippet = EVALUATOR_SNIPPET, needs } = evaluatorPlace(ctx.kind);
   const file =
-    ctx.evaluatorFile ??
-    `${ctx.automation ?? '<automation>'}/workflow.ts of a clone of the project`;
-  return `add ${EVALUATOR_SNIPPET} after .output(...) in ${file} (exactDiff and weightedScore from '@eigenpal/automations')`;
+    ctx.evaluatorFile ?? `${ctx.automation ?? '<automation>'}/${entry} of a clone of the project`;
+  return `add ${snippet} after ${after} in ${file} (exactDiff and weightedScore from '@eigenpal/automations'${needs ? `; ${needs}` : ''})`;
 }
 
 export function experimentView(experiment: Obj, ctx: ExperimentContext): Obj {
@@ -1356,7 +1392,7 @@ export function experimentView(experiment: Obj, ctx: ExperimentContext): Obj {
     cancelled,
     total,
     note:
-      [ungradedNote(ctx.automation, ungraded, total), simulatedReviewNote(examples)]
+      [ungradedNote(ctx.automation, ungraded, total, ctx.kind), simulatedReviewNote(examples)]
         .filter(Boolean)
         .join(' ') || null,
     version: versionLabel(str(experiment.version)),

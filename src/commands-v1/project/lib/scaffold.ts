@@ -4,6 +4,7 @@
  * folder, with `__NAME__` placeholders rewritten to the project name.
  */
 
+import { writeProjectEnvTypes } from '@eigenpal/project-compiler';
 import {
   DEFAULT_PROJECT_STARTER,
   discoverAutomations,
@@ -23,9 +24,10 @@ import {
 } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { warning } from '../../../kernel/output';
 import { git } from '../../../lib/git';
 import { CLI_VERSION } from '../../../lib/telemetry';
-import { info, warn } from '../../../lib/ui';
+import { info } from '../../../lib/ui';
 
 export const STARTER_NAMES = PROJECT_STARTER_NAMES;
 export type StarterName = ProjectStarterName;
@@ -81,6 +83,9 @@ export function scaffold(
 ): void {
   copyStarter(template, sourceRoot, target, name);
   writeGitFiles(target, options);
+  // Part of the first commit: `eigenpal dev` writes it too, and a file that only shows up then is an
+  // uncommitted change `eigenpal release` refuses.
+  writeProjectEnvTypes(target);
 }
 
 function copyStarter(
@@ -212,7 +217,8 @@ export async function writeLockfile(
   ]);
   if (result.status === 0 && existsSync(join(target, 'package-lock.json'))) return;
   const detail = result.error ? result.error.message : result.stderr.trim().split('\n').pop();
-  warn(
+  warning(
+    'lockfile_not_written',
     `Could not write package-lock.json${detail ? ` (${detail})` : ''}. Run \`npm install\` and commit package-lock.json: EigenPal builds a push only from its lockfile.`
   );
 }

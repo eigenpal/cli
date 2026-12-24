@@ -375,6 +375,7 @@ async function dispatch(tokens: string[], commands: readonly CommandDef[]): Prom
       path,
       Boolean(def.content)
     );
+    flushWarnings();
     warnVersionMismatch();
     return outcome;
   } finally {

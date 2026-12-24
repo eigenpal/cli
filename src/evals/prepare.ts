@@ -1,5 +1,6 @@
 // Prepares a pinned dev draft for the Vitest runner (`createEvalTest`). Plain Node APIs only:
 // source compilation uses esbuild.
+import { resetOutput } from '../kernel/output';
 import { ApiClient } from '../lib/client';
 import {
   loadRepo,
@@ -11,6 +12,8 @@ import { setJsonMode } from '../lib/ui';
 import { evalSignIn } from './sign-in';
 
 setJsonMode(true);
+// The runner shows stderr as the reason of a failure: warnings stay out of it.
+resetOutput({ json: true });
 try {
   const target = process.argv[2];
   if (!target) throw new Error('An automation target is required');

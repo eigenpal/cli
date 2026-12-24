@@ -4,6 +4,7 @@ import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { listProfiles } from './credentials';
+import { excludeFromGit } from './git-exclude';
 
 const connectionPath = '.eigenpal/project.json';
 const endpoint = z
@@ -93,6 +94,23 @@ export async function writeProjectConnection(
   const temporary = `${file}.${process.pid}.tmp`;
   await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   await rename(temporary, file);
+  hideProjectConnection(root);
+}
+
+/**
+ * The link belongs to this machine. A repository whose .gitignore lacks `.eigenpal/` would show it as
+ * an uncommitted change, which `eigenpal release` refuses.
+ */
+export function hideProjectConnection(root: string): void {
+  try {
+    excludeFromGit(
+      root,
+      dirname(join(root, connectionPath)),
+      'The link of this clone to its EigenPal project'
+    );
+  } catch {
+    // The clone is linked either way.
+  }
 }
 
 /** A saved profile for `baseUrl`, if any (the first by name). */

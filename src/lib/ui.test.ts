@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { dim, error, info, setJsonMode, success, warn } from './ui';
+import { dim, error, info, setJsonMode, success } from './ui';
 
 describe('jsonMode', () => {
   test('silences status chatter on stderr but keeps errors loud', () => {
@@ -9,7 +9,6 @@ describe('jsonMode', () => {
         success('pushed');
         info('detail');
         dim('hint');
-        warn('careful');
       });
       expect(captured.stderr).toBe('');
       const errCaptured = captureStdio(() => {

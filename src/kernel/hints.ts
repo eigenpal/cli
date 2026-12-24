@@ -205,7 +205,7 @@ const COMMAND_HINTS: CommandHint[] = [
   {
     match: ['secrets|secret', 'set|add|create|put'],
     hint: (rest) =>
-      `A secret is a variable. Use \`eigenpal variables set ${positionals(rest)[0] ?? '<NAME>'} --secret\`; the value comes from stdin or \`--value-file\`.`,
+      `A secret is a variable. Use \`eigenpal variables set ${positionals(rest)[0] ?? '<NAME>'} @<path> --secret\` (or \`-\` in place of \`@<path>\` to read stdin).`,
     next: (rest) => {
       const name = positionals(rest)[0] ?? '<NAME>';
       const flags = rest.filter((t) => t.startsWith('-'));
@@ -780,14 +780,24 @@ export function unknownCommandError(
   const paths = leaves(tree)
     .filter((c) => !c.hidden)
     .map((c) => c.path);
-  const near = nearest(typed, paths).slice(0, 3);
+  let near = nearest(typed, paths).slice(0, 3);
+  let next: string[][] | null = null;
+  // The words after a mistyped command are its arguments (`inti payments`): compare the first word alone.
+  if (!near.length && words.length > 1) {
+    near = nearest(
+      words[0]!,
+      [...tree.children.keys()].filter((k) => paths.some((p) => p === k || p.startsWith(`${k} `)))
+    ).slice(0, 3);
+    const corrected = [near[0] ?? '', ...words.slice(1), ...tail];
+    if (near.length === 1 && resolves(tree, corrected)) next = [corrected];
+  }
   return hintError(
     'unknown_command',
     `\`eigenpal ${typed || tokens.join(' ')}\` is not a command.`,
     near.length
       ? `Did you mean ${near.map((p) => `\`eigenpal ${p}\``).join(', ')}? See \`eigenpal --help\`.`
       : 'See `eigenpal --help`.',
-    null
+    next
   );
 }
 

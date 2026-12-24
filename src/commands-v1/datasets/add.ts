@@ -11,7 +11,14 @@ import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
-import { CliError, defineCommand, emitChange, progress, resolveContext } from '../../kernel';
+import {
+  CliError,
+  defineCommand,
+  emitChange,
+  progress,
+  resolveContext,
+  warning,
+} from '../../kernel';
 import { ApiError } from '../../lib/client';
 import { resolveLocalAutomation } from '../../lib/local-automations';
 import { studioUrl } from '../../lib/studio-url';
@@ -39,6 +46,10 @@ interface RunExample {
   input: unknown;
   expected: unknown;
   expectedSource: string;
+  /** The approved verification the expected output comes from. */
+  verification: string | null;
+  /** Null: a server from before corrections made in Verification were read here. */
+  warnings: Array<{ code: string; message: string }> | null;
   meta: Obj | null;
   files: ExampleFile[];
 }
@@ -72,6 +83,10 @@ function exampleOf(body: unknown, runId: string): RunExample {
     input: b.input ?? {},
     expected: b.expected ?? null,
     expectedSource: typeof b.expectedSource === 'string' ? b.expectedSource : 'none',
+    verification: typeof b.verificationTaskId === 'string' ? b.verificationTaskId : null,
+    warnings: Array.isArray(b.warnings)
+      ? (b.warnings as Obj[]).map((w) => ({ code: String(w.code), message: String(w.message) }))
+      : null,
     meta: b.meta && typeof b.meta === 'object' ? (b.meta as Obj) : null,
     files: (b.files as Obj[]).map((f) => ({
       path: String(f.path ?? ''),
@@ -92,7 +107,7 @@ export const datasetsAdd = defineCommand({
   group: 'records',
   summary: 'Write a dataset example in this folder from a run. You commit it.',
   description:
-    "The example holds the run's input, its output as expected (a reviewer's corrections win) and its files. When a person changed values in a review step of the run, meta.json holds those values as the step's review fixture, so the eval completes the review the same way.",
+    "The example holds the run's input, its output as expected (a reviewer's corrections win) and its files. The corrections are those of the run's review, or of its approved verification. When two corrections differ, nothing is written: name the right one with --verification. Nothing is written either when you cannot read an approved verification: the person who submitted it can. When a person changed values in a review step of the run, meta.json holds those values as the step's review fixture, so the eval completes the review the same way.",
   flags: [
     {
       name: 'from-run',
@@ -107,17 +122,25 @@ export const datasetsAdd = defineCommand({
       value: '<example>',
       summary: 'Example name (default: derived from the run)',
     },
+    {
+      name: 'verification',
+      type: 'string',
+      value: '<task>',
+      summary: 'Take the corrections of this approved verification; `none` ignores Verification',
+    },
   ],
   examples: [
     'eigenpal datasets add --from-run exec_8f2a',
     'eigenpal datasets add --from-run exec_8f2a --name over-limit-eur',
     'eigenpal datasets add --from-run exec_8f2a --project finance-ops',
+    'eigenpal datasets add --from-run exec_8f2a --verification hrt_3c1d',
   ],
   result: ['automation', 'example', 'path', 'files[]', 'next[]'],
   exitCodes: {
     0: 'written; review and commit it',
-    5: 'no such run, or not in a project folder',
-    6: 'an example with that name exists: pass --name',
+    4: 'an approved verification of the run is not yours to read',
+    5: 'no such run or verification, or not in a project folder',
+    6: 'an example with that name exists: pass --name; or the corrections of the run differ: pass --verification',
   },
   confirm: 'reversible',
   seeAlso: ['eigenpal check', 'eigenpal eval <automation>'],
@@ -128,16 +151,44 @@ export const datasetsAdd = defineCommand({
       throw new CliError('invalid_value', `"${name}" is not a valid example name.`, {
         hint: 'An example name is 1 to 128 lowercase letters, digits, hyphens or underscores, starting with a letter or digit.',
       });
+    const verification =
+      typeof ctx.flags.verification === 'string' ? ctx.flags.verification.trim() : undefined;
+    if (verification === '')
+      throw new CliError('invalid_value', '--verification needs a task id, or `none`.', {
+        hint: 'Copy the id from the address of the approved review in Studio.',
+      });
     const repo = await requireRepo();
     const resolved = await resolveContext(ctx, { preferProject: true });
     const { client } = resolved;
     let body: unknown;
     try {
-      body = await client.get(
-        `/v1/runs/${encodeURIComponent(runId)}/example`,
-        name ? { name } : undefined
-      );
+      body = await client.get(`/v1/runs/${encodeURIComponent(runId)}/example`, {
+        ...(name ? { name } : {}),
+        ...(verification === 'none'
+          ? { ignoreVerification: 'true' }
+          : verification
+            ? { verificationTaskId: verification }
+            : {}),
+      });
     } catch (err) {
+      if (err instanceof ApiError && err.status === 404 && verification && verification !== 'none')
+        throw new CliError(
+          'not_found',
+          `No approved verification ${verification} of run ${runId} that you can read.`,
+          {
+            hint: 'Check the run id, and copy the id from the address of the approved review in Studio.',
+            next: [`eigenpal runs get ${runId}`],
+          }
+        );
+      if (err instanceof ApiError && err.code === 'verification_conflict')
+        throw new CliError('conflict', `${err.message} Nothing was written.`, {
+          hint: 'Open the reviews in Studio and name the right one with --verification <task>. `--verification none` ignores all of them.',
+          next: [`eigenpal datasets add --from-run ${runId} --verification <task>`],
+        });
+      if (err instanceof ApiError && err.code === 'verification_not_readable')
+        throw new CliError('forbidden', `${err.message} Nothing was written.`, {
+          hint: `${(err.body as Obj).hint ?? ''} \`--verification none\` writes the example without the corrections: then correct expected.json yourself.`.trim(),
+        });
       if (err instanceof ApiError && err.status === 404)
         throw new CliError('not_found', `No run ${runId} here.`, {
           hint: 'Check the id with `eigenpal runs list`.',
@@ -151,6 +202,15 @@ export const datasetsAdd = defineCommand({
       throw err;
     }
     const example = exampleOf(body, runId);
+    if (example.warnings === null && verification && verification !== 'none') {
+      // Servers before 1.2 drop the unknown parameter and answer with the uncorrected output.
+      if (example.expectedSource !== 'review')
+        throw new CliError(
+          'not_found',
+          `This server did not use verification ${verification}. Nothing was written.`,
+          { hint: 'Check the profile, or ask an organization admin to update the server.' }
+        );
+    }
     if (!DATASET_NAME_PATTERN.test(example.name) || example.name.length > 128)
       throw new CliError('server_error', `The server named the example "${example.name}".`, {
         hint: 'Pass a name with --name.',
@@ -160,6 +220,15 @@ export const datasetsAdd = defineCommand({
         throw new CliError('server_error', `The server sent an unsafe file path: ${file.path}.`, {
           hint: 'Nothing was written. Ask an organization admin to check the server version.',
         });
+
+    for (const { code, message } of example.warnings ?? []) warning(code, message);
+    if (example.warnings === null && verification !== 'none')
+      warning(
+        'verification_not_checked',
+        verification
+          ? `This older server does not say which correction it used. Check that expected.json holds the answer of verification ${verification}.`
+          : 'This server does not read corrections made in Verification for an example. If the run was corrected there, correct expected.json by hand.'
+      );
 
     // The run names its automation: find its folder here.
     const shown = example.run.automation.name ?? example.run.automation.id;
@@ -239,6 +308,7 @@ export const datasetsAdd = defineCommand({
       path: rel,
       run: example.run.id,
       expectedSource: example.expectedSource,
+      verification: example.verification,
       files,
       url: studioUrl(
         resolved.baseUrl,
@@ -248,7 +318,7 @@ export const datasetsAdd = defineCommand({
     };
     emitChange(record, {
       changed: true,
-      message: `Wrote ${rel} from run ${example.run.id} (${files.length} files)${example.meta?.review ? ", with the reviewer's changes in meta.json so the eval completes the review the same way" : ''}${lfsRule ? `, and ${lfsRule} so its files go to Git LFS like the other datasets` : ''}. Review it, then commit it.`,
+      message: `Wrote ${rel} from run ${example.run.id} (${files.length} files)${example.verification ? `, with the corrected output of verification ${example.verification}` : ''}${example.meta?.review ? ", with the reviewer's changes in meta.json so the eval completes the review the same way" : ''}${lfsRule ? `, and ${lfsRule} so its files go to Git LFS like the other datasets` : ''}. Review it, then commit it.`,
       next: [
         lfsRule ? `git add ${lfsRule} ${rel}` : `git add ${rel}`,
         `eigenpal check ${automation.name}`,

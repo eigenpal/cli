@@ -3,7 +3,7 @@
  * edit. Nothing live changes. On a terminal it prints a summary and what each
  * save changed; without one (or with --json) it prints one JSON object per line: `{ event, ... }`.
  */
-import { writeProjectEnvTypes } from '@eigenpal/project-compiler';
+import { ENV_TYPES_FILE, writeProjectEnvTypes } from '@eigenpal/project-compiler';
 import { repositoryLink } from '@eigenpal/types';
 import { watch, type FSWatcher } from 'node:fs';
 import { hostname } from 'node:os';
@@ -18,7 +18,7 @@ import {
   terminal,
   type HandlerContext,
 } from '../../kernel';
-import { outputState, setExitCode } from '../../kernel/output';
+import { flushWarnings, outputState, setExitCode } from '../../kernel/output';
 import { openBrowser } from '../../lib/browser';
 import { ApiError } from '../../lib/client';
 import { createDevRunFollower } from '../../lib/dev-runs';
@@ -128,13 +128,16 @@ async function runDev(ctx: HandlerContext): Promise<void> {
     });
   // The generated types follow the automations, as `check --fix` writes them.
   try {
-    writeProjectEnvTypes(repo.root);
+    if (writeProjectEnvTypes(repo.root).changed)
+      say(`Wrote ${ENV_TYPES_FILE}, the types of the project's automations: commit it.`);
   } catch {
     // Types are a convenience; the session works without them.
   }
   const session = new DevSession({ config, client });
   say(pc.dim(`Building ${repo.automations.length} automations...`));
   let { automations } = await session.build(repo);
+  // This command ends only when it is stopped, so a warning of a build is shown now.
+  flushWarnings();
 
   const body = () => ({
     name: sessionName,
@@ -227,6 +230,7 @@ async function runDev(ctx: HandlerContext): Promise<void> {
       try {
         repo = (await loadRepo(repo.root)) ?? repo;
         const result = await session.build(repo, changed);
+        flushWarnings();
         const before = automations;
         automations = result.automations;
         if (result.uploaded.length > 0)

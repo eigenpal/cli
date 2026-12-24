@@ -4,6 +4,7 @@
  * `lib/remote.ts`: the same recovery cases, with 1.0 exit
  * codes, the error catalog, the `auth git-credential` helper and Git LFS.
  */
+import { writeProjectEnvTypes } from '@eigenpal/project-compiler';
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import {
@@ -481,6 +482,11 @@ describe('eigenpal init', () => {
     expect(helper).toContain('auth git-credential');
     expect(helper).not.toContain('credential-helper');
     expect(existsSync(join(root, '.claude/skills/eigenpal/SKILL.md'))).toBe(true);
+    // `eigenpal release` refuses uncommitted changes: a new project starts without any, and
+    // `eigenpal dev` finds the types it writes already committed.
+    expect(git(bare, 'ls-tree', '--name-only', 'main')).toContain('eigenpal-env.d.ts');
+    expect(writeProjectEnvTypes(root).changed).toBe(false);
+    expect(git(root, 'status', '--porcelain')).toBe('');
     expect(JSON.parse(readFileSync(join(root, '.eigenpal/project.json'), 'utf8'))).toMatchObject({
       project: { id: 'prj_1', slug: 'loan-intake' },
     });
@@ -780,6 +786,27 @@ describe('eigenpal init', () => {
     expect(existsSync(join(cwd, 'loans'))).toBe(false);
   });
 
+  test("a project's own key fills the empty project made in Studio, and nothing else", async () => {
+    const init = async (existing: { commits?: boolean; provider?: string }) => {
+      const { server, bare } = instance({
+        existing: { slug: 'loans', ...existing },
+        projectKey: true,
+      });
+      const result = await cli(tempDir('eigenpal-init-key-'), server.url.origin, ['init', 'loans']);
+      const heads = spawnSync('git', ['-C', bare, 'rev-list', '--count', '--all']);
+      return { ...result, commits: Number(heads.stdout.toString()) };
+    };
+    const empty = await init({});
+    expect(empty.code, empty.err).toBe(0);
+    expect(empty.commits).toBe(1);
+    const filled = await init({ commits: true });
+    expect(filled.code).toBe(6);
+    expect(filled.commits).toBe(1);
+    const imported = await init({ provider: 'github' });
+    expect(imported.code).toBe(6);
+    expect(imported.commits).toBe(0);
+  });
+
   test('in a clone that is already pushed, init has nothing to do', async () => {
     const cwd = tempDir('eigenpal-init-cwd-');
     const { server, state } = instance({ existing: { slug: 'loans', commits: true } });
@@ -884,6 +911,70 @@ describe('eigenpal clone', () => {
     });
   });
 
+  test('leaves a clean tree: a new skill is excluded, one the repository tracks is not touched', async () => {
+    const fresh = tempDir('eigenpal-clone-cwd-');
+    const plain = instance({ existing: { slug: 'loans', commits: true } });
+    expect((await cli(fresh, plain.server.url.origin, ['clone', 'loans'])).code).toBe(0);
+    const clean = join(fresh, 'loans');
+    expect(existsSync(join(clean, '.claude/skills/eigenpal/SKILL.md'))).toBe(true);
+    expect(git(clean, 'status', '--porcelain')).toBe('');
+
+    const cwd = tempDir('eigenpal-clone-cwd-');
+    const tracked = instance({
+      existing: {
+        slug: 'loans',
+        commits: true,
+        files: { '.claude/skills/eigenpal/SKILL.md': 'the version the team committed\n' },
+      },
+    });
+    const r = await cli(cwd, tracked.server.url.origin, ['clone', 'loans']);
+    expect(r.code, r.err).toBe(0);
+    const root = join(cwd, 'loans');
+    expect(r.json().skills).toEqual([
+      { tool: 'claude', path: join(root, '.claude/skills/eigenpal'), state: 'already_installed' },
+    ]);
+    expect(git(root, 'status', '--porcelain')).toBe('');
+  });
+
+  test('a shared repository that tracks the skill at its root: the sparse clone checks it out, unchanged', async () => {
+    const cwd = tempDir('eigenpal-clone-cwd-');
+    const { server } = instance({
+      existing: {
+        slug: 'loans',
+        commits: true,
+        repository: 'finance/automations',
+        rootDirectory: 'loans',
+        files: {
+          'loans/eigenpal.config.ts': 'export default {};\n',
+          'cards/eigenpal.config.ts': 'export default {};\n',
+          '.claude/skills/eigenpal/SKILL.md': 'the version the team committed\n',
+        },
+        siblings: ['cards'],
+      },
+    });
+    const r = await cli(cwd, server.url.origin, ['clone', 'loans']);
+    expect(r.code, r.err).toBe(0);
+    const top = join(cwd, 'automations');
+    expect(r.json().skills).toEqual([
+      { tool: 'claude', path: join(top, '.claude/skills/eigenpal'), state: 'already_installed' },
+    ]);
+    expect(readFileSync(join(top, '.claude/skills/eigenpal/SKILL.md'), 'utf8')).toBe(
+      'the version the team committed\n'
+    );
+    expect(existsSync(join(top, 'cards'))).toBe(false);
+    expect(git(top, 'status', '--porcelain')).toBe('');
+  });
+
+  test('excluding the skill keeps the last pattern of an exclude file without a final newline', () => {
+    const root = tempDir('eigenpal-exclude-');
+    spawnSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, 'CLAUDE.md'), '# notes\n');
+    writeFileSync(join(root, 'my-notes'), 'mine\n');
+    writeFileSync(join(root, '.git/info/exclude'), 'my-notes');
+    installSkillForTools(root, [], { untracked: true });
+    expect(git(root, 'status', '--porcelain')).toBe('?? CLAUDE.md');
+  });
+
   test('a skill already in the folder the clone went into is reported as already installed', () => {
     const cwd = tempDir('eigenpal-clone-cwd-');
     installSkillInto(join(cwd, '.claude/skills/eigenpal'));
@@ -915,7 +1006,7 @@ describe('eigenpal clone', () => {
     expect(readFileSync(join(folder, 'CLAUDE.md'), 'utf8')).toBe('# My notes\n');
     expect(JSON.stringify(r.json().warnings)).toContain('CLAUDE.md');
     expect(existsSync(join(folder, 'eigenpal.config.ts'))).toBe(true);
-    expect(git(folder, 'status', '--porcelain', '--', '.', ':!.eigenpal')).toBe('M CLAUDE.md');
+    expect(git(folder, 'status', '--porcelain')).toBe('M CLAUDE.md');
 
     const other = tempDir('eigenpal-clone-cwd-');
     mkdirSync(join(other, 'loans'));
@@ -1795,7 +1886,10 @@ describe('eigenpal link', () => {
     expect(git(root, 'config', '--get-all', `credential.${remoteUrl}.helper`)).toContain(
       'auth git-credential'
     );
+    // A link an older CLI wrote is not excluded yet: linking again keeps it out of `git status`.
+    writeFileSync(join(root, '.git/info/exclude'), '');
     expect((await cli(root, server.url.origin, ['link'])).json().changed).toBe(false);
+    expect(git(root, 'status', '--porcelain')).toBe('');
 
     const other = await cli(root, server.url.origin, ['link', 'core']);
     expect(other.code).toBe(6);

@@ -211,6 +211,11 @@ describe('hints', () => {
   test('a nearest-command hint names real commands', async () => {
     const r = await runInProcess(['stauts'], { commands: stubbed });
     expect(r.json<{ error: { hint: string } }>().error.hint).toContain('`eigenpal status`');
+    // The argument after the mistyped command does not hide it.
+    const withArgument = await runInProcess(['inti', 'payments'], { commands: stubbed });
+    const { error } = withArgument.json<{ error: { hint: string; next: string[] } }>();
+    expect(error.hint).toContain('`eigenpal init`');
+    expect(error.next).toEqual(['eigenpal init payments']);
   });
 
   test('a human gets the hint and the corrected command on stderr', async () => {

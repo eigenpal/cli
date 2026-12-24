@@ -154,6 +154,9 @@ export const EXECUTION_FAILURE_CATEGORIES = [
 ] as const;
 export type ExecutionFailureCategory = (typeof EXECUTION_FAILURE_CATEGORIES)[number];
 
+/** Failure code of a run stopped because its worker crashed each time: it ends without its evaluators. */
+export const WORKER_CRASH_LOOP = 'worker_crash_loop';
+
 export interface InternalExecutionFailure {
   phase: ExecutionPhase;
   code: string;

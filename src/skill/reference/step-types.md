@@ -71,7 +71,7 @@ A person checks and corrects `data`. The run waits until they finish. Was `contr
 | `selection` | `one of several shapes` | Which fields the person must confirm one by one. Default ({ mode: "explicit" } naming nothing): none; the person reads the whole record, corrects what is wrong and approves or rejects it. Use { mode: "all" } to make every field need a confirmation, or include, fields and confidence to pick the ones that need a person. |
 | `files` | `object` | default `{"includeRunInputs":true,"attachments":[]}`; Run input files and more files of this run for the person: `attachments` takes files steps made (`steps.sheet.file`) or their file ids. |
 | `instructions` | `string` | Free-form guidance shown above the review workspace |
-| `queue` | `string` | The verification queue of this project the task goes to, by name (the folder of its queue.ts). Its schema, selection and instructions apply where the step sets none. |
+| `queue` | `string` | The verification queue of this project the task goes to, by name (the folder of its queue.ts). The schema, selection and instructions it sets replace those of this step. |
 
 ### `wait`: Wait
 
@@ -198,7 +198,7 @@ Answer a question from the files of a ZIP archive, with citations. Was `ai.searc
 
 | Setting | Type | Notes |
 | --- | --- | --- |
-| `archive` | `FileRef` | **required**; The ZIP archive to search. |
+| `archive` | `FileRef` | **required**; The ZIP archive or ASiC container (.asice, .sce, .asics, .scs) to search. |
 | `query` | `string` | **required**; Natural-language question to answer from files inside the archive. |
 | `root` | `string` | Optional folder prefix inside the archive. When set, only files under this path are in scope. |
 | `model` | `string` | was `provider`; The model, as `provider/model`: an id that `eigenpal models list` shows (the models this installation offers), the same id as the workflow's `model`. Left out, the workflow's model, then the organization's default. |
@@ -298,7 +298,7 @@ List the entries of a ZIP archive. Was `transform.archive-list`.
 
 | Setting | Type | Notes |
 | --- | --- | --- |
-| `archive` | `FileRef` | **required**; The ZIP archive. |
+| `archive` | `FileRef` | **required**; The ZIP archive or ASiC container (.asice, .sce, .asics, .scs). |
 | `prefix` | `string` | Optional folder prefix inside the archive after path normalization (for example invoices or invoices/). |
 | `search` | `string` | Optional case-insensitive substring match on the normalized archive path. |
 | `offset` | `integer` | Number of matching entries to skip after sorting. Default 0. |
@@ -310,7 +310,7 @@ Take exactly one file out of a ZIP archive. Was `transform.archive-extract`.
 
 | Setting | Type | Notes |
 | --- | --- | --- |
-| `archive` | `FileRef` | **required**; The ZIP archive. |
+| `archive` | `FileRef` | **required**; The ZIP archive or ASiC container (.asice, .sce, .asics, .scs). |
 | `path` | `string` | **required**; The path of the one file to take out, for example entry.path of a file.listArchive entry. |
 
 ### `file.merge`: Merge files
@@ -344,7 +344,7 @@ Send an email through one of the organization's email servers. Was `action.email
 
 | Setting | Type | Notes |
 | --- | --- | --- |
-| `server` | `string` | **required**; Outbound email server id (`ems_…`) |
+| `server` | `string` | **required**; Name or id (`ems_…`) of an email server of the organization |
 | `to` | `one of several shapes` | **required**; Primary recipient(s). String, comma-separated list, or nonempty string array. Combined with cc and bcc, at most 10 recipients. |
 | `cc` | `one of several shapes` | Carbon-copy recipient(s). String, comma-separated list, or string array. Combined with to and bcc, at most 10 recipients. |
 | `bcc` | `one of several shapes` | Blind carbon-copy recipient(s). String, comma-separated list, or string array. Combined with to and cc, at most 10 recipients. |

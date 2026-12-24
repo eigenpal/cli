@@ -30,15 +30,18 @@ import {
 } from '../../../kernel';
 import { isAutomationId } from '../../../lib/automation-id';
 import { fieldsFromJsonSchema, type InputField } from '../../../lib/automation-inputs';
+import { buildFailureHint } from '../../../lib/build-failure';
 import { ApiError, type ApiClient } from '../../../lib/client';
 import type { CliConfig } from '../../../lib/config';
 import { guessMimeType } from '../../../lib/fs-helpers';
 import { git, gitText, gitTopLevel } from '../../../lib/git';
 import {
   draftPhaseText,
+  knownAutomations,
   loadRepo,
   localDetails,
   prepareDevRun,
+  publicKind,
   resolveLocalAutomation,
   type DraftPhase,
   type LocalDetails,
@@ -152,19 +155,19 @@ export async function projectRepo(resolved: ResolvedContext): Promise<RepoContex
 }
 
 /**
- * The file an evaluator of `name` goes in (its entry file, such as `workflow.ts`, absolute), when this folder is
- * a clone that holds it; otherwise null.
+ * The file an evaluator of `name` goes in (its entry file, such as `workflow.ts`, absolute) and the automation's
+ * kind, when this folder is a clone that holds it; otherwise null.
  */
-export async function evaluatorFileOf(
+export async function evaluatorPlaceOf(
   resolved: ResolvedContext,
   name: string | null
-): Promise<string | null> {
+): Promise<{ evaluatorFile: string; kind: string } | null> {
   if (!name) return null;
   const repo = await projectRepo(resolved).catch(() => undefined);
   const local = repo ? resolveLocalAutomation(repo, name) : undefined;
   if (!repo || !local) return null;
   // Absolute (F12): the step names the one file to edit, wherever the agent runs it from.
-  return join(repo.root, local.entry);
+  return { evaluatorFile: join(repo.root, local.entry), kind: publicKind(local) };
 }
 
 /** The live automation of a name (or an id), as the server has it in the project. */
@@ -230,7 +233,8 @@ async function getPreview(
 export interface PreviewStatus {
   branch: string;
   headCommit: string;
-  build: { status?: string; commitSha?: string } | null;
+  /** `failureCause`: whose problem a failed build is; an older server does not say. */
+  build: { status?: string; commitSha?: string; failureCause?: string | null } | null;
   previewed: boolean;
   waitingForSlot: boolean;
   problem: string | null;
@@ -473,15 +477,21 @@ async function pendingPreview(
   if (!found) return null;
   const state = previewState(found);
   const commit = found.headCommit.slice(0, 7);
-  if (state === 'failed')
+  if (state === 'failed') {
+    const cause = found.build?.failureCause;
+    const theirs = cause === 'eigenpal' || cause === 'other';
     return new CliError(
       'build_failed',
       `The preview of ${found.branch} (commit ${commit}) did not build${found.problem ? `: ${found.problem}` : '.'}`,
       {
-        hint: 'Run `eigenpal check` on the branch to see what does not build, fix it and push again.',
-        next: ['eigenpal check'],
+        hint: buildFailureHint(
+          cause,
+          'Run `eigenpal check` on the branch to see what does not build, fix it and push again.'
+        ),
+        next: [theirs ? 'eigenpal status' : 'eigenpal check'],
       }
     );
+  }
   if (state === 'ready') return null;
   return new CliError(
     'not_live',
@@ -551,11 +561,8 @@ export async function resolveRunTarget(
     };
   }
   if (repo && !automation && !other && version === null) {
-    const known = repo.automations.map((a) => a.name);
     throw new CliError('not_found', `${name} is not an automation of this project.`, {
-      hint: known.length
-        ? `Its automations are: ${known.slice(0, 20).join(', ')}. To run what is live elsewhere, name it ${name}@live.`
-        : `This project has no automations yet. To run what is live, name it ${name}@live.`,
+      hint: `${knownAutomations(repo)} To run what is live${repo.automations.length ? ' elsewhere' : ''}, name it ${name}@live.`,
       next: ['eigenpal automations list'],
     });
   }

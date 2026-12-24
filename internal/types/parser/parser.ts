@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ReasoningEffortSchema } from '../client/ai-client';
 import { NativeTextQualitySchema } from './native-text-quality';
 import { SpreadsheetPageEvidenceSchema } from './spreadsheet-evidence';
+import { ASIC_MIME_TYPE_BY_EXTENSION } from './zip-archive';
 
 export {
   assessNativeTextQuality,
@@ -568,6 +569,7 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   fb2: 'application/x-fictionbook+xml',
   // ZIP is an input container, not a parseable document MIME.
   zip: 'application/zip',
+  ...ASIC_MIME_TYPE_BY_EXTENSION,
 };
 
 /**
@@ -583,6 +585,14 @@ const EXTENSION_TO_MIME: Record<string, string> = {
 export function resolveEffectiveMimeType(filename: string, declaredMimeType: string): string {
   const ext = filename.split('.').pop()?.toLowerCase();
   if (!ext) return declaredMimeType;
+
+  // `.sce` and `.scs` also name other files (Scilab scripts, for one), so a declared document type wins.
+  if (
+    ext in ASIC_MIME_TYPE_BY_EXTENSION &&
+    getParserCategory(declaredMimeType.split(';')[0]!) !== null
+  ) {
+    return declaredMimeType;
+  }
 
   const extensionMime = EXTENSION_TO_MIME[ext];
   return extensionMime ?? declaredMimeType;

@@ -58,12 +58,151 @@ export const VerificationQueueSchema = z
   })
   .meta({ id: 'VerificationQueue' });
 
+/** Periods a queue's insights cover, in days. */
+export const VERIFICATION_INSIGHTS_DAYS = ['7', '30', '90'] as const;
+/** Below this many reviews a correction rate says little. */
+export const VERIFICATION_INSIGHTS_SMALL_SAMPLE = 10;
+
+const Count = z.number().int().nonnegative();
+const InsightsFieldRef = {
+  path: z
+    .union([z.literal(''), HumanReviewJsonPointerSchema])
+    .describe(
+      'JSON Pointer with `*` for array items (`/items/*/price`), as in a queue’s `selection`.'
+    ),
+  kind: z
+    .enum(['field', 'list'])
+    .describe(
+      '`field`: a value was changed. `list`: rows of the list at `path` were added, removed or moved, or the whole list was filled in.'
+    ),
+};
+export const VerificationInsightsFieldSchema = z
+  .strictObject({
+    ...InsightsFieldRef,
+    reviewed: Count.describe(
+      'Times a person was asked to check the field in an approved task. Each array item counts once. For a `list`, the number of approved tasks.'
+    ),
+    corrected: Count.describe('Of `reviewed`, how many the person changed.'),
+    correctedUnselected: Count.describe(
+      'Further changes where the queue had not asked for a check. Not part of the rate.'
+    ),
+    correctionRate: z
+      .number()
+      .min(0)
+      .max(1)
+      .nullable()
+      .describe('`corrected` divided by `reviewed`. Null when the field was never reviewed.'),
+    smallSample: z
+      .boolean()
+      .describe(
+        `Fewer than ${VERIFICATION_INSIGHTS_SMALL_SAMPLE} reviews: read the rate with care.`
+      ),
+    confidence: z
+      .strictObject({
+        average: z.number().min(0).max(1).nullable(),
+        scored: Count.describe('Reviews with a numeric confidence, which `average` covers.'),
+        levels: z
+          .strictObject({ low: Count, medium: Count, high: Count })
+          .describe('Reviews that reported only a level.'),
+      })
+      .describe('Confidence the producer reported for the reviewed values.'),
+  })
+  .meta({ id: 'VerificationInsightsField' });
+export type VerificationInsightsField = z.infer<typeof VerificationInsightsFieldSchema>;
+
+export const VerificationInsightsSchema = z
+  .strictObject({
+    queueId: Id,
+    days: z.number().int().positive(),
+    from: z.string(),
+    to: z.string(),
+    pending: z
+      .strictObject({
+        count: Count,
+        oldest: z.strictObject({ taskId: Id, createdAt: z.string() }).nullable(),
+      })
+      .describe('Tasks waiting for a decision now, whenever they arrived.'),
+    arrived: Count.describe('Tasks that arrived in the period.'),
+    decided: z.strictObject({
+      total: Count.describe('Tasks approved or rejected in the period.'),
+      analyzed: Count.describe(
+        'The newest of them, up to 10,000, which every other figure here and in `fields` covers.'
+      ),
+      approved: Count,
+      rejected: Count,
+      approvedUnchanged: Count.describe('Approved exactly as submitted.'),
+      medianSeconds: z
+        .number()
+        .nonnegative()
+        .nullable()
+        .describe('Median time from arrival to decision. Includes waiting: not working time.'),
+    }),
+    fields: z.array(VerificationInsightsFieldSchema).describe('Most corrected first.'),
+    fieldsTruncated: z.boolean().describe('More fields exist than are listed.'),
+  })
+  .meta({ id: 'VerificationInsights' });
+export type VerificationInsights = z.infer<typeof VerificationInsightsSchema>;
+
+export const VerificationInsightsTasksSchema = z
+  .strictObject({
+    ...InsightsFieldRef,
+    data: z.array(
+      z.strictObject({
+        taskId: Id,
+        externalId: z.string().nullable(),
+        createdAt: z.string(),
+        completedAt: z.string(),
+      })
+    ),
+    hasMore: z.boolean().describe('Older tasks also match. Only the newest are listed.'),
+  })
+  .meta({ id: 'VerificationInsightsTasks' });
+export type VerificationInsightsTasks = z.infer<typeof VerificationInsightsTasksSchema>;
+
 export const VerificationAssignmentSchema = z
   .strictObject({
     assignedTo: Id.nullable(),
     expectedVersion: z.number().int().positive(),
   })
   .meta({ id: 'VerificationAssignment' });
+
+/** How the decision of a finished review reached the webhook of its queue. */
+export const VerificationDeliverySchema = z
+  .strictObject({
+    state: z
+      .enum(['pending', 'succeeded', 'failed', 'cancelled'])
+      .describe('`pending` also while it is being sent, or while it waits for its next attempt.'),
+    attempts: z.number().int().nonnegative(),
+    status: z.number().int().nullable().describe('The HTTP status the receiver answered last.'),
+    error: z
+      .string()
+      .nullable()
+      .describe(
+        'Why the last attempt did not arrive: `http`, `transport`, `payload_too_large`, or `unbound` while the webhook is not configured.'
+      ),
+    failedAt: z.string().nullable(),
+    mayResend: z
+      .boolean()
+      .describe('Whether you may send the decision again: you manage the queue or submitted it.'),
+  })
+  .meta({ id: 'VerificationDelivery' });
+export type VerificationDeliveryStatus = z.infer<typeof VerificationDeliverySchema>;
+
+/** The decision event of a task, queued again, and how its last delivery went. */
+export const VerificationRedeliverySchema = z
+  .strictObject({
+    taskId: z.string(),
+    /** The `webhook-id` the receiver sees, the same on every delivery. */
+    deliveryId: z.string(),
+    previous: z.strictObject({
+      state: z.enum(['pending', 'processing', 'succeeded', 'failed', 'cancelled']),
+      attempts: z.number().int().nonnegative(),
+      /** The HTTP status the receiver answered last. */
+      status: z.number().int().nullable(),
+      error: z.string().nullable(),
+    }),
+  })
+  .meta({ id: 'VerificationRedelivery' });
 
 export const VerificationSourceFileSchema = z.strictObject({
   id: DocumentId,

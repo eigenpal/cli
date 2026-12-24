@@ -410,7 +410,7 @@ export const AiVisionOutputSchema = z
  *
  * Point the step at a ZIP file, ask a question, and get an answer with
  * citations plus the list of files inspected. The step never writes back
- * into the archive. ZIP is the only accepted format in this version.
+ * into the archive. ZIP and ASiC containers are the accepted formats.
  */
 export const AI_SEARCH_FILES_DEFAULT_MAX_ITERATIONS = 12;
 export const AI_SEARCH_FILES_MAX_ITERATIONS = 50;
@@ -423,7 +423,7 @@ export const AiSearchFilesConfigSchema = z.object({
     .string()
     .min(1)
     .describe(
-      'Template expression or file reference for the ZIP archive to inspect. ZIP is the only accepted format in this version.'
+      'Template expression or file reference for the ZIP archive to inspect. ZIP archives and ASiC containers (.asice, .sce, .asics, .scs) are accepted; signatures are not verified.'
     ),
   query: z
     .string()
@@ -1459,14 +1459,14 @@ export const ARCHIVE_LIST_MAX_ENTRIES = 10_000;
 
 /**
  * transform.archive-list - Deterministic listing of ZIP archive entries.
- * Config goes in step.with. ZIP is the only accepted format in this version.
+ * Config goes in step.with. ZIP and ASiC containers are the accepted formats.
  */
 export const TransformArchiveListConfigSchema = z.object({
   archive: z
     .string()
     .min(1)
     .describe(
-      'Template expression or file reference for the ZIP archive to list. ZIP is the only accepted format in this version.'
+      'Template expression or file reference for the ZIP archive to list. ZIP archives and ASiC containers (.asice, .sce, .asics, .scs) are accepted; signatures are not verified.'
     ),
   prefix: z
     .string()
@@ -1514,7 +1514,7 @@ export const TransformArchiveListOutputSchema = z.object({
 
 /**
  * transform.archive-extract - Extract exactly one ZIP entry as a run output file.
- * Config goes in step.with. ZIP is the only accepted format in this version.
+ * Config goes in step.with. ZIP and ASiC containers are the accepted formats.
  * Nested ZIP entries are stored as application/zip files, not parsed.
  * Size limits: 64 MiB per entry, 512 MiB cumulative per reader, and a
  * process-wide concurrent declared-inflation budget (default 512 MiB).
@@ -1525,7 +1525,7 @@ export const TransformArchiveExtractConfigSchema = z.object({
     .string()
     .min(1)
     .describe(
-      'Template expression or file reference for the ZIP archive. ZIP is the only accepted format in this version.'
+      'Template expression or file reference for the ZIP archive. ZIP archives and ASiC containers (.asice, .sce, .asics, .scs) are accepted; signatures are not verified.'
     ),
   path: z
     .string()
@@ -2185,7 +2185,7 @@ export const ActionWebsiteReaderOutputSchema = z.object({
 });
 
 /**
- * action.email - Send an email via an organization email server (`ems_…`).
+ * action.email - Send an email via an organization email server, given by name or id.
  * Config goes in step.with. Recipient fields accept a single address/template,
  * a comma-separated list, or an array. At most 10 recipients combined across
  * to, cc, and bcc; template expressions count as one slot at authoring time.
@@ -2219,7 +2219,12 @@ export const ActionEmailAttachmentSchema = z.union([
 
 export const ActionEmailConfigSchema = z
   .object({
-    server: EmailServerIdSchema.describe('Outbound email server id (`ems_…`)'),
+    // A name, an id or a variable (still a reference when this is checked): the worker finds the server.
+    server: z
+      .string()
+      .trim()
+      .min(1)
+      .describe('Name or id (`ems_…`) of an email server of the organization'),
     to: ActionEmailToSchema.describe(
       'Primary recipient(s). String, comma-separated list, or nonempty string array. Combined with cc and bcc, at most 10 recipients.'
     ),
@@ -2643,7 +2648,7 @@ export const STEP_SCHEMAS: Record<StepType, StepSchemaDefinition> = {
     category: 'ai',
     name: 'Search Files',
     description:
-      'Investigate a ZIP archive with a question and return an answer plus file citations. Read-only: the step opens files in the archive and never writes back. ZIP is the only accepted format in this version. Optionally scope the search to a folder prefix and cap how many files and investigation turns may run.',
+      'Investigate a ZIP archive with a question and return an answer plus file citations. Read-only: the step opens files in the archive and never writes back. ZIP and ASiC containers are the accepted formats. Optionally scope the search to a folder prefix and cap how many files and investigation turns may run.',
     configSchema: AiSearchFilesConfigSchema,
     outputSchema: AiSearchFilesOutputSchema,
     configInWith: true,
@@ -2799,7 +2804,7 @@ export const STEP_SCHEMAS: Record<StepType, StepSchemaDefinition> = {
     category: 'transform',
     name: 'List Archive',
     description:
-      'List files inside a ZIP archive. Returns sorted normalized paths with compressed and uncompressed sizes. Optionally filter by folder prefix or substring, then page with offset and limit. ZIP is the only accepted format in this version. Pair with foreach or parallel_map and transform.archive-extract to open individual files.',
+      'List files inside a ZIP archive. Returns sorted normalized paths with compressed and uncompressed sizes. Optionally filter by folder prefix or substring, then page with offset and limit. ZIP and ASiC containers are the accepted formats. Pair with foreach or parallel_map and transform.archive-extract to open individual files.',
     configSchema: TransformArchiveListConfigSchema,
     outputSchema: TransformArchiveListOutputSchema,
     configInWith: true,
@@ -2809,7 +2814,7 @@ export const STEP_SCHEMAS: Record<StepType, StepSchemaDefinition> = {
     category: 'transform',
     name: 'Extract Archive File',
     description:
-      'Extract exactly one file from a ZIP archive and store it as a run output file. Downstream steps can pass {{ steps.extract.output }} into Parse, Vision, or another archive step. Nested ZIPs are stored as ZIP files, not unpacked. Each extraction is capped at 64 MiB. ZIP is the only accepted format in this version.',
+      'Extract exactly one file from a ZIP archive and store it as a run output file. Downstream steps can pass {{ steps.extract.output }} into Parse, Vision, or another archive step. Nested ZIPs are stored as ZIP files, not unpacked. Each extraction is capped at 64 MiB. ZIP archives and ASiC containers (.asice, .sce, .asics, .scs) are accepted; signatures are not verified.',
     configSchema: TransformArchiveExtractConfigSchema,
     outputSchema: TransformArchiveExtractOutputSchema,
     configInWith: true,

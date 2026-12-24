@@ -103,7 +103,13 @@ if (!existsSync(publicDocsDir)) {
   );
 }
 
-const rendered = `${JSON.stringify({ version: 1, entries: buildEntries() }, null, 2)}\n`;
+// Each page is stored as its lines, not as one long string: two branches that change different lines of the
+// same page (or of the OpenAPI document) then merge without a conflict here.
+const entries = buildEntries().map(({ content, ...entry }) => ({
+  ...entry,
+  lines: content.split('\n'),
+}));
+const rendered = `${JSON.stringify({ version: 2, entries }, null, 2)}\n`;
 const current = existsSync(outputPath) ? readFileSync(outputPath, 'utf8') : null;
 if (current === rendered) {
   console.log(`✓ ${relative(repoRoot, outputPath)} is up to date`);

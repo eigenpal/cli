@@ -31,7 +31,11 @@ import {
 import { isAutomationId } from '../../lib/automation-id';
 import { checkProject, type Diagnostic } from '../../lib/check-project';
 import type { CliConfig } from '../../lib/config';
-import { agentDetails, resolveLocalAutomation } from '../../lib/local-automations';
+import {
+  agentDetails,
+  knownAutomations,
+  resolveLocalAutomation,
+} from '../../lib/local-automations';
 import { buildLocalWorkflows } from '../../lib/workflow-build';
 import { installCommand, missingDependencies, shellPath } from './lib/dependencies';
 import {
@@ -247,7 +251,7 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
       });
     if (!found)
       throw new CliError('not_found', `No automation named ${name} in this project.`, {
-        hint: 'See the automations with `eigenpal automations list`.',
+        hint: `${knownAutomations(repo)} See them with \`eigenpal automations list\`.`,
         next: ['eigenpal automations list'],
       });
     return found.name;
@@ -351,7 +355,7 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
       ...(written(fixed).length
         ? commitNext(fixed)
         : errors === 0
-          ? { next: successNext(only, repo.automations.length === 0 && repo.queues.length > 0) }
+          ? { next: successNext(repo, only) }
           : {}),
     },
     (value) => renderCheck(value as CheckDocument)
@@ -366,13 +370,20 @@ function commitNext(fixed: Array<{ file: string; message: string }>): { next?: s
 
 /**
  * After a clean check (F12): the next step of the loop. For named automations, the first one's inputs and
- * ready run command, then its eval; for the whole project, the automations to pick one from. Queues alone run nothing: releasing is next.
+ * ready run command, then its eval, or without examples to eval on, how a run becomes the first one; for the
+ * whole project, the automations to pick one from. Queues alone run nothing: releasing is next.
  */
-function successNext(only: string[], queuesAlone: boolean): string[] {
-  if (queuesAlone) return ['eigenpal release patch --dry-run'];
-  return only.length
-    ? [`eigenpal automations get ${only[0]}`, `eigenpal eval ${only[0]}`]
-    : ['eigenpal automations list'];
+function successNext(repo: Awaited<ReturnType<typeof requireRepo>>, only: string[]): string[] {
+  if (repo.automations.length === 0 && repo.queues.length > 0)
+    return ['eigenpal release patch --dry-run'];
+  const name = only[0];
+  if (!name) return ['eigenpal automations list'];
+  const automation = repo.automations.find((a) => a.name === name);
+  const examples = automation ? datasetExamples(repo.root, automation).length : 0;
+  return [
+    `eigenpal automations get ${name}`,
+    examples ? `eigenpal eval ${name}` : 'eigenpal datasets add --from-run <run>',
+  ];
 }
 
 const written = (fixed: Array<{ file: string; message: string }>) => fixed.map((f) => f.file);

@@ -14,18 +14,53 @@ export const ZIP_ARCHIVE_MIME_TYPES = [
 /** Canonical MIME written for native ZIP uploads. */
 export const ZIP_CANONICAL_MIME_TYPE = 'application/zip';
 
-const ZIP_ARCHIVE_MIME_SET: ReadonlySet<string> = new Set(ZIP_ARCHIVE_MIME_TYPES);
+/**
+ * ASiC containers (ETSI EN 319 162): ZIP files that hold documents next to their electronic signatures.
+ * Types and extensions as registered with IANA. The long extension comes first: it is the canonical one.
+ * They open like any ZIP. Nothing here, or in any caller, verifies a signature.
+ */
+export const ASIC_MIME_TYPE_BY_EXTENSION = {
+  asice: 'application/vnd.etsi.asic-e+zip',
+  sce: 'application/vnd.etsi.asic-e+zip',
+  asics: 'application/vnd.etsi.asic-s+zip',
+  scs: 'application/vnd.etsi.asic-s+zip',
+} as const;
 
+const ASIC_MIME_SET: ReadonlySet<string> = new Set(Object.values(ASIC_MIME_TYPE_BY_EXTENSION));
+const ZIP_ARCHIVE_MIME_SET: ReadonlySet<string> = new Set([
+  ...ZIP_ARCHIVE_MIME_TYPES,
+  ...ASIC_MIME_SET,
+]);
+
+const baseMimeType = (mimeType: string): string =>
+  mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
+
+export function isAsicContainerMimeType(mimeType: string): boolean {
+  return ASIC_MIME_SET.has(baseMimeType(mimeType));
+}
+
+export function isAsicContainerFilename(filename: string): boolean {
+  return /\.(asice|sce|asics|scs)$/i.test(filename);
+}
+
+/**
+ * True for the container's own files: the root `mimetype` marker and everything in `META-INF/`, where
+ * EN 319 162-1 puts signatures, time-stamps and manifests. The signed documents are outside that folder.
+ */
+export function isAsicMetadataPath(path: string): boolean {
+  return path === 'mimetype' || /^META-INF\//i.test(path);
+}
+
+/** True for every type that opens as a ZIP: the ZIP variants and ASiC containers. */
 export function isZipArchiveMimeType(mimeType: string): boolean {
-  const mime = mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
-  return ZIP_ARCHIVE_MIME_SET.has(mime);
+  return ZIP_ARCHIVE_MIME_SET.has(baseMimeType(mimeType));
 }
 
 export function isZipArchiveFilename(filename: string): boolean {
-  return filename.toLowerCase().endsWith('.zip');
+  return filename.toLowerCase().endsWith('.zip') || isAsicContainerFilename(filename);
 }
 
-/** True when the declared MIME or `.zip` filename identifies a ZIP archive. */
+/** True when the declared MIME or the filename identifies a ZIP archive or an ASiC container. */
 export function isZipArchive(filename: string, mimeType: string): boolean {
   if (isZipArchiveMimeType(mimeType)) return true;
   return isZipArchiveFilename(filename);
@@ -40,7 +75,7 @@ export function mimeTypeForArchiveEntry(
   mimeTypeForExtension: (extension: string) => string | undefined
 ): string {
   const base = filename.split('/').pop() ?? filename;
-  if (isZipArchiveFilename(base)) return ZIP_CANONICAL_MIME_TYPE;
+  if (base.toLowerCase().endsWith('.zip')) return ZIP_CANONICAL_MIME_TYPE;
   const dot = base.lastIndexOf('.');
   const ext = dot >= 0 ? base.slice(dot + 1) : '';
   return mimeTypeForExtension(ext) || 'application/octet-stream';

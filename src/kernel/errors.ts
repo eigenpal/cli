@@ -110,6 +110,11 @@ export const ERROR_CATALOG = {
     hint: 'See what the release holds with `eigenpal releases get <version>`.',
     when: 'The release does not contain the automation named.',
   },
+  no_match: {
+    exitCode: 5,
+    hint: 'See the releases with `eigenpal releases list`.',
+    when: 'No release that is not withdrawn matches the version range.',
+  },
   // 6: the state does not allow it yet
   uncommitted_changes: {
     exitCode: 6,
@@ -129,7 +134,7 @@ export const ERROR_CATALOG = {
   behind_live: {
     exitCode: 6,
     hint: 'Merge the tracked branch into yours (`git pull --no-rebase origin <tracked>`), `git push`, then run the command again.',
-    when: 'What is live has commits this branch does not have, and EigenPal could not merge them in itself.',
+    when: 'What is live has commits this branch does not have, and they were not merged in automatically.',
   },
   conflict: {
     exitCode: 6,

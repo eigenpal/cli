@@ -637,8 +637,26 @@ describe('eigenpal release (branch form)', () => {
     });
     expect(stepsRead()).toHaveLength(2);
     // A person sees the check said failed, and that it was released anyway.
+    dev.routes['GET /v1/projects/finance-ops/status'] = () => statusBody({});
     const human = await run(['patch', '--yes'], true);
     expect(human.stdout).toContain(`Check EigenPal / finance-ops: failed (${request.url})`);
+    expect(human.stdout).toContain('they now score the live build');
+  });
+
+  test('on EigenPal Git no evals start after a release, and the message does not claim any', async () => {
+    releaseRoute([() => released()]);
+    dev.routes['GET /v1/projects/finance-ops/status'] = () => {
+      const body = statusBody({});
+      return { ...body, project: { ...(body.project as object), provider: 'eigenpal' } };
+    };
+    const { stdout } = await run(['patch', '--yes'], true);
+    expect(stdout).toContain('no evals start by themselves');
+    expect(stdout).not.toContain('they now score');
+    // An unknown provider claims neither.
+    delete dev.routes['GET /v1/projects/finance-ops/status'];
+    releaseRoute([() => released()]);
+    const unknown = (await run(['patch', '--yes'], true)).stdout;
+    expect(unknown).toContain('without waiting for evals.');
   });
 
   test('the Git host still preparing the request: merging, then the build, all by the server', async () => {
@@ -840,6 +858,7 @@ describe('eigenpal release (branch form)', () => {
         next: ['git status', 'git push', 'eigenpal release minor --yes --project finance-ops'],
       },
     });
+    expect(r.json<{ error: { message: string } }>().error.message).toContain('(limit.ts)');
     expect(dev.calls).toHaveLength(0);
   });
 
@@ -874,7 +893,7 @@ describe('eigenpal release (branch form)', () => {
       blockedBy: {
         code: 'uncommitted_changes',
         message:
-          'The project folder has 1 uncommitted change; a release holds only what is pushed, so `--yes` would be refused.',
+          'The project folder has 1 uncommitted change (limit.ts); a release holds only what is pushed, so `--yes` would be refused.',
       },
       next: ['git status', 'git push', 'eigenpal release patch --yes --project finance-ops'],
     });
@@ -1089,6 +1108,27 @@ describe('eigenpal release (branch form)', () => {
     expect(r.json()).toMatchObject({ error: { code: 'build_failed', build: { id: 'bld_9' } } });
   });
 
+  test("a build that failed on EigenPal's side keeps the server's advice: no check, nothing to fix", async () => {
+    releaseRoute([
+      () =>
+        refusal(409, 'build_failed', "The build of c0ffee1 failed on EigenPal's side.", {
+          build: { id: 'bld_9', status: 'failed', failureCause: 'eigenpal' },
+          hint: 'Release again in a few minutes.',
+        }),
+    ]);
+    const r = await run(['minor', '--yes']);
+    expect(r.exitCode).toBe(1);
+    expect(r.json()).toMatchObject({
+      error: {
+        hint: 'Release again in a few minutes.',
+        next: [
+          'eigenpal status --project finance-ops',
+          'eigenpal release minor --yes --project finance-ops',
+        ],
+      },
+    });
+  });
+
   test('a bad number is invalid_value, exit 2, before any server call', async () => {
     const r = await run(['1.8', '--yes']);
     expect(r.exitCode).toBe(2);
@@ -1126,10 +1166,26 @@ describe('eigenpal release (tracked branch and --ref)', () => {
 
   test('on the tracked branch with a push that is not live yet: not_live, exit 6', async () => {
     clone.git('checkout', '-q', 'main');
-    releaseRoute([released], () => ({ ...live(), commit: 'f'.repeat(40) }));
+    const before = clone.head();
+    clone.git('commit', '-q', '--allow-empty', '-m', 'pushed, still building');
+    clone.git('push', '-q');
+    releaseRoute([released], () => ({ ...live(), commit: before }));
     const r = await run(['minor', '--yes']);
     expect(r.exitCode).toBe(6);
     expect(r.json()).toMatchObject({ error: { code: 'not_live' } });
+    expect(realCalls()).toHaveLength(0);
+  });
+
+  test('on a tracked branch without the commit a release merged: behind_live says git pull, not wait', async () => {
+    const merged = clone.head(); // the release branch, which the release put on main
+    clone.git('checkout', '-q', 'main');
+    releaseRoute([released], () => ({ ...live(), commit: merged }));
+    const r = await run(['minor', '--yes']);
+    expect(r.exitCode).toBe(6);
+    expect(r.json().error).toMatchObject({
+      code: 'behind_live',
+      next: expect.arrayContaining(['git pull']),
+    });
     expect(realCalls()).toHaveLength(0);
   });
 

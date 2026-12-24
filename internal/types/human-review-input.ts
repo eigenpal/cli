@@ -1,10 +1,12 @@
 import { collectFileReferenceSentinels, isFileReferenceSentinel } from './files/scoped-file-ref';
+import { FILE_PURPOSE_RUN_INPUT, isReusablePoolStorageKey } from './files/upload-session';
 import {
   HUMAN_REVIEW_LIMITS,
   type HumanReviewFile,
   type HumanReviewFileRole,
   type HumanReviewInputProjection,
 } from './human-review';
+import { fileIdFromArtifactName } from './storage/s3-paths';
 
 const OMIT = Symbol('omit');
 const LEAKY_KEYS = new Set([
@@ -29,6 +31,38 @@ export function humanReviewInputFieldFromArtifactPath(path: string): string | un
 
 export function isHumanReviewRunInputArtifactPath(path: string): boolean {
   return /(?:^|\/)input\//.test(path.replace(/\\/g, '/'));
+}
+
+/**
+ * Tells which of a run's files are its inputs, and the input field each belongs to. `triggerInput` is
+ * the run's stored input, whose references read `input/<field>/<file id>-<name>`.
+ *
+ * A file uploaded before the run keeps its pool key (`files/<id>`), and the run's own row for it has no
+ * purpose, so only the reference says it is an input. Without one, or with another purpose, it is not.
+ */
+export function humanReviewRunInputs(triggerInput: unknown): (file: {
+  id: string;
+  key: string;
+  purpose?: string | null;
+}) => {
+  isInput: boolean;
+  fieldName?: string;
+} {
+  const referenced = new Map<string, string | undefined>();
+  for (const { ref } of collectFileReferenceSentinels(triggerInput)) {
+    if (!('$file' in ref) || !ref.$file.startsWith('input/')) continue;
+    const id = fileIdFromArtifactName(ref.$file);
+    if (id && !referenced.has(id)) {
+      referenced.set(id, humanReviewInputFieldFromArtifactPath(ref.$file));
+    }
+  }
+  return (file) => ({
+    isInput:
+      isHumanReviewRunInputArtifactPath(file.key) ||
+      file.purpose === FILE_PURPOSE_RUN_INPUT ||
+      (!file.purpose && isReusablePoolStorageKey(file.key) && referenced.has(file.id)),
+    fieldName: humanReviewInputFieldFromArtifactPath(file.key) ?? referenced.get(file.id),
+  });
 }
 
 function isInternalStoragePath(value: string): boolean {
@@ -69,19 +103,24 @@ export function normalizeHumanReviewFiles(files: readonly HumanReviewFile[]): Hu
  * The task's files in the order the run's input lists them (`receipts: [receipt-1, receipt-2]`), then
  * the rest (attachments) as they were. Stored tasks list them by storage key, which carries each
  * file's random id, so a reviewer opened receipt-3 first. A file matches an input reference when the
- * reference names its artifact path (`input/<field>/<file id>-<name>`).
+ * reference names its artifact path (`input/<field>/<file id>-<name>`), or its id when the file was
+ * uploaded before the run and keeps its pool key.
  */
-export function orderHumanReviewFilesByInput<T extends Pick<HumanReviewFile, 'artifactPath'>>(
-  files: readonly T[],
-  triggerInput: unknown
-): T[] {
+export function orderHumanReviewFilesByInput<
+  T extends Pick<HumanReviewFile, 'artifactPath'> & Partial<Pick<HumanReviewFile, 'fileId'>>,
+>(files: readonly T[], triggerInput: unknown): T[] {
   const refs = collectFileReferenceSentinels(triggerInput).flatMap((match) =>
     '$file' in match.ref ? [match.ref.$file.replace(/\\/g, '/').replace(/^\/+/, '')] : []
   );
   if (refs.length === 0) return [...files];
   const rank = (file: T): number => {
     const path = file.artifactPath.replace(/\\/g, '/');
-    const index = refs.findIndex((ref) => path === ref || path.endsWith(`/${ref}`));
+    const index = refs.findIndex(
+      (ref) =>
+        path === ref ||
+        path.endsWith(`/${ref}`) ||
+        (file.fileId !== undefined && fileIdFromArtifactName(ref) === file.fileId)
+    );
     return index === -1 ? Number.POSITIVE_INFINITY : index;
   };
   return files

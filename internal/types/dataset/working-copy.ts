@@ -25,6 +25,26 @@ export interface WorkingCopyStorage {
 
 export const WORKING_COPY_METADATA = 'metadata.json';
 
+const isMissingObject = (error: unknown) => {
+  const { name, code } = (error ?? {}) as { name?: unknown; code?: unknown };
+  return name === 'NoSuchKey' || name === 'NotFound' || code === 'ENOENT';
+};
+
+/** One file of the dataset folder could not be loaded. `path` is inside the folder. `status` is 404 when storage lost it. */
+export class DatasetFileError extends Error {
+  readonly status?: number;
+  constructor(
+    readonly path: string,
+    cause: unknown
+  ) {
+    super(`${path}: ${(cause as Error)?.message ?? String(cause)}`, { cause });
+    this.name = 'DatasetFileError';
+    const status = (cause as { status?: unknown } | null)?.status;
+    if (typeof status === 'number') this.status = status;
+    else if (isMissingObject(cause)) this.status = 404;
+  }
+}
+
 export interface WorkingCopyOrigin {
   source: 'git';
   commit: string;
@@ -81,9 +101,16 @@ export async function writeWorkingCopy(input: {
   /**
    * Repair after a failed edit: only these examples are touched, each is rewritten in full even when
    * its recorded hash matches, and one of them that is not in Git (created by the failed edit) is
-   * removed. Examples the CLI imported (`eigenpalSuite`) or from a release are still left alone.
+   * removed. One whose files Git does not have goes too: what is there now may be the failed edit's. A read or
+   * delete that fails throws, so that the caller tries again. Examples the CLI imported (`eigenpalSuite`), from a
+   * release or set aside are still left alone.
    */
   restore?: ReadonlySet<string>;
+  /**
+   * Examples the caller found to be there at their hash already, so it did not read them: they have no
+   * content in `examples`. When one is not there any more (another sync wrote it), this throws.
+   */
+  kept?: ReadonlySet<string>;
 }): Promise<WorkingCopyResult> {
   const { storage, tenantId, automationId, commit } = input;
   const prefix = datasetPrefix(tenantId, automationId);
@@ -94,12 +121,17 @@ export async function writeWorkingCopy(input: {
     const name = rest.split('/')[0];
     if (name) keysOf.set(name, [...(keysOf.get(name) ?? []), key]);
   }
+  const remove = (key: string) =>
+    input.restore ? storage.delete(key) : storage.delete(key).catch(() => undefined);
   const metadataOf = async (name: string): Promise<Record<string, unknown> | null> => {
     const key = `${examplePrefix(tenantId, automationId, name)}${WORKING_COPY_METADATA}`;
     if (!keysOf.get(name)?.includes(key)) return null;
     try {
-      return JSON.parse((await storage.download(key)).toString('utf8')) as Record<string, unknown>;
-    } catch {
+      const text = (await storage.download(key)).toString('utf8');
+      return JSON.parse(text) as Record<string, unknown>;
+    } catch (error) {
+      // Not known is not "from Git": a repair would delete an example that is only here.
+      if (input.restore && !(error instanceof SyntaxError)) throw error;
       return null;
     }
   };
@@ -133,6 +165,8 @@ export async function writeWorkingCopy(input: {
       result.unchanged++;
       continue;
     }
+    if (input.kept?.has(example.name))
+      throw new Error(`The example ${example.name} was changed by another sync.`);
     const missing = [];
     for (const f of example.files) if (!(await input.hasObject(f.oid, f.size))) missing.push(f);
     if (missing.length) {
@@ -144,10 +178,13 @@ export async function writeWorkingCopy(input: {
           message: `${f.role}/${f.path} is an LFS pointer whose object is not in the repository's LFS storage.`,
           severity: 'error',
         });
+      if (input.restore) for (const key of keysOf.get(example.name) ?? []) await remove(key);
       continue;
     }
     const stored = folderExampleToStored(example);
     const base = examplePrefix(tenantId, automationId, example.name);
+    // Listed again: another sync may have written files of it since the first listing.
+    const present = storage.list ? await storage.list(base) : [];
     const keep = new Set<string>();
     // A repair copies every file again: the failed edit may have replaced any of them.
     const recordedOids = input.restore ? {} : (workingCopyOrigin(before)?.files ?? {});
@@ -162,8 +199,10 @@ export async function writeWorkingCopy(input: {
         path: f.path,
       });
       keep.add(key);
-      if (!keysOf.get(example.name)?.includes(key) || recordedOids[`${f.role}/${f.path}`] !== f.oid)
-        await storage.copy(lfsObjectS3Path(tenantId, f.oid), key);
+      if (!present.includes(key) || recordedOids[`${f.role}/${f.path}`] !== f.oid)
+        await storage.copy(lfsObjectS3Path(tenantId, f.oid), key).catch((error: unknown) => {
+          throw new DatasetFileError(`${example.name}/${f.role}/${f.path}`, error);
+        });
     }
     const write = async (name: string, value: unknown) => {
       keep.add(`${base}${name}`);
@@ -183,8 +222,7 @@ export async function writeWorkingCopy(input: {
         files: fileOids,
       } satisfies WorkingCopyOrigin,
     });
-    for (const key of keysOf.get(example.name) ?? [])
-      if (!keep.has(key)) await storage.delete(key).catch(() => undefined);
+    for (const key of present) if (!keep.has(key)) await remove(key);
     result.written.push(example.name);
   }
   // Examples that came from Git and are gone from it.
@@ -198,7 +236,7 @@ export async function writeWorkingCopy(input: {
         : !workingCopyOrigin(metadata)
     )
       continue;
-    for (const key of list) await storage.delete(key).catch(() => undefined);
+    for (const key of list) await remove(key);
     result.removed.push(name);
   }
   return result;

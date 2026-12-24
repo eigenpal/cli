@@ -1,4 +1,5 @@
 /** Handlers of `experiments list|get|compare|cancel`. */
+import { compareExperiments, type ExperimentOutputRow } from '@eigenpal/types';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import {
@@ -21,12 +22,9 @@ import {
 } from '../../../kernel';
 import type { ApiClient } from '../../../lib/client';
 import {
-  buildBatchDiff,
-  buildExperimentOutputDiff,
   fetchEvalResults,
   fetchExperimentOutputs,
   fetchExperimentRuns,
-  outcomeChange,
 } from '../../../lib/experiment-compare';
 import { resolveLocalAutomation } from '../../../lib/local-automations';
 import {
@@ -36,11 +34,10 @@ import {
   loadExperiment,
   withPendingRuns,
 } from './experiments';
-import { evaluatorFileOf, liveAutomation, projectRepo } from './start';
+import { evaluatorPlaceOf, liveAutomation, projectRepo } from './start';
 import {
   addEvaluatorNext,
   evaluatorAverages,
-  exampleName,
   expectedFailureLine,
   experimentFinal,
   experimentListItem,
@@ -310,7 +307,7 @@ export function csvOfExamples(examples: Obj[]): string {
 /** The commands that follow an experiment record. */
 export function experimentNext(
   view: Obj,
-  options: { failedShown?: boolean; evaluatorFile?: string | null } = {}
+  options: { failedShown?: boolean; evaluatorFile?: string | null; kind?: string | null } = {}
 ): string[] {
   const id = String(view.id);
   if (!experimentFinal(view.status)) return [`eigenpal experiments get ${id} --wait`];
@@ -319,6 +316,7 @@ export function experimentNext(
     return [
       addEvaluatorNext({
         automation: (view.automation as string | null) ?? null,
+        kind: options.kind,
         evaluatorFile: options.evaluatorFile,
       }),
       ...(view.automation ? [`eigenpal eval ${String(view.automation)}`] : []),
@@ -555,30 +553,17 @@ async function get(ctx: HandlerContext): Promise<void> {
   }
   if (ctx.flags.wait === true && FINAL_STATES.has(String(view.status)) && Number(view.failed) > 0)
     setExitCode(1);
-  const evaluatorFile =
-    view.checked === false ? await evaluatorFileOf(resolved, loaded.ctx.automation) : null;
+  const place =
+    view.checked === false ? await evaluatorPlaceOf(resolved, loaded.ctx.automation) : null;
   emitStarted(view, {
-    next: experimentNext(view, { failedShown: ctx.flags.failed === true, evaluatorFile }),
+    next: experimentNext(view, {
+      failedShown: ctx.flags.failed === true,
+      kind: loaded.ctx.kind,
+      ...place,
+    }),
     timedOut,
     human: renderExperiment,
   });
-}
-
-type ExampleStatus = 'worse' | 'better' | 'changed' | 'same';
-
-interface ComparedExample {
-  example: string;
-  status: ExampleStatus;
-  evaluators: Array<{
-    name: string;
-    before: number | null;
-    after: number | null;
-    delta: number | null;
-  }>;
-  /** Output paths that differ; null without --outputs. */
-  differences: Array<{ path: string; before: unknown; after: unknown }> | null;
-  /** Set when the example's outcome changed (passed, failed, errored), with the run's error after. */
-  outcome?: { before: string; after: string; error: string | null };
 }
 
 /**
@@ -599,77 +584,7 @@ async function compare(ctx: HandlerContext): Promise<void> {
     fetchExperimentRuns(client, beforeId),
     fetchExperimentRuns(client, afterId),
   ]);
-  const scores = buildBatchDiff({
-    batchIdA: beforeId,
-    batchIdB: afterId,
-    rowsA: before.results,
-    rowsB: after.results,
-    sort: 'abs-delta-desc',
-    regressionThreshold: threshold,
-  });
-  const examples = new Map<string, ComparedExample>();
-  const exampleOf = (raw: string): ComparedExample => {
-    const name = exampleName(raw) ?? raw;
-    const found = examples.get(name);
-    if (found) return found;
-    const entry: ComparedExample = {
-      example: name,
-      status: 'same',
-      evaluators: [],
-      differences: outputs ? [] : null,
-    };
-    examples.set(name, entry);
-    return entry;
-  };
-  const worse = new Set<string>();
-  const better = new Set<string>();
-  const byEvaluator = new Map<string, { before: number[]; after: number[] }>();
-  for (const row of scores.rows) {
-    const entry = exampleOf(row.example);
-    entry.evaluators.push({
-      name: row.evaluator,
-      before: row.scoreA,
-      after: row.scoreB,
-      delta: row.delta,
-    });
-    if (row.status === 'regression') worse.add(entry.example);
-    if (row.status === 'improvement') better.add(entry.example);
-    const bucket = byEvaluator.get(row.evaluator) ?? { before: [], after: [] };
-    if (row.scoreA !== null) bucket.before.push(row.scoreA);
-    if (row.scoreB !== null) bucket.after.push(row.scoreB);
-    byEvaluator.set(row.evaluator, bucket);
-  }
-  // Which examples each side ran comes from its runs, not its evaluator rows: an errored example
-  // has no rows, yet it ran, and passed -> errored is worse, never "only in" the other side.
-  const outcomesBefore = new Map(runsBefore.map((run) => [run.example, run]));
-  const outcomesAfter = new Map(runsAfter.map((run) => [run.example, run]));
-  const ran = (side: Map<string, unknown>, names: string[]) =>
-    [...new Set(names.map((name) => exampleName(name) ?? name))].filter((name) => !side.has(name));
-  for (const [name, now] of outcomesAfter) {
-    const then = outcomesBefore.get(name);
-    if (!then) continue;
-    const entry = exampleOf(name);
-    const change = outcomeChange(then.outcome, now.outcome);
-    if (change === 'worse') worse.add(entry.example);
-    if (change === 'better') better.add(entry.example);
-    if (now.outcome !== then.outcome)
-      entry.outcome = { before: then.outcome, after: now.outcome, error: now.error };
-  }
-  let onlyIn = {
-    after: [
-      ...new Set([
-        ...ran(outcomesBefore, scores.summary.onlyInB),
-        ...[...outcomesAfter.keys()].filter((name) => !outcomesBefore.has(name)),
-      ]),
-    ].sort(),
-    before: [
-      ...new Set([
-        ...ran(outcomesAfter, scores.summary.onlyInA),
-        ...[...outcomesBefore.keys()].filter((name) => !outcomesAfter.has(name)),
-      ]),
-    ].sort(),
-  };
-  const changed = new Set<string>();
+  let outputRows: { before: ExperimentOutputRow[]; after: ExperimentOutputRow[] } | null = null;
   if (outputs) {
     const [rowsBefore, rowsAfter] = await Promise.all([
       fetchExperimentOutputs(client, beforeId),
@@ -679,68 +594,23 @@ async function compare(ctx: HandlerContext): Promise<void> {
       throw new CliError('usage', 'The two experiments belong to different automations.', {
         hint: 'Compare two experiments of one automation (eigenpal experiments list --automation <name>).',
       });
-    const diff = buildExperimentOutputDiff({
-      batchIdA: beforeId,
-      batchIdB: afterId,
-      rowsA: rowsBefore.rows,
-      rowsB: rowsAfter.rows,
-    });
-    for (const row of diff.rows) {
-      const entry = exampleOf(row.example);
-      entry.differences = row.differences.map((d) => ({
-        path: d.path,
-        before: d.expected ?? null,
-        after: d.actual ?? null,
-      }));
-      if (row.status !== 'identical') changed.add(entry.example);
-    }
-    onlyIn = {
-      after: [
-        ...new Set([...onlyIn.after, ...diff.summary.onlyInB.map((n) => exampleName(n) ?? n)]),
-      ],
-      before: [
-        ...new Set([...onlyIn.before, ...diff.summary.onlyInA.map((n) => exampleName(n) ?? n)]),
-      ],
-    };
+    outputRows = { before: rowsBefore.rows, after: rowsAfter.rows };
   }
-  for (const entry of examples.values())
-    entry.status = worse.has(entry.example)
-      ? 'worse'
-      : better.has(entry.example)
-        ? 'better'
-        : changed.has(entry.example)
-          ? 'changed'
-          : 'same';
-  const mean = (xs: number[]) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
-  const evaluators = [...byEvaluator]
-    .sort(([x], [y]) => x.localeCompare(y))
-    .map(([name, v]) => {
-      const b = mean(v.before);
-      const a = mean(v.after);
-      return { name, before: b, after: a, delta: b !== null && a !== null ? a - b : null };
-    });
-  for (const entry of examples.values())
-    entry.evaluators.sort((x, y) => x.name.localeCompare(y.name));
-  const list = [...examples.values()].sort((x, y) => x.example.localeCompare(y.example));
-  const record = {
-    /** The experiment checked (the first argument): its values are `after`. */
-    after: afterId,
-    /** The baseline it is compared with (the second argument): its values are `before`. */
-    before: beforeId,
-    /** Examples both experiments ran: what the comparison covers. */
-    compared: list.length,
-    same: list.length > 0 && list.every((e) => e.status === 'same'),
-    evaluators,
-    examples: list,
-    worse: list.filter((e) => e.status === 'worse').map((e) => e.example),
-    better: list.filter((e) => e.status === 'better').map((e) => e.example),
-    onlyIn,
-  };
+  const record = compareExperiments({
+    before: {
+      id: beforeId,
+      runs: runsBefore,
+      results: before.results,
+      outputs: outputRows?.before,
+    },
+    after: { id: afterId, runs: runsAfter, results: after.results, outputs: outputRows?.after },
+    threshold,
+  });
   // Comparing nothing is no result: a regression gate must not pass on it.
-  if (list.length === 0)
+  if (record.compared === 0)
     throw new CliError(
       'not_checked',
-      `Nothing was compared: ${afterId} and ${beforeId} have no example in common (${onlyIn.after.length} only in ${afterId}, ${onlyIn.before.length} only in ${beforeId}).`,
+      `Nothing was compared: ${afterId} and ${beforeId} have no example in common (${record.onlyIn.after.length} only in ${afterId}, ${record.onlyIn.before.length} only in ${beforeId}).`,
       {
         hint: 'Compare two experiments of the same automation and dataset: eigenpal experiments list --automation <name>.',
         data: { result: record },

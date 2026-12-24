@@ -16,7 +16,7 @@ automations list  --all --cursor --limit --live
 check [automation...]  --connected --fix --tests
 clone <project>  --install(on) --scripts
 completion <shell>
-datasets add  --from-run --name
+datasets add  --from-run --name --verification
 datasets reviews close <review>  --dry-run
 datasets reviews comment <review> <example>  --field --text
 datasets reviews create <automation>  --example... --focus-reason --focus... --ignore... --instructions --note... --title

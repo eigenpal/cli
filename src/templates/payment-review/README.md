@@ -12,7 +12,7 @@ npx eigenpal auth login
 npm run dev
 ```
 
-Open **Development** in Studio. Save workflow or dataset changes to update the draft.
+`npm run dev` opens Studio on **Local**, your working tree as drafts. Save workflow or dataset changes to update them.
 The starter records a payment review decision; it never sends money.
 
 ## Test

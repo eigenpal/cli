@@ -22,13 +22,20 @@ function bundledDocs(): BundledDoc[] {
   if (!bundleUrl) {
     throw new Error('Bundled documentation asset is missing. Reinstall the EigenPal CLI.');
   }
-  const parsed = JSON.parse(readFileSync(bundleUrl, 'utf8')) as { entries?: BundledDoc[] };
-  if (!Array.isArray(parsed.entries)) {
+  const parsed = JSON.parse(readFileSync(bundleUrl, 'utf8')) as {
+    version?: number;
+    entries?: Array<Omit<BundledDoc, 'content'> & { lines: string[] }>;
+  };
+  if (parsed.version !== 2 || !Array.isArray(parsed.entries)) {
     throw new Error('Bundled documentation asset is invalid. Reinstall the EigenPal CLI.');
   }
-  docsCache = parsed.entries.map((doc) =>
-    doc.source === 'api' ? doc : { ...doc, content: terminalMarkdown(doc.content) }
-  );
+  docsCache = parsed.entries.map(({ lines, ...doc }) => {
+    const content = lines.join('\n');
+    return {
+      ...doc,
+      content: doc.source === 'api' ? content : terminalMarkdown(content),
+    } as BundledDoc;
+  });
   return docsCache;
 }
 

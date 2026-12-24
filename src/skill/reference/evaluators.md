@@ -1,8 +1,9 @@
 # Evaluators
 
 Evaluators grade the output of a run against a dataset example. They are code:
-chain them after `.output(...)` on a workflow or an agent, then close the chain
-with one pass decision. Edit them in the repository and release; the API and
+chain them after `.output(...)` on a workflow, or after `createAgent({ ... })`,
+`createParser({ ... })` or `createExtractor({ ... })`, which have no `.output(...)`,
+then close the chain with one pass decision. Edit them in the repository and release; the API and
 Studio only read them. `eigenpal check` validates them and
 `eigenpal eval <automation>` runs them over the dataset examples.
 

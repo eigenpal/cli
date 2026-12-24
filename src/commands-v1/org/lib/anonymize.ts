@@ -21,7 +21,7 @@ import {
   type AnonymizerFormat,
 } from '@eigenpal/types';
 import { unzipSync } from 'fflate';
-import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import {
   CliError,
@@ -42,6 +42,7 @@ import {
 } from '../../../kernel';
 import { ApiError, type ApiClient } from '../../../lib/client';
 import { studioUrl } from '../../../lib/studio-url';
+import { postFormWithFile } from '../../../lib/upload-reusable-file';
 
 export const BATCHES_PATH = '/v1/tools/anonymize/batches';
 
@@ -204,18 +205,16 @@ export async function uploadDocuments(
     n += 1;
     const display = doc.relativePath ? `${doc.relativePath}/${doc.filename}` : doc.filename;
     progress(`Uploading ${n} of ${documents.length}: ${display}`);
-    const form = new FormData();
-    const bytes = await readFile(doc.path);
-    form.append('file', new File([bytes], doc.filename, { type: CONTENT_TYPES[doc.format] }));
-    if (doc.relativePath) form.append('relativePath', doc.relativePath);
     try {
-      const added = (await client.postFormData(
+      const added = (await postFormWithFile(
+        client,
         `${batchPath(batchId)}/documents`,
-        form
+        { filePath: doc.path, filename: doc.filename, mimeType: CONTENT_TYPES[doc.format] },
+        doc.relativePath ? { relativePath: doc.relativePath } : {}
       )) as AnonymizerDocument;
       result.added.push({ id: added.id, position: added.position, path: display });
     } catch (err) {
-      if (err instanceof ApiError && [400, 409, 413, 415, 422].includes(err.status)) {
+      if (err instanceof ApiError && [400, 409, 410, 413, 415, 422].includes(err.status)) {
         result.rejected.push({ path: display, message: err.message });
         continue;
       }

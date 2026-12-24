@@ -69,6 +69,40 @@ export const TriggerTypeValue = {
   CLI: 'cli',
 } as const satisfies Record<string, RunTriggerKind>;
 
+/**
+ * Whether an agent run is an evaluation, which never asks a person for a review: an eval, a run of a dataset
+ * example, or a run marked as one when it was created (the rerun of an evaluation, which its caller starts and
+ * which names no example, or an agent that an evaluated workflow invoked). An eval stored before
+ * agent runs had the mark answers by its trigger or example; a rerun of one from then does not.
+ */
+export function isAgentEvaluationRun(run: {
+  triggerType?: string | null;
+  exampleName?: string | null;
+  suppressSideEffects?: boolean | null;
+}): boolean {
+  return (
+    run.suppressSideEffects === true ||
+    run.triggerType === TriggerTypeValue.EVAL ||
+    Boolean(run.exampleName)
+  );
+}
+
+/**
+ * Whether a workflow run is an evaluation: an eval, a run of a dataset example, or a run marked as one when it
+ * was created (the rerun of an evaluation, or a workflow an evaluation invoked). The runs it invokes are too.
+ */
+export function isWorkflowEvaluationRun(run: {
+  triggerType?: string | null;
+  exampleId?: string | null;
+  suppressSideEffects?: boolean | null;
+}): boolean {
+  return (
+    run.suppressSideEffects === true ||
+    run.triggerType === TriggerTypeValue.EVAL ||
+    Boolean(run.exampleId)
+  );
+}
+
 /** How a run is started: the one list in `RUN_TRIGGER_TYPES`. */
 export const TriggerTypeSchema = z.enum(RUN_TRIGGER_TYPES);
 export type TriggerType = z.infer<typeof TriggerTypeSchema>;

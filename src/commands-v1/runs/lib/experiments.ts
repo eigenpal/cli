@@ -1,9 +1,8 @@
 /** Experiments on the server: resolve by id, follow, list, compare, baseline. */
-import { isDevDraftVersion } from '@eigenpal/types';
+import { isDevDraftVersion, outcomeChange } from '@eigenpal/types';
 import { CliError, waitFor, type PipedClock } from '../../../kernel';
 import { isAutomationId } from '../../../lib/automation-id';
 import { ApiError, type ApiClient } from '../../../lib/client';
-import { outcomeChange } from '../../../lib/experiment-compare';
 import {
   experimentSettled,
   experimentState,
@@ -99,7 +98,13 @@ export async function loadExperiment(
     automationId,
     automation,
     detail,
-    ctx: { ...base, project, automation: name, hasPage: registered !== null },
+    ctx: {
+      ...base,
+      project,
+      automation: name,
+      kind: typeof automation?.kind === 'string' ? automation.kind : null,
+      hasPage: registered !== null,
+    },
   };
 }
 

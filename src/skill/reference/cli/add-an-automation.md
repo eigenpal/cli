@@ -108,12 +108,14 @@ names the ones its shell reads the same way, `.withFilesystem({ env: ['ERP_TOKEN
 environment variables. Set it on the server:
 
 ```bash
-eigenpal variables set ERP_TOKEN --secret < token.txt
+eigenpal variables set ERP_TOKEN @token.txt --secret
 eigenpal variables set APPROVAL_LIMIT 1500 --no-secret
 eigenpal variables list
 ```
 
-`eigenpal check --connected` reports the ones that are missing.
+`eigenpal check --connected` reports the ones that are missing. Only released runs read a secret: a draft
+(`eigenpal run`, `eval`, `dev`) that needs it is refused until you add `--drafts`, which is for a test or
+sandbox credential (`eigenpal docs read concepts/variables`).
 
 ## Document parsing
 
