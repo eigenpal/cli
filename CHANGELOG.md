@@ -1,5 +1,11 @@
 # @eigenpal/cli
 
+## 1.3.2
+
+### Patch Changes
+
+- 616dde8: The bundled Kubernetes guide now shows how to configure S3 access with an IAM role and verify it before retiring access keys.
+
 ## 1.3.1
 
 ### Minor Changes
