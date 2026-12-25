@@ -126,7 +126,7 @@ eigenpal email-servers set outbox --config @smtp.json
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, name, kind, status, host, created, url, changed }
+{ id, name, scope, kind, status, host, created, url, changed }
 ```
 
 ### Exit codes
@@ -222,7 +222,7 @@ eigenpal email-servers delete ems_1a2 --yes
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, name, deleted, changed }
+{ id, name, scope, deleted, changed }
 ```
 
 ### Exit codes

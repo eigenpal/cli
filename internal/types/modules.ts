@@ -110,7 +110,7 @@ export const MODULES = {
       '/api/v1/automations/:id/evaluators',
       '/api/v1/automations/:id/calibration',
     ],
-    capabilities: ['datasetReviews.edit'],
+    capabilities: ['datasetReviews.request', 'datasetReviews.edit'],
   },
   promotion: {
     label: 'Promotion',

@@ -53,7 +53,7 @@ eigenpal runs list --experiment evb_41 --all
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ items[]{id,automation,project,kind (workflow, agent, parser or extractor),source (live, draft or preview),trigger (what started it: api, cli, eval, ...),parentRunId,status,createdAt (the order of the list),startedAt,durationMs (worked time, without queue and review waits),error{code,step,message},url}, nextCursor }
+{ items[]{id,automation,project,kind (workflow, agent, parser or extractor),source (live, draft or preview),trigger (what started it: api, cli, eval, ...),parentRunId,status,createdAt (the order of the list),startedAt,durationMs (worked time, without queue and review waits),error{code,reason (the business reason code of a fail step, or null),step,message},url}, nextCursor }
 ```
 
 ### Exit codes
@@ -105,7 +105,7 @@ eigenpal runs get exec_8f2a --full
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
+{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),reason (the business reason code the fail step gave; null when it gave none),details (the data it gave beside it; may hold document data),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
 ```
 
 ### Exit codes
@@ -339,9 +339,9 @@ eigenpal runs rerun exec_8f2a --no-wait
 
 ### Arguments
 
-| Argument | Meaning                                                                                                                    |
-| -------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `run`    | The run id. Optionally @<version>: @live (default), @original (the version it ran on), @1.8.0, @^1 or @<commit> (required) |
+| Argument | Meaning                                                                                                                                                                       |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run`    | The run id. Optionally @<version>: @live (default, except for a run of a draft or preview: @original), @original (the version it ran on), @1.8.0, @^1 or @<commit> (required) |
 
 ### Flags
 
@@ -355,7 +355,7 @@ eigenpal runs rerun exec_8f2a --no-wait
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
+{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),reason (the business reason code the fail step gave; null when it gave none),details (the data it gave beside it; may hold document data),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
 ```
 
 ### Exit codes

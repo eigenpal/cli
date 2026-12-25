@@ -865,7 +865,10 @@ describe('eigenpal release (branch form)', () => {
   test('in a sparse clone of a shared repository (clone of one project) it releases, and still sees uncommitted work', async () => {
     // F11: clone checks out only the project's folder of a repository that holds several projects.
     const sparse = sparseProjectClone(join(dir, 'shared'));
-    releaseRoute([() => released()]);
+    releaseRoute([() => released()], () => ({
+      ...planned(),
+      branch: branchRef({ head: sparse.head() }),
+    }));
     dev.routes['GET /v1/projects/finance-ops/status'] = () =>
       statusBody({ environments: [environment('dev', { current: true })] });
     const inSparse = (args: string[]) =>
@@ -912,6 +915,165 @@ describe('eigenpal release (branch form)', () => {
       },
     });
     expect(dev.calls).toHaveLength(0);
+  });
+
+  describe('the branch moved on the server after this clone last fetched', () => {
+    /** Another clone of the remote, as a colleague has it, on the release branch. */
+    function colleague() {
+      const theirs = join(dir, 'colleague');
+      clone.git('clone', '-q', '-b', BRANCH, join(dir, 'remote.git'), theirs);
+      const git = (...args: string[]) =>
+        clone.git(
+          '-C',
+          theirs,
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.com',
+          ...args
+        );
+      const commit = (file: string, text = 'export {};\n') => {
+        writeFileSync(join(theirs, file), text);
+        git('add', '.');
+        git('commit', '-q', '-m', file);
+      };
+      return { git, commit, head: () => git('rev-parse', 'HEAD') };
+    }
+    const planAt = (head: string, over: Record<string, unknown> = {}) =>
+      releaseRoute([released], () => ({ ...planned(), branch: branchRef({ head }), ...over }));
+
+    test('with a commit this clone does not have: nothing is released, also with --yes', async () => {
+      const them = colleague();
+      them.commit('extra.ts');
+      them.git('push', '-q');
+      planAt(them.head());
+      const r = await run(['patch', '--yes']);
+      expect(r.exitCode).toBe(6);
+      const { error } = r.json<{ error: { code: string; message: string; next: string[] } }>();
+      expect(error).toMatchObject({
+        code: 'branch_diverged',
+        next: [`git pull origin ${BRANCH}`, 'eigenpal release patch --yes --project finance-ops'],
+      });
+      expect(error.message).toContain('the server has 1 commit you do not have');
+      expect(realCalls()).toEqual([]);
+
+      // The advice works: with the commit pulled, the same command releases.
+      clone.git('pull', '-q');
+      expect((await run(['patch', '--yes'])).exitCode).toBe(0);
+    });
+
+    test('--dry-run shows the plan and what blocks it', async () => {
+      const them = colleague();
+      them.commit('extra.ts');
+      them.git('push', '-q');
+      planAt(them.head());
+      const r = await run(['patch', '--dry-run']);
+      expect(r.exitCode).toBe(0);
+      const { plan } = r.json<{ plan: { blockedBy: unknown; next: string[] } }>();
+      expect(plan.blockedBy).toMatchObject({ code: 'branch_diverged' });
+      expect(plan.next[0]).toBe(`git pull origin ${BRANCH}`);
+    });
+
+    test('without a commit this clone pushed: unpushed_commits', async () => {
+      planAt(clone.git('rev-parse', 'HEAD~1'));
+      const r = await run(['patch', '--yes']);
+      expect(r.exitCode).toBe(6);
+      expect(r.json()).toMatchObject({
+        error: {
+          code: 'unpushed_commits',
+          next: expect.arrayContaining([`git push origin ${BRANCH}`]),
+        },
+      });
+      expect(realCalls()).toEqual([]);
+    });
+
+    test('at an older commit that is released already: not reported as the release of this one', async () => {
+      releaseRoute([released], () => ({
+        ...planned(),
+        changed: false,
+        commit: clone.git('rev-parse', 'HEAD~1'),
+        branch: branchRef({ head: clone.git('rev-parse', 'HEAD~1') }),
+        steps: ['tag'],
+      }));
+      const r = await run(['patch', '--yes']);
+      expect(r.exitCode).toBe(6);
+      expect(r.json()).toMatchObject({ error: { code: 'unpushed_commits' } });
+    });
+
+    test('at a commit that cannot be fetched: branch_diverged', async () => {
+      planAt('f'.repeat(40));
+      const r = await run(['patch', '--yes']);
+      expect(r.exitCode).toBe(6);
+      expect(r.json()).toMatchObject({ error: { code: 'branch_diverged' } });
+      expect(realCalls()).toEqual([]);
+    });
+
+    /** The branch on the server with `from`, one commit ahead, merged in. */
+    function mergedIn(from: string) {
+      const them = colleague();
+      them.git('checkout', '-q', '-B', from, 'origin/main');
+      them.commit('other.ts');
+      them.git('push', '-q', 'origin', from);
+      them.git('checkout', '-q', BRANCH);
+      them.git('merge', '-q', '--no-ff', '--no-edit', from);
+      them.git('push', '-q');
+      return them.head();
+    }
+
+    test('only by a merge of the tracked branch: the command that follows the release goes on', async () => {
+      planAt(mergedIn('main'));
+      expect((await run(['patch', '--yes'])).exitCode).toBe(0);
+      expect(realCalls()).toHaveLength(1);
+    });
+
+    test('the same in a shallow clone, as in CI', async () => {
+      const shallow = join(dir, 'shallow');
+      clone.git(
+        'clone',
+        '-q',
+        '--depth',
+        '1',
+        '-b',
+        BRANCH,
+        `file://${join(dir, 'remote.git')}`,
+        shallow
+      );
+      planAt(mergedIn('main'));
+      const r = await cli(['release', 'patch', '--yes', '--project', 'finance-ops'], {
+        home: home.home,
+        cwd: shallow,
+      });
+      expect(r.exitCode, r.stderr).toBe(0);
+    });
+
+    test('by a merge of another branch: refused', async () => {
+      planAt(mergedIn('feature'));
+      const r = await run(['patch', '--yes']);
+      expect(r.json()).toMatchObject({ error: { code: 'branch_diverged' } });
+      expect(realCalls()).toEqual([]);
+    });
+
+    test('by a merge of the tracked branch that also changes something: refused', async () => {
+      const them = colleague();
+      them.git('checkout', '-q', 'main');
+      them.commit('other.ts');
+      them.git('push', '-q');
+      them.git('checkout', '-q', BRANCH);
+      them.git('merge', '-q', '--no-ff', '--no-commit', 'main');
+      them.commit('limit.ts', 'export const limit = 1;\n');
+      them.git('push', '-q');
+      planAt(them.head());
+      const r = await run(['patch', '--yes']);
+      expect(r.json()).toMatchObject({ error: { code: 'branch_diverged' } });
+      expect(realCalls()).toEqual([]);
+    });
+
+    test('and is on the tracked branch already: it is only numbered, so nothing is refused', async () => {
+      const them = colleague();
+      them.commit('extra.ts');
+      planAt(them.head(), { steps: ['build', 'tag'] });
+      expect((await run(['patch', '--yes'])).exitCode).toBe(0);
+    });
   });
 
   test('a branch of the same name on the server with other commits: branch_diverged, not "N unpushed"', async () => {

@@ -794,6 +794,7 @@ export {
 export {
   RunErrorSchema,
   publicRunError,
+  rejectionCodes,
   runErrorJsonSchema,
   runErrorMessage,
   type RunError,
@@ -803,6 +804,7 @@ export { stepErrorText, stepWaitOf, type StepWait } from './runs/step-wait';
 export * from './workflow/build-digest';
 export * from './workflow/code-artifacts';
 export * from './workflow/code-bundles';
+export * from './workflow/fail-reason';
 export * from './workflow/failure-contract';
 export * from './workflow/schema-order';
 export * from './workflow/sdk-definition';

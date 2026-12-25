@@ -168,11 +168,12 @@ async function list(ctx: HandlerContext): Promise<void> {
             step: string | null;
             code: string | null;
             message: string | null;
+            reason: string | null;
           } | null;
           if (!error) return '';
           const where = error.step ?? error.code ?? 'failed';
           // The message often names the step already ("Step x failed: ...", "x: ..."): say it once.
-          let why = error.message?.replace(/^Step \S+ failed: /, '') ?? null;
+          let why = error.reason ?? error.message?.replace(/^Step \S+ failed: /, '') ?? null;
           if (why?.startsWith(`${where}: `)) why = why.slice(where.length + 2);
           return why ? `${where}: ${why.length > 60 ? `${why.slice(0, 57)}...` : why}` : where;
         },
@@ -655,13 +656,10 @@ async function rerun(ctx: HandlerContext): Promise<void> {
     )) as Obj;
   } catch (err) {
     if (err instanceof ApiError && err.status === 404)
-      throw new CliError(
-        'not_found',
-        `No run ${id} here, or no version ${version} of its automation.`,
-        {
-          hint: 'See the runs with `eigenpal runs list` and the releases with `eigenpal releases list`.',
-        }
-      );
+      // The API says what is missing: the run, the version asked for, or the draft or preview it ran.
+      throw new CliError('not_found', `Run ${id} was not rerun: ${err.message}`, {
+        hint: 'See the runs with `eigenpal runs list` and the releases with `eigenpal releases list`.',
+      });
     throw err;
   }
   const newId = startedId(started);

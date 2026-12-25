@@ -7,12 +7,13 @@ import {
   CliError,
   confirm,
   emitContent,
+  progress,
   readValue,
   resolveContext,
   warning,
   type HandlerContext,
 } from '../../../kernel';
-import type { ApiClient } from '../../../lib/client';
+import { namesProject, type ApiClient } from '../../../lib/client';
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 type Method = (typeof METHODS)[number];
@@ -154,14 +155,25 @@ export async function api(ctx: HandlerContext): Promise<void> {
     });
   const rc = await resolveContext(ctx);
   if (method !== 'GET') {
+    const target = withQuery(path, query);
+    // The project the CLI adds to a path that names none (the linked folder's, or the key's).
+    const ref = namesProject(target) ? undefined : await rc.client.addedProject(target, method);
+    // A saved sign-in knows its key's project; the answer for an environment key is already here.
+    const keyProject =
+      ref && !rc.profile ? await rc.client.keyProject().catch(() => null) : rc.keyProject;
+    const known = [rc.project, keyProject].find((project) => project?.id && project.id === ref);
+    const added = known?.slug ?? ref;
     const ok = await confirm(ctx, {
-      summary: `${method} ${withQuery(path, query)} on ${rc.baseUrl}`,
+      summary: `${method} ${target}${added ? ` in project ${added}` : ''} on ${rc.baseUrl}`,
       method,
-      path: withQuery(path, query),
+      // As it is sent: the summary has its name.
+      ...(ref ? { project: ref } : {}),
+      path: target,
       server: rc.baseUrl,
       ...(body !== undefined ? { body } : {}),
     });
     if (!ok) return;
+    if (added) progress(`Sending with project ${added}, which the path does not name.`);
   }
   const result =
     ctx.flags.paginate === true

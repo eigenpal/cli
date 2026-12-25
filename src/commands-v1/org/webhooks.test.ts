@@ -98,6 +98,29 @@ describe('webhooks get', () => {
 });
 
 describe('webhooks rotate', () => {
+  test('found by its name alone, it still says which project it acted on', async () => {
+    server = fakeServer({
+      ...LIST,
+      'GET /v1/projects': () => ({
+        data: [
+          { id: 'prj_1', slug: 'finance-ops' },
+          { id: 'prj_2', slug: 'claims' },
+        ],
+      }),
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx': () => ({
+        id: 'wf_1xxxxxxxxxxxxxxxxxxxx',
+        name: 'slack-events',
+        project: { id: 'prj_1', slug: 'finance-ops' },
+      }),
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => ({ ...NONE, url: true }),
+      'DELETE /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => NONE,
+    });
+    const args = ['webhooks', 'revoke', 'slack-events', '--yes'];
+    expect((await server.run(args)).json()).toMatchObject({ project: 'finance-ops' });
+    const human = await server.run([...args, '--no-json']);
+    expect(human.stdout).toContain('of slack-events in project finance-ops.');
+  });
+
   test('creates a secret URL and prints it once', async () => {
     server = fakeServer({
       ...LIST,
@@ -142,7 +165,10 @@ describe('webhooks rotate', () => {
     expect(r.exitCode).toBe(0);
     expect(r.json()).toMatchObject({
       applied: false,
-      plan: { summary: 'Create the bearer secret of slack-events', kind: 'bearer' },
+      plan: {
+        summary: 'Create the bearer secret of slack-events in project support',
+        kind: 'bearer',
+      },
     });
     expect(server.calls.some((c) => c.method === 'POST')).toBe(false);
   });

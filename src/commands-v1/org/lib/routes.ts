@@ -227,7 +227,7 @@ export const setRoute = withPromotion(async (ctx: HandlerContext): Promise<void>
   const dry = (await rc.client.put(`${route}?dryRun=true`, { environments })) as RoutePlan;
   if (dry.plan.issues.length) throw refusal(name, dry.plan.issues);
   const plan = {
-    summary: `${dry.plan.created ? 'Create' : 'Replace'} route ${name}`,
+    summary: `${dry.plan.created ? 'Create' : 'Replace'} route ${name} of the organization`,
     route: name,
     created: dry.plan.created,
     changes: dry.plan.changes,
@@ -235,7 +235,14 @@ export const setRoute = withPromotion(async (ctx: HandlerContext): Promise<void>
   };
   if (!dry.plan.changes.length) {
     emitChange(
-      { name, created: false, changes: [], checks: dry.plan.checks, url: url(rc.baseUrl) },
+      {
+        name,
+        scope: 'organization',
+        created: false,
+        changes: [],
+        checks: dry.plan.checks,
+        url: url(rc.baseUrl),
+      },
       { changed: false, message: `Route ${name} already has these settings.`, url: url(rc.baseUrl) }
     );
     return;
@@ -246,6 +253,7 @@ export const setRoute = withPromotion(async (ctx: HandlerContext): Promise<void>
   emitChange(
     {
       name,
+      scope: 'organization',
       created: saved.plan.created,
       changes: saved.plan.changes,
       checks: saved.plan.checks,
@@ -253,7 +261,7 @@ export const setRoute = withPromotion(async (ctx: HandlerContext): Promise<void>
     },
     {
       changed: true,
-      message: `${saved.plan.created ? 'Created' : 'Updated'} route ${name} (${saved.plan.changes.join(', ')}).`,
+      message: `${saved.plan.created ? 'Created' : 'Updated'} route ${name} of the organization (${saved.plan.changes.join(', ')}).`,
       url: url(rc.baseUrl),
       next: [`eigenpal routes get ${name}`],
     }
@@ -267,7 +275,7 @@ export const deleteRoute = withPromotion(async (ctx: HandlerContext): Promise<vo
   if (!route) throw notFound(name);
   if (
     !(await confirm(ctx, {
-      summary: `Delete route ${name}`,
+      summary: `Delete route ${name} of the organization`,
       route: name,
       origin: route.origin,
       projects: route.projects,
@@ -276,7 +284,7 @@ export const deleteRoute = withPromotion(async (ctx: HandlerContext): Promise<vo
     return;
   await rc.client.delete(`${PATH}/${encodeURIComponent(name)}`);
   emitChange(
-    { name, deleted: true },
-    { changed: true, message: `Deleted route ${name}.`, next: LIST_NEXT }
+    { name, scope: 'organization', deleted: true },
+    { changed: true, message: `Deleted route ${name} of the organization.`, next: LIST_NEXT }
   );
 });

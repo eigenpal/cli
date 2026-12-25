@@ -90,6 +90,8 @@ End the run as failed with a business code. It is never retried; put it inside .
 | --- | --- | --- |
 | `statusCode` | `integer` | default `422`; Shown as error.statusCode on the run. Default: 422. |
 | `message` | `string` | **required**; Why the run failed, shown on the run. |
+| `reason` | `Uppercase<string>` | A code for why, agreed with whoever reads the run, for example WRONG_DOCUMENT_TYPE. Shown as error.reason. Capital letters, digits and underscores, at most 64 characters. |
+| `details` | `Record<string, unknown>` | Small data that explains the reason, shown as error.details: at most 4 KB as JSON. Kept with the run and never logged, but it is returned to everyone who may read the run. |
 
 ### `ai.parse`: Parse a document
 

@@ -302,6 +302,8 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
   const { report, agents } = await checkProject(repo, signIn?.config, {
     connected,
     tests: ctx.flags.tests === true,
+    // With --env the server is another one than this folder's link: its project has another id there.
+    project: ctx.global.env ? null : signIn?.project,
   });
 
   const diagnostics: CheckDiagnostic[] = report.diagnostics.map((d) => toDiagnostic(repo, d));

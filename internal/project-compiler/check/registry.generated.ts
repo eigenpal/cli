@@ -23,7 +23,7 @@ export const STEP_SETTINGS: Readonly<
   },
   fail: {
     required: ['message'],
-    optional: ['statusCode'],
+    optional: ['statusCode', 'reason', 'details'],
   },
   'ai.parse': {
     required: ['file'],

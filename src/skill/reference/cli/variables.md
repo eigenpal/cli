@@ -95,16 +95,16 @@ eigenpal variables set LIMIT_EUR 7500 --type number --no-secret --scope organiza
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ name, scope, secret, availableToDrafts, type, description, overrides, overriddenBy, changed, updatedAt }
+{ name, scope, project, secret, availableToDrafts, type, description, overrides, overriddenBy, changed, updatedAt }
 ```
 
 ### Exit codes
 
-| Code | Meaning                                                                                                        |
-| ---- | -------------------------------------------------------------------------------------------------------------- |
-| 0    | set (changed false when it was already so)                                                                     |
-| 2    | a secret value given as an argument, no value, or a value that is not of its --type                            |
-| 4    | not allowed: organization variables need an owner or admin, project variables the right to release the project |
+| Code | Meaning                                                                                                                                    |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0    | set (changed false when it was already so)                                                                                                 |
+| 2    | a secret value given as an argument, no value, or a value that is not of its --type                                                        |
+| 4    | not allowed: organization variables need an organization-wide key of an owner or admin, project variables the right to release the project |
 
 Changes nothing that cannot be undone; never asks.
 
@@ -144,16 +144,17 @@ eigenpal variables delete LIMIT_EUR --scope organization --yes
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ name, scope, deleted, changed }
+{ name, scope, project, deleted, changed }
 ```
 
 ### Exit codes
 
-| Code | Meaning                        |
-| ---- | ------------------------------ |
-| 0    | deleted                        |
-| 2    | needs --yes without a terminal |
-| 5    | no such variable               |
+| Code | Meaning                                                                                |
+| ---- | -------------------------------------------------------------------------------------- |
+| 0    | deleted                                                                                |
+| 2    | needs --yes without a terminal                                                         |
+| 4    | not allowed: organization variables need an organization-wide key of an owner or admin |
+| 5    | no such variable                                                                       |
 
 Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
 

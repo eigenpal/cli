@@ -393,8 +393,8 @@ The environments of a project and what is live in each are in \`eigenpal status\
 ## Ship a change
 
 1. Edit on a branch, \`eigenpal check\`, commit, \`git push -u origin <branch>\`. Never push to the tracked branch:
-   a push there goes live at once, without a release, and EigenPal does not refuse it. Only the repository's own
-   branch rules can (\`eigenpal docs read guides/releases\`, "Protect the tracked branch"). A push rejected because the
+   a push there goes live at once, without a release. EigenPal Git refuses it only when your organization's
+   release rules do not let you deploy; on GitHub and GitLab only the repository's own branch rules can (\`eigenpal docs read guides/releases\`, "Protect the tracked branch"). A push rejected because the
    branch exists on the server with other commits means the name is taken: switch to a new name, never pull the
    other branch into yours.
 2. \`eigenpal release patch --dry-run\` shows the plan: the version, the commits it takes and the request it opens.

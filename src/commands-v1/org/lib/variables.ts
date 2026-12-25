@@ -17,7 +17,8 @@ import {
   warning,
   type HandlerContext,
 } from '../../../kernel';
-import { listProjectsForKey } from '../../../lib/key-projects';
+import { keyProjectMismatch } from '../../../lib/config';
+import { isKeyProject, listProjectsForKey } from '../../../lib/key-projects';
 import { studioUrl } from '../../../lib/studio-url';
 import { promptHidden, readTextFile, stdinIsPiped, stripNewline } from './common';
 
@@ -106,6 +107,15 @@ export async function listVariables(ctx: HandlerContext): Promise<void> {
   const project = rc.project?.ref ?? null;
   // An EIGENPAL_API_KEY's project is known only after one (memoized) auth check.
   const keyProject = rc.keyProject ?? (await rc.client.keyProject().catch(() => null));
+  // Never list the key's project in place of the one that was named.
+  if (keyProject && project && !isKeyProject(keyProject, project)) {
+    const { headline, hint } = keyProjectMismatch(
+      keyProject,
+      project,
+      rc.project?.source === 'link' ? (rc.project.slug ?? project) : undefined
+    );
+    throw new CliError('key_for_other_project', headline, { hint });
+  }
   const page = await paginate(
     ctx,
     localSource(async () => {
@@ -181,12 +191,24 @@ export async function listVariables(ctx: HandlerContext): Promise<void> {
   });
 }
 
-/** The project a set or delete acts on: null with --scope organization, else the resolved one. */
+/**
+ * The project a set or delete acts on: null with --scope organization, else the resolved one. A project key
+ * cannot change the organization's variables: refused here, before a value travels (the server refuses it too).
+ */
 async function target(
   ctx: HandlerContext
 ): Promise<{ rc: ResolvedContext; project: string | null }> {
   const organization = ctx.flags.scope === 'organization';
   const rc = await resolveContext(ctx, { needProject: !organization });
+  const keyProject = organization ? await rc.client.keyProject().catch(() => null) : null;
+  if (keyProject)
+    throw new CliError(
+      'forbidden',
+      `This API key belongs to project ${keyProject.slug}, so it cannot change the organization's variable ${String(ctx.args.name)}. Nothing was changed.`,
+      {
+        hint: `Use an organization-wide key of an owner or admin, or leave out --scope organization to act on the variable of ${keyProject.slug}.`,
+      }
+    );
   return { rc, project: organization ? null : (rc.project?.ref ?? null) };
 }
 

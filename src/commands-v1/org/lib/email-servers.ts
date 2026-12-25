@@ -249,14 +249,14 @@ export async function setServer(ctx: HandlerContext): Promise<void> {
   }
   const record = serverRecord(rc.baseUrl, saved);
   emitChange(
-    { ...record, created: !existing },
+    { ...record, scope: 'organization', created: !existing },
     {
       changed,
       message: existing
         ? changed
-          ? `Updated email server ${saved.name}.`
-          : `Email server ${saved.name} already had these settings.`
-        : `Created email server ${saved.name} (${saved.transport}).`,
+          ? `Updated email server ${saved.name} of the organization.`
+          : `Email server ${saved.name} of the organization already had these settings.`
+        : `Created email server ${saved.name} (${saved.transport}) for the organization.`,
       url: record.url,
       next: [`eigenpal email-servers test ${saved.name} --to <address>`],
     }
@@ -298,7 +298,7 @@ export async function deleteServer(ctx: HandlerContext): Promise<void> {
   const s = await findServer(rc.client, String(ctx.args.server));
   if (
     !(await confirm(ctx, {
-      summary: `Delete email server ${s.name} (${s.id})`,
+      summary: `Delete email server ${s.name} (${s.id}) of the organization`,
       id: s.id,
       name: s.name,
       kind: s.transport,
@@ -307,10 +307,10 @@ export async function deleteServer(ctx: HandlerContext): Promise<void> {
     return;
   await rc.client.delete(`${PATH}/${encodeURIComponent(s.id)}`);
   emitChange(
-    { id: s.id, name: s.name, deleted: true },
+    { id: s.id, name: s.name, scope: 'organization', deleted: true },
     {
       changed: true,
-      message: `Deleted email server ${s.name}.`,
+      message: `Deleted email server ${s.name} of the organization.`,
       next: ['eigenpal email-servers list'],
     }
   );

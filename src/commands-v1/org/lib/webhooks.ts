@@ -36,6 +36,10 @@ type Target = {
   rc: ResolvedContext;
   id: string;
   name: string;
+  /** The automation's project (its slug), null when the server does not say. */
+  project: string | null;
+  /** The automation and its project, for messages. */
+  label: string;
   path: string;
   url: string | null;
 };
@@ -68,11 +72,19 @@ async function target(ctx: HandlerContext): Promise<Target> {
       });
     name = found.name;
     projectSlug = found.project?.slug ?? projectSlug;
+  } else if (!projectSlug || projectSlug.startsWith('prj_')) {
+    // A name found without a project, or in one known only by id: say which one it is in.
+    const found = (await rc.client
+      .get(`/v1/automations/${encodeURIComponent(id)}`)
+      .catch(() => null)) as { project?: { slug?: string } } | null;
+    projectSlug = found?.project?.slug ?? projectSlug;
   }
   return {
     rc,
     id,
     name,
+    project: projectSlug,
+    label: projectSlug ? `${name} in project ${projectSlug}` : name,
     path: `/v1/automations/${encodeURIComponent(id)}/webhook`,
     url: automationUrl(rc.baseUrl, projectSlug, name.split('/').at(-1)!),
   };
@@ -83,6 +95,7 @@ function record(t: Target, status: WebhookCredentials) {
   return {
     id: t.id,
     automation: t.name,
+    project: t.project,
     url: t.url,
     secretUrl: status.url === true,
     bearer: status.bearer === true,
@@ -155,9 +168,10 @@ export async function rotateWebhook(ctx: HandlerContext): Promise<void> {
     (exists || ctx.flags.dryRun === true) &&
     !(await confirm(ctx, {
       summary: exists
-        ? `Rotate the ${label} of ${t.name}: the current one stops working at once`
-        : `Create the ${label} of ${t.name}`,
+        ? `Rotate the ${label} of ${t.label}: the current one stops working at once`
+        : `Create the ${label} of ${t.label}`,
       automation: t.name,
+      project: t.project,
       kind,
     }))
   )
@@ -171,6 +185,7 @@ export async function rotateWebhook(ctx: HandlerContext): Promise<void> {
     {
       id: t.id,
       automation: t.name,
+      project: t.project,
       kind,
       created: !exists,
       webhookUrl: hookUrl,
@@ -181,8 +196,8 @@ export async function rotateWebhook(ctx: HandlerContext): Promise<void> {
       changed: true,
       message:
         kind === 'url'
-          ? `${exists ? 'Rotated' : 'Created'} the secret URL of ${t.name}. Copy it now, it is not shown again:\n  ${hookUrl}`
-          : `${exists ? 'Rotated' : 'Created'} the bearer secret of ${t.name}. Copy it now, it is not shown again:\n  ${issued.secret}`,
+          ? `${exists ? 'Rotated' : 'Created'} the secret URL of ${t.label}. Copy it now, it is not shown again:\n  ${hookUrl}`
+          : `${exists ? 'Rotated' : 'Created'} the bearer secret of ${t.label}. Copy it now, it is not shown again:\n  ${issued.secret}`,
       url: t.url,
       next: [`eigenpal webhooks get ${t.name}`],
     }
@@ -198,15 +213,16 @@ export async function revokeWebhook(ctx: HandlerContext): Promise<void> {
   if (!kinds.length) {
     emitChange(record(t, before), {
       changed: false,
-      message: `${t.name} has no ${kind === 'bearer' ? 'bearer secret' : kind === 'url' ? 'secret URL' : 'secret URL or bearer secret'} to revoke.`,
+      message: `${t.label} has no ${kind === 'bearer' ? 'bearer secret' : kind === 'url' ? 'secret URL' : 'secret URL or bearer secret'} to revoke.`,
       url: t.url,
     });
     return;
   }
   if (
     !(await confirm(ctx, {
-      summary: `Revoke the ${label} of ${t.name}: requests with it are refused at once`,
+      summary: `Revoke the ${label} of ${t.label}: requests with it are refused at once`,
       automation: t.name,
+      project: t.project,
       kinds,
     }))
   )
@@ -215,7 +231,7 @@ export async function revokeWebhook(ctx: HandlerContext): Promise<void> {
   const after = await call<WebhookCredentials>(t, () => t.rc.client.delete(`${t.path}${query}`));
   emitChange(record(t, after), {
     changed: true,
-    message: `Revoked the ${label} of ${t.name}.`,
+    message: `Revoked the ${label} of ${t.label}.`,
     url: t.url,
   });
 }
@@ -241,8 +257,8 @@ export async function setSigningSecret(ctx: HandlerContext): Promise<void> {
   emitChange(record(t, after), {
     changed: true,
     message: after.previousSigningSecretExpiresAt
-      ? `Set the signing secret of ${t.name}. The old one keeps working until ${after.previousSigningSecretExpiresAt}.`
-      : `Set the signing secret of ${t.name}.`,
+      ? `Set the signing secret of ${t.label}. The old one keeps working until ${after.previousSigningSecretExpiresAt}.`
+      : `Set the signing secret of ${t.label}.`,
     url: t.url,
   });
 }
@@ -253,15 +269,16 @@ export async function clearSigningSecret(ctx: HandlerContext): Promise<void> {
   if (!before.signingSecret) {
     emitChange(record(t, before), {
       changed: false,
-      message: `${t.name} has no signing secret.`,
+      message: `${t.label} has no signing secret.`,
       url: t.url,
     });
     return;
   }
   if (
     !(await confirm(ctx, {
-      summary: `Clear the signing secret of ${t.name}: signed requests fail until a new one is set`,
+      summary: `Clear the signing secret of ${t.label}: signed requests fail until a new one is set`,
       automation: t.name,
+      project: t.project,
     }))
   )
     return;
@@ -270,7 +287,7 @@ export async function clearSigningSecret(ctx: HandlerContext): Promise<void> {
   );
   emitChange(record(t, after), {
     changed: true,
-    message: `Cleared the signing secret of ${t.name}.`,
+    message: `Cleared the signing secret of ${t.label}.`,
     url: t.url,
   });
 }
@@ -287,7 +304,7 @@ export async function setVerifyToken(ctx: HandlerContext): Promise<void> {
   );
   emitChange(record(t, after), {
     changed: true,
-    message: `Set the verify token of ${t.name}.`,
+    message: `Set the verify token of ${t.label}.`,
     url: t.url,
   });
 }
@@ -298,15 +315,16 @@ export async function clearVerifyToken(ctx: HandlerContext): Promise<void> {
   if (!before.verifyToken) {
     emitChange(record(t, before), {
       changed: false,
-      message: `${t.name} has no verify token.`,
+      message: `${t.label} has no verify token.`,
       url: t.url,
     });
     return;
   }
   if (
     !(await confirm(ctx, {
-      summary: `Clear the verify token of ${t.name}: handshakes that need it fail until a new one is set`,
+      summary: `Clear the verify token of ${t.label}: handshakes that need it fail until a new one is set`,
       automation: t.name,
+      project: t.project,
     }))
   )
     return;
@@ -315,7 +333,7 @@ export async function clearVerifyToken(ctx: HandlerContext): Promise<void> {
   );
   emitChange(record(t, after), {
     changed: true,
-    message: `Cleared the verify token of ${t.name}.`,
+    message: `Cleared the verify token of ${t.label}.`,
     url: t.url,
   });
 }

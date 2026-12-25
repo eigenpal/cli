@@ -158,6 +158,48 @@ describe('variables list', () => {
   });
 });
 
+describe('a key limited to one project', () => {
+  const KEY = {
+    'GET /v1/auth/check': () => ({
+      ok: true,
+      tenantId: 'org_test',
+      project: { id: 'prj_1', slug: 'finance-ops' },
+    }),
+    'GET /v1/variables': () => ({ data: [ORG_VAR], nextCursor: null }),
+    'PUT /v1/variables/LIMIT_EUR': () => ORG_VAR,
+    'DELETE /v1/variables/LIMIT_EUR': () => ORG_VAR,
+  };
+
+  test.each([
+    ['set', ['set', 'LIMIT_EUR', '7500']],
+    ['delete', ['delete', 'LIMIT_EUR', '--yes']],
+    ['delete --dry-run', ['delete', 'LIMIT_EUR', '--dry-run']],
+  ])(
+    'variables %s --scope organization is refused before anything is sent',
+    async (_what, args) => {
+      server = fakeServer(KEY);
+      // Also when a project is named: --scope organization is the organization.
+      for (const env of [{}, PROJECT]) {
+        const r = await server.run(['variables', ...args, '--scope', 'organization'], { env });
+        expect(r.exitCode).toBe(4);
+        const { error } = r.json<{ error: { code: string; message: string; hint: string } }>();
+        expect(error.code).toBe('forbidden');
+        expect(error.message).toContain('belongs to project finance-ops');
+        expect(error.hint).toContain('organization-wide key');
+      }
+      expect(server.calls.filter((c) => c.path.startsWith('/v1/variables'))).toEqual([]);
+    }
+  );
+
+  test('variables list --project of another project is refused, not answered with its own', async () => {
+    server = fakeServer(KEY);
+    const r = await server.run(['variables', 'list', '--project', 'claims']);
+    expect(r.exitCode).toBe(4);
+    expect(r.json<{ error: { code: string } }>().error.code).toBe('key_for_other_project');
+    expect(server.callsTo('GET', '/v1/variables')).toEqual([]);
+  });
+});
+
 describe('variables set', () => {
   test('a plain value as an argument, for this project', async () => {
     server = fakeServer({

@@ -110,7 +110,7 @@ export const RUN_RESULT: readonly string[] = [
   'stepsMs',
   'input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it)',
   'output',
-  'error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),message,step,model,provider,upstream}',
+  'error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),reason (the business reason code the fail step gave; null when it gave none),details (the data it gave beside it; may hold document data),message,step,model,provider,upstream}',
   'steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started)',
   'files[]',
   'review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none)',
@@ -189,6 +189,9 @@ function runError(value: unknown, steps: Obj[] = []): Obj | null {
     // The status code a fail step ended the run with (`fail(422, ...)`), what an example's
     // `$error.code` is compared with; null for other failures.
     statusCode: num(error.statusCode),
+    // The business reason and data the fail step gave; null when it gave none.
+    reason: str(error.reason),
+    details: obj(error.details) ?? null,
     // Filled by `failedStepModel` from the failed step's LLM calls; null when unknown or not an AI step.
     model: null,
     provider: null,
@@ -659,6 +662,7 @@ export function runListItem(run: Obj, ctx: RunContext): Obj {
     error: view.error
       ? {
           code: (view.error as Obj).code ?? null,
+          reason: (view.error as Obj).reason ?? null,
           step: (view.error as Obj).step ?? null,
           message: shortMessage((view.error as Obj).message),
         }
@@ -718,6 +722,8 @@ export function renderRun(view: Obj): string {
   }
   const error = obj(view.error);
   if (error) lines.push(`  error: ${String(error.message)}`);
+  if (error?.reason) lines.push(`  reason: ${String(error.reason)}`);
+  if (error?.details) lines.push(`  details: ${JSON.stringify(error.details)}`);
   if (error?.model)
     lines.push(
       `  model: ${String(error.model)}${error.provider ? ` (${String(error.provider)})` : ''}`
@@ -1141,7 +1147,7 @@ export function expectedFailureLine(failure: Obj | null | undefined): string | n
   if (!failure) return null;
   if (failure.succeeded === true) return 'expected the run to fail, but it succeeded';
   if (failure.untyped === true)
-    return 'the run crashed instead of ending at a fail step, so there is no code, message or step to compare';
+    return 'the run crashed instead of ending at a fail step, so there is no code, reason, message or step to compare';
   const mismatches = (failure.mismatches as Obj[]) ?? [];
   if (!mismatches.length) return null;
   const label = (field: unknown) =>

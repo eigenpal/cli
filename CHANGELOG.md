@@ -1,5 +1,20 @@
 # @eigenpal/cli
 
+## 1.3.1
+
+### Minor Changes
+
+- 0eaf391: `fail` takes an optional `reason` (capital letters, digits and underscores, at most 64 characters) and `details` (a JSON object of at most 4 KB). `eigenpal runs get` and `runs list` show the reason, `expected.json` accepts it in `$error`, and the TypeScript and Python SDKs have `error.reason` and `error.details` on a run. The error guide also suggests how to report findings that do not stop a run.
+
+### Patch Changes
+
+- 9e0030e: `eigenpal check` now reports a workflow that runs an agent the project does not have, also when the project has no agents at all. Before, it only gave a warning that suggested `--connected`, and the problem showed when the workflow ran. `eigenpal check --connected` now also reports an agent named by its ID when that agent belongs to another project or has no folder in this one. Without `--connected`, an ID still gives only a warning, because only the server knows which agent it names.
+- 88321f5: Before it starts a release, `eigenpal release` now compares the branch on the server with the commit you have checked out, and stops when they differ, for example because a colleague pushed after your last `git pull`. It says which side has the newer commits and which command to run, and `--dry-run` shows it in the plan. A merge of the production branch into your branch, which a release makes itself, does not stop it. Before, `eigenpal release --yes` put the other person's commits live without a word.
+- 623f450: `eigenpal runs rerun` says why a run cannot be rerun, for example because the version of a draft or preview was deleted.
+- 6882a9b: With an API key limited to one project, `eigenpal variables delete NAME --scope organization` could delete the project's variable of the same name instead of being refused. `variables set` and `variables delete` with `--scope organization` now stop with a clear message and change nothing, and `eigenpal api DELETE /v1/variables/NAME` no longer adds the project of the key on its own. `eigenpal variables list` for one project with the key of another (`--project`, `EIGENPAL_PROJECT` or a linked folder) is refused instead of listing the variables of the project of the key.
+
+  `eigenpal api` shows the project it adds to a request before you confirm it. Commands that change or delete variables, webhook credentials, email servers and routes now say which project or organization they acted on, also in `--json`.
+
 ## 1.3.0
 
 ### Patch Changes

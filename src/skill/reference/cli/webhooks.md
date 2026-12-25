@@ -39,7 +39,7 @@ eigenpal webhooks get slack-events --env prod
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId }
+{ id, automation, project, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId }
 ```
 
 ### Exit codes
@@ -90,7 +90,7 @@ eigenpal webhooks rotate slack-events --env prod --yes --json
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, kind, created, webhookUrl, secret, url, changed }
+{ id, automation, project, kind, created, webhookUrl, secret, url, changed }
 ```
 
 ### Exit codes
@@ -141,7 +141,7 @@ eigenpal webhooks revoke deploy-hook --yes
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId, changed }
+{ id, automation, project, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId, changed }
 ```
 
 ### Exit codes
@@ -192,7 +192,7 @@ eigenpal webhooks signing-secret set stripe-payments @whsec.txt --grace 3600
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId, changed }
+{ id, automation, project, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId, changed }
 ```
 
 ### Exit codes
@@ -242,7 +242,7 @@ eigenpal webhooks signing-secret clear github-prs --env prod --yes
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId, changed }
+{ id, automation, project, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId, changed }
 ```
 
 ### Exit codes
@@ -285,7 +285,7 @@ eigenpal webhooks verify-token set whatsapp-inbox @token.txt --env prod
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId, changed }
+{ id, automation, project, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId, changed }
 ```
 
 ### Exit codes
@@ -334,7 +334,7 @@ eigenpal webhooks verify-token clear whatsapp-inbox --env prod --yes
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId, changed }
+{ id, automation, project, url, secretUrl, bearer, signingSecret, previousSigningSecretExpiresAt, verifyToken, ownerId, changed }
 ```
 
 ### Exit codes

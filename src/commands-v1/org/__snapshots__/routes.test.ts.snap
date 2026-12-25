@@ -77,6 +77,7 @@ exports[`routes set get --json into set --config is a no-op: nothing is written 
   ],
   "created": false,
   "name": "risk",
+  "scope": "organization",
   "url": "http://eigenpal.test/settings/promotion",
   "warnings": [],
 }
@@ -100,7 +101,7 @@ exports[`routes set --dry-run prints the plan, changes nothing and exits 0 1`] =
     ],
     "created": false,
     "route": "risk",
-    "summary": "Replace route risk",
+    "summary": "Replace route risk of the organization",
   },
   "warnings": [],
 }
@@ -126,6 +127,7 @@ exports[`routes set a new route is created without asking; replacing one needs a
   "next": [
     "eigenpal routes get risk",
   ],
+  "scope": "organization",
   "url": "http://eigenpal.test/settings/promotion",
   "warnings": [],
 }
@@ -139,6 +141,7 @@ exports[`routes delete with --yes it deletes 1`] = `
   "next": [
     "eigenpal routes list",
   ],
+  "scope": "organization",
   "warnings": [],
 }
 `;

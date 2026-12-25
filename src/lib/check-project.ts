@@ -17,6 +17,7 @@ import {
 } from '@eigenpal/project-compiler';
 import {
   definitionModules,
+  isAgentIdRef,
   MODULES,
   projectEnvironmentProblems,
   readProjectConfig,
@@ -83,6 +84,8 @@ type CheckOptions = {
    * errors (CI deploys): a run that needs one still fails before its first step.
    */
   missingVariablesAsWarnings?: boolean;
+  /** This project on the signed-in server, by id or slug, when it is known. */
+  project?: string | null;
 };
 export type ProjectReport = {
   ok: boolean;
@@ -211,7 +214,7 @@ export async function checkProject(
   if (opts.connected) {
     if (config && (repo.automations.length || repo.queues.length))
       parts.push(await checkModules(config, repo, workflows.manifests, agents.compiled));
-    parts.push(await checkInstance(config, dependencies.remote));
+    parts.push(await checkInstance(config, repo, dependencies.remote, opts.project));
   }
 
   const checks = parts.flatMap((part) => part.checks);
@@ -361,7 +364,7 @@ async function checkWorkflows(repo: RepoContext): Promise<WorkflowsPart> {
     const file = join(repo.root, automation.entry);
     let findings: ReturnType<typeof checkWorkflowSource> = [];
     try {
-      findings = checkWorkflowSource(await readFile(file, 'utf8'), file);
+      findings = checkWorkflowSource(await readFile(file, 'utf8'), file, { wholeProject: true });
     } catch (e) {
       fail(part, 'EP_CHECK', e, automation.entry);
     }
@@ -684,10 +687,30 @@ async function checkModules(
   return part;
 }
 
+/**
+ * Why a workflow of this project cannot run the agent with that id, or null. `agent: 'agent_...'` names an agent
+ * of this project, which runs at this commit. The server knows its name and project, the source its folder.
+ */
+function agentIdProblem(
+  repo: RepoContext,
+  project: string | null | undefined,
+  { step, target }: RemoteInvoke,
+  found: { name?: string; project?: { id: string; slug: string } }
+): string | null {
+  const own = found.project;
+  if (project && own && own.id !== project && own.slug !== project)
+    return `${step} runs the agent ${target}, which is ${found.name} of the project ${own.slug}. A workflow runs agents of its own project.`;
+  const agents = repo.automations.filter((a) => a.kind === 'agent').map((a) => a.name);
+  if (!found.name || agents.includes(found.name)) return null;
+  return `${step} runs the agent ${target}, and this project has no agent.ts in a folder named ${found.name}. ${agents.length ? `Its agents are: ${agents.join(', ')}.` : 'It has no agents.'}`;
+}
+
 /** With `--connected`: every invoked target that is not in this repository exists on the instance. */
 async function checkInstance(
   config: CliConfig | undefined,
-  remote: readonly RemoteInvoke[]
+  repo: RepoContext,
+  remote: readonly RemoteInvoke[],
+  project: string | null | undefined
 ): Promise<CheckPart> {
   const part = emptyPart();
   if (!config) {
@@ -700,9 +723,21 @@ async function checkInstance(
   }
   const client = new ApiClient(config);
   let passed = true;
-  for (const { entry, step, target } of remote) {
+  for (const invoke of remote) {
+    const { entry, step, target } = invoke;
+    const id = target.split('@')[0]!;
     try {
-      await client.get(`/v1/automations/${encodeURIComponent(target.split('@')[0]!)}`);
+      const found = await client.get(`/v1/automations/${encodeURIComponent(id)}`);
+      const message = isAgentIdRef(id) && agentIdProblem(repo, project, invoke, found as never);
+      if (!message) continue;
+      passed = false;
+      part.diagnostics.push({
+        code: 'EP_INVOKE_TARGET_NOT_FOUND',
+        severity: 'error',
+        file: entry,
+        field: step,
+        message,
+      });
     } catch (error) {
       passed = false;
       if (error instanceof ApiError && error.status === 404)

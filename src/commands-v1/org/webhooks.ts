@@ -22,6 +22,7 @@ const LOOKUP = ['automations.list', 'automations.get', 'projects.list'];
 const STATUS = [
   'id',
   'automation',
+  'project',
   'url',
   'secretUrl',
   'bearer',
@@ -75,7 +76,17 @@ export const webhooksRotate = defineCommand({
     'eigenpal webhooks rotate deploy-hook --kind bearer',
     'eigenpal webhooks rotate slack-events --env prod --yes --json',
   ],
-  result: ['id', 'automation', 'kind', 'created', 'webhookUrl', 'secret', 'url', 'changed'],
+  result: [
+    'id',
+    'automation',
+    'project',
+    'kind',
+    'created',
+    'webhookUrl',
+    'secret',
+    'url',
+    'changed',
+  ],
   exitCodes: {
     0: 'created or rotated',
     2: 'replacing one needs --yes without a terminal',

@@ -180,8 +180,7 @@ export function parseRetryAfterSeconds(
  * `/v1/automations/<name>` route (a name resolves inside the project). The linked project goes along as `project`;
  * without one the server answers 400 (or resolves a name across projects).
  */
-function isProjectScopedPath(path: string, method = 'GET'): boolean {
-  const bare = canonicalApiPath(path.split('?')[0]!);
+function isProjectScopedPath(bare: string, method = 'GET'): boolean {
   if (bare.startsWith('/v1/source/') || bare === '/api/dev-sessions') return true;
   // An automation named by its bare name (not an id), and any route under it.
   const automation = /^\/v1\/automations\/([^/]+)/.exec(bare)?.[1];
@@ -190,9 +189,28 @@ function isProjectScopedPath(path: string, method = 'GET'): boolean {
   return method === 'POST' && (bare === '/api/workflow-drafts' || bare === '/api/agent-drafts');
 }
 
+/** Whether a path's query names a project. */
+export function namesProject(path: string): boolean {
+  return /[?&]project=/.test(path);
+}
+
+/** The path a URL is sent with, as `/v1/...`: dot segments resolved, repeated slashes and prefixes dropped. */
+function sentPath(url: string): string {
+  const pathname = new URL(url).pathname.replace(/\/{2,}/g, '/');
+  return canonicalApiPath(pathname);
+}
+
+/**
+ * Setting or deleting a variable: without a project it means the organization's variable, so a project is
+ * never added here, or the project's variable of the same name would be changed instead.
+ */
+function isVariablePath(path: string): boolean {
+  return /^\/v1\/variables\/./.test(path);
+}
+
 /** A run start names its project in the body: the server refuses `?project=` on it. */
 function isRunStart(path: string, method: string): boolean {
-  return method === 'POST' && canonicalApiPath(path.split('?')[0]!) === '/v1/runs';
+  return method === 'POST' && path === '/v1/runs';
 }
 
 /**
@@ -354,6 +372,33 @@ export class ApiClient {
     return this.cachedKeyProject ?? (await this.access())?.project ?? null;
   }
 
+  /**
+   * The project a request goes out with although its path does not name one: the linked or named project, or
+   * the key's own. Decided on the path that is sent (a base URL may end in `/api/v1`, a path may hold `..`).
+   */
+  async addedProject(path: string, method = 'GET'): Promise<string | undefined> {
+    const sent = sentPath(resolveRequestUrl(this.baseUrl, path));
+    // Both say their project themselves.
+    if (isRunStart(sent, method) || isVariablePath(sent)) return undefined;
+    if (isProjectScopedPath(sent, method)) {
+      if (this.keyFromEnv) {
+        const keyProject = await this.keyProject();
+        if (keyProject) {
+          if (this.project) assertKeyProject(keyProject, this.project, this.linkedProject);
+          else this.project = keyProject.id;
+        }
+      }
+      return this.project;
+    }
+    // A project key names its project on every other call: the server refuses a
+    // write without it and answers reads inside it anyway. An env key's
+    // project costs one `/v1/auth/check`, so reads skip that lookup.
+    const read = method === 'GET' || method === 'HEAD';
+    const keyProject =
+      this.cachedKeyProject ?? (this.keyFromEnv && !read ? await this.keyProject() : null);
+    return keyProject?.id;
+  }
+
   private async buildUrl(path: string, params?: QueryParams, method = 'GET'): Promise<string> {
     const url = resolveRequestUrl(this.baseUrl, path);
     // A list filter repeats its key (`?tag=a&tag=b`).
@@ -362,26 +407,9 @@ export class ApiClient {
         (typeof value === 'string' ? [value] : value).map((one) => [key, one])
       )
     );
-    const named = query.has('project') || /[?&]project=/.test(path);
-    if (isRunStart(path, method)) {
-      // Nothing about the run goes in the query string.
-    } else if (!named && isProjectScopedPath(path, method)) {
-      if (this.keyFromEnv) {
-        const keyProject = await this.keyProject();
-        if (keyProject) {
-          if (this.project) assertKeyProject(keyProject, this.project, this.linkedProject);
-          else this.project = keyProject.id;
-        }
-      }
-      if (this.project) query.set('project', this.project);
-    } else if (!named) {
-      // A project key names its project on every call: the server refuses a
-      // write without it and answers reads inside it anyway. An env key's
-      // project costs one `/v1/auth/check`, so reads skip that lookup.
-      const read = method === 'GET' || method === 'HEAD';
-      const keyProject =
-        this.cachedKeyProject ?? (this.keyFromEnv && !read ? await this.keyProject() : null);
-      if (keyProject) query.set('project', keyProject.id);
+    if (!query.has('project') && !namesProject(path)) {
+      const project = await this.addedProject(path, method);
+      if (project) query.set('project', project);
     }
     const qs = query.toString();
     return qs ? `${url}${url.includes('?') ? '&' : '?'}${qs}` : url;

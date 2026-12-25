@@ -165,6 +165,8 @@ export interface InternalExecutionFailure {
   retryable: boolean;
   /** Business rejection code and step, independent of the API HTTP status. */
   statusCode?: number;
+  /** Business reason code of a `fail` step. Its `details` stay in `rawMessage` only: they may hold document data. */
+  reason?: string;
   step?: string;
   userMessage: string;
   operatorMessage: string;
@@ -183,6 +185,7 @@ export type PublicExecutionFailure = Pick<
   | 'provider'
   | 'retryable'
   | 'statusCode'
+  | 'reason'
   | 'step'
   | 'userMessage'
   | 'occurredAt'
@@ -229,6 +232,7 @@ export function publicExecutionFailure(
     retryable,
     userMessage,
     ...(failure.statusCode !== undefined ? { statusCode: failure.statusCode } : {}),
+    ...(failure.reason ? { reason: failure.reason } : {}),
     ...(failure.step ? { step: failure.step } : {}),
     occurredAt,
     ...(failure.diagnostic ? { diagnostic: failure.diagnostic } : {}),

@@ -27,6 +27,7 @@ import {
 } from '../../lib/local-automations';
 import { discoverRepo } from '../../lib/repo';
 import { localGitState } from './lib/git-state';
+import { compareServerBranch } from './lib/server-branch';
 import {
   BUMPS,
   clock,
@@ -320,11 +321,37 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
   // The commit was numbered already (a person merged the request, or the server numbered it):
   // that release is the answer, no second number is made.
   const already = planned.changed === false;
+  // The release lands the branch as it is on the server, which can have moved since this clone last
+  // fetched: never land commits the person does not have. What landed already is only numbered or
+  // answered, so there it matters only that it holds what is checked out here.
+  const landed =
+    already || (!!planned.steps && !planned.steps.some((s) => s === 'merge' || s === 'approval'));
+  const moved =
+    fromBranch && tracked && head && planned.branch && resolved.root
+      ? serverBranchMoved(resolved.root, {
+          branch: fromBranch,
+          head,
+          serverHead: planned.branch.head,
+          tracked,
+          landed,
+          retry,
+        })
+      : null;
+  if (moved) {
+    if (ctx.flags.dryRun !== true) throw moved;
+    warning('release_blocked', `${moved.message} ${moved.hint}`);
+    if (!blockedBy) blockedBy = { code: moved.code, message: moved.message };
+  }
   // The tracked branch moved and the release merges it into the branch first: a merge Git cannot
   // make stops the release (conflict, exit 6). Predicted here from this clone, before anything merges
   // (dogfood R7 #3: a squash-merged first commit left the branch and main without shared history).
   const conflict =
-    fromBranch && tracked && resolved.root && !already && (planned.branch?.behind ?? 0) > 0
+    fromBranch &&
+    tracked &&
+    resolved.root &&
+    !already &&
+    !moved &&
+    (planned.branch?.behind ?? 0) > 0
       ? predictConflict(resolved.root, tracked)
       : null;
   if (conflict) {
@@ -432,7 +459,9 @@ async function runRelease(ctx: HandlerContext): Promise<void> {
           ? ['git status', 'git push', retry]
           : blockedBy?.code === 'conflict' && tracked
             ? [`git pull --no-rebase origin ${tracked}`, 'git push', retry]
-            : [retry],
+            : moved && blockedBy?.code === moved.code
+              ? moved.next
+              : [retry],
     },
     [
       'automations',
@@ -736,6 +765,67 @@ function evalCommands(automations: GateAutomations, branch: string): string {
   const shown = names.slice(0, GATE_COMMANDS).map((name) => `\`eigenpal eval ${name}@${branch}\``);
   const more = names.length - shown.length;
   return more > 0 ? `${shown.join(', ')} and ${more} more` : shown.join(', ');
+}
+
+/** Why the branch on the server is not the one checked out here, or null when the release may go on. */
+function serverBranchMoved(
+  root: string,
+  input: {
+    branch: string;
+    head: string;
+    serverHead: string;
+    tracked: string;
+    landed: boolean;
+    retry: string;
+  }
+): CliError | null {
+  const { branch, head, serverHead, landed, retry } = input;
+  const server = compareServerBranch(root, input);
+  if (server.state === 'same') return null;
+  if (landed && (server.state === 'ahead' || server.state === 'unknown')) return null;
+  const at = `The branch ${branch} is at ${short(serverHead)} on the server, but at ${short(head)} here`;
+  const commits =
+    'count' in server && server.count
+      ? `${server.count} commit${server.count === 1 ? '' : 's'}`
+      : 'commits';
+  // The branch is named in each command: one pushed without `-u` has no upstream to pull from.
+  const pull = `git pull origin ${branch}`;
+  const push = `git push origin ${branch}`;
+  if (server.state === 'behind')
+    return new CliError(
+      'unpushed_commits',
+      `${at}: the server lacks ${commits} of yours, so the release would not hold them.`,
+      {
+        hint: `Somebody moved the branch back, or the Git host has not processed your last push yet. Run \`${push}\`, then \`eigenpal release\` again.`,
+        next: [push, retry],
+      }
+    );
+  if (server.state === 'ahead')
+    return new CliError(
+      'branch_diverged',
+      `${at}: the server has ${commits} you do not have, and the release would put them live too.`,
+      {
+        hint: `Run \`${pull}\`, look at the new commits, then run \`eigenpal release\` again. A release you started before goes on by itself: \`eigenpal status\` shows what is live.`,
+        next: [pull, retry],
+      }
+    );
+  if (server.state === 'unknown')
+    return new CliError(
+      'branch_diverged',
+      `${at}, and that commit could not be fetched from origin: the release would put live what you have not seen.`,
+      {
+        hint: 'Run `git fetch origin` to see why. Origin must be the repository this project is connected to (`eigenpal status` names it). Then run `eigenpal release` again.',
+        next: ['git fetch origin', retry],
+      }
+    );
+  return new CliError(
+    'branch_diverged',
+    `${at}: the release would put live what is on the server, not what you have here.`,
+    {
+      hint: `Run \`git fetch origin\` and compare the two. If the branch on the server is right, take it over (\`git pull --rebase origin ${branch}\`); if it is somebody else's, push yours under another name (\`git switch -c <name>\`, \`git push -u origin <name>\`). Then run \`eigenpal release\` again.`,
+      next: ['git fetch origin', retry],
+    }
+  );
 }
 
 /**

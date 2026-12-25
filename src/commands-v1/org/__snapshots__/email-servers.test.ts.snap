@@ -1,6 +1,6 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
-exports[`email-servers list and get list maps offset paging onto the cursor 1`] = `
+exports[`email-servers list and get list wraps the server cursor in its own 1`] = `
 {
   "items": [
     {
@@ -71,6 +71,7 @@ exports[`email-servers set a new name creates the server from the document, secr
   ],
   "passwordSet": true,
   "port": 587,
+  "scope": "organization",
   "security": "starttls",
   "status": "enabled",
   "updatedAt": "2026-11-01T10:00:00.000Z",
@@ -106,35 +107,7 @@ exports[`email-servers test and delete delete needs a yes, then deletes by id 1`
   "next": [
     "eigenpal email-servers list",
   ],
-  "warnings": [],
-}
-`;
-
-exports[`email-servers list and get list wraps the server cursor in its own 1`] = `
-{
-  "items": [
-    {
-      "from": "noreply@example.com",
-      "host": "smtp.example.com",
-      "id": "ems_smtp1",
-      "kind": "smtp",
-      "name": "outbox",
-      "status": "enabled",
-      "updatedAt": "2026-11-01T10:00:00.000Z",
-      "url": "http://eigenpal.test/settings/email-servers",
-    },
-    {
-      "from": "alerts@example.com",
-      "host": null,
-      "id": "ems_resend1",
-      "kind": "resend",
-      "name": "alerts",
-      "status": "disabled",
-      "updatedAt": "2026-11-02T10:00:00.000Z",
-      "url": "http://eigenpal.test/settings/email-servers",
-    },
-  ],
-  "nextCursor": null,
+  "scope": "organization",
   "warnings": [],
 }
 `;

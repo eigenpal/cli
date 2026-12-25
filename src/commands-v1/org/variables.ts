@@ -92,6 +92,7 @@ export const variablesSet = defineCommand({
   result: [
     'name',
     'scope',
+    'project',
     'secret',
     'availableToDrafts',
     'type',
@@ -104,7 +105,7 @@ export const variablesSet = defineCommand({
   exitCodes: {
     0: 'set (changed false when it was already so)',
     2: 'a secret value given as an argument, no value, or a value that is not of its --type',
-    4: 'not allowed: organization variables need an owner or admin, project variables the right to release the project',
+    4: 'not allowed: organization variables need an organization-wide key of an owner or admin, project variables the right to release the project',
   },
   confirm: 'reversible',
   seeAlso: ['eigenpal variables list'],
@@ -125,8 +126,13 @@ export const variablesDelete = defineCommand({
     'eigenpal variables delete SANCTIONS_API_URL --dry-run',
     'eigenpal variables delete LIMIT_EUR --scope organization --yes',
   ],
-  result: ['name', 'scope', 'deleted', 'changed'],
-  exitCodes: { 0: 'deleted', 2: 'needs --yes without a terminal', 5: 'no such variable' },
+  result: ['name', 'scope', 'project', 'deleted', 'changed'],
+  exitCodes: {
+    0: 'deleted',
+    2: 'needs --yes without a terminal',
+    4: 'not allowed: organization variables need an organization-wide key of an owner or admin',
+    5: 'no such variable',
+  },
   confirm: 'consequential',
   seeAlso: ['eigenpal variables list'],
   handler: deleteVariable,

@@ -126,7 +126,7 @@ eigenpal routes get risk --json | eigenpal routes set risk --env prod --config -
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ name, created, changes[], checks[]{environment,visible,writesAs,branchExists,problem}, url, changed }
+{ name, scope, created, changes[], checks[]{environment,visible,writesAs,branchExists,problem}, url, changed }
 ```
 
 ### Exit codes
@@ -175,7 +175,7 @@ eigenpal routes delete risk --env prod --yes
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ name, deleted, changed }
+{ name, scope, deleted, changed }
 ```
 
 ### Exit codes

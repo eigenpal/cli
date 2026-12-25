@@ -9,7 +9,15 @@ import { join } from 'node:path';
 import { fakeServer, type FakeServer } from '../../kernel/testing';
 import { startedExperimentIn } from './lib/eval';
 import { exampleChange } from './lib/experiments';
-import { runNext, runView, stepsTotal, stepView, timeLine } from './lib/view';
+import {
+  renderRun,
+  runListItem,
+  runNext,
+  runView,
+  stepsTotal,
+  stepView,
+  timeLine,
+} from './lib/view';
 
 type Obj = Record<string, unknown>;
 
@@ -239,6 +247,36 @@ describe('run', () => {
     ).toBe(
       'took 31.0s: draft build 30.0s (25.0s of it waiting for a build slot), queued 100ms, worked 900ms'
     );
+  });
+
+  test('a rejected run shows its business reason and details, any other failure null', () => {
+    const ctx = { baseUrl: 'https://x.test', project: 'p' };
+    const failed = (error: Obj) => ({ id: 'exec_f', state: 'failed', error });
+    const rejection = {
+      code: 'workflow_rejected',
+      statusCode: 422,
+      message: 'Expected a contract',
+      reason: 'WRONG_DOCUMENT_TYPE',
+      details: { found: 'invoice' },
+    };
+    const view = runView(failed(rejection), ctx);
+    expect(view.error).toMatchObject({
+      code: 'workflow_rejected',
+      reason: 'WRONG_DOCUMENT_TYPE',
+      details: { found: 'invoice' },
+    });
+    expect(renderRun(view)).toContain(
+      '  reason: WRONG_DOCUMENT_TYPE\n  details: {"found":"invoice"}'
+    );
+    // A list row has the code, not the data.
+    const row = runListItem(failed(rejection), ctx).error as Obj;
+    expect(row.reason).toBe('WRONG_DOCUMENT_TYPE');
+    expect(row).not.toHaveProperty('details');
+    // An older server sends neither.
+    expect(runView(failed({ code: 'running_failed', message: 'x' }), ctx).error).toMatchObject({
+      reason: null,
+      details: null,
+    });
   });
 
   test('time a person held the run at a review is not running time', () => {
@@ -1465,6 +1503,7 @@ describe('runs', () => {
         durationMs: null,
         error: {
           code: 'step_failed',
+          reason: null,
           step: 'decide',
           message: 'Step decide failed: limit exceeded',
         },
@@ -1520,6 +1559,7 @@ describe('runs', () => {
     expect(items.map((i) => i.error)).toEqual([
       {
         code: 'running_failed',
+        reason: null,
         step: 'decide',
         message: 'Step decide failed: limit exceeded',
       },
@@ -1659,6 +1699,16 @@ describe('runs', () => {
     expect(r.exitCode).toBe(0);
     expect(r.json()).toMatchObject({ id: 'exec_2', rerunOf: 'exec_1', status: 'succeeded' });
     expect(calls().find((c) => c.method === 'POST')!.query).toEqual({ version: '1.8.0' });
+  });
+
+  test('rerun says why a run cannot be rerun', async () => {
+    const message = 'The version this run ran no longer exists, so it cannot be rerun.';
+    on('POST', '/v1/runs/exec_1/rerun', () =>
+      Response.json({ code: 'not_found', message }, { status: 404 })
+    );
+    const r = await cli(['runs', 'rerun', 'exec_1']);
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain(message);
   });
 
   test('evidence preserves the SHA-256 covered bytes and never writes a corrupted copy', async () => {

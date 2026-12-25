@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { parseFailureEnvelope } from './eval/expected-error';
 import type { InternalExecutionFailure } from './execution-row';
+import { FAIL_REASON_MAX_LENGTH } from './workflow/fail-reason';
 
 /** Processing outcome, independent of the HTTP status of the API request. */
 export const RunErrorSchema = z
@@ -15,6 +16,19 @@ export const RunErrorSchema = z
       .optional()
       .describe(
         'HTTP-style business code configured by control.fail, not the API response status. Absent for untyped failures.'
+      ),
+    reason: z
+      .string()
+      .max(FAIL_REASON_MAX_LENGTH)
+      .optional()
+      .describe(
+        'Business reason code the workflow gave with its rejection, such as WRONG_DOCUMENT_TYPE. Defined by the workflow, not by EigenPal. Absent when the workflow gave none.'
+      ),
+    details: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe(
+        'Small structured data the workflow gave with its rejection. Its shape is defined by the workflow and it may hold document data. Absent when the workflow gave none.'
       ),
     step: z
       .string()
@@ -56,9 +70,26 @@ export function publicRunError(
   return {
     code: typed ? 'workflow_rejected' : (failure?.code ?? 'unknown_error'),
     message: failure?.userMessage ?? envelope?.message ?? error ?? 'Run failed.',
-    ...(typed ? { statusCode, ...(step ? { step } : {}) } : {}),
+    ...(typed
+      ? {
+          statusCode,
+          ...(envelope?.reason ? { reason: envelope.reason } : {}),
+          ...(envelope?.details ? { details: envelope.details } : {}),
+          ...(step ? { step } : {}),
+        }
+      : {}),
     retryable: typed ? false : (failure?.retryable ?? false),
   };
+}
+
+/** The codes of a run a `fail` step rejected, for a webhook: never its message or details. Null for any other run. */
+export function rejectionCodes(
+  error: string | null | undefined
+): Pick<RunError, 'code' | 'statusCode' | 'reason' | 'step'> | null {
+  const run = publicRunError(error);
+  if (run?.statusCode === undefined) return null;
+  const { code, statusCode, reason, step } = run;
+  return { code, statusCode, ...(reason ? { reason } : {}), ...(step ? { step } : {}) };
 }
 
 /** Display adapter for consumers of both current and older Runs API responses. */

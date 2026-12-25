@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { WebhookClientCertificateInputSchema } from './client-certificate';
 import { RUN_STATES, RUN_TRIGGER_TYPES, runStateOf, type RunState } from './execution-row';
 import { HumanReviewSourceKindSchema, type HumanReviewSourceKind } from './human-review';
+import { RunErrorSchema } from './run-error';
 
 /** The 1.0 wire contract. The 0.25 translation (`webhooks-v0.ts`) keeps sending `2026-07-01`. */
 export const WEBHOOK_API_VERSION = '2026-12-01' as const;
@@ -118,6 +119,13 @@ export const PublicWebhookRunSchema = z.object({
   trigger: z.object({ type: z.enum(RUN_TRIGGER_TYPES).nullable() }),
   output: z.unknown().optional(),
   outputOmitted: z.boolean().optional(),
+  /**
+   * Set when a `fail` step rejected the run: the codes of the run's `error`. Its message and `details` may hold
+   * document data and are not sent; a receiver reads them from the run.
+   */
+  error: RunErrorSchema.pick({ code: true, statusCode: true, reason: true, step: true })
+    .meta({ id: undefined })
+    .optional(),
 });
 
 export const HUMAN_REVIEW_WEBHOOK_OUTCOMES = [

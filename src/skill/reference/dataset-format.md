@@ -91,23 +91,26 @@ augmented expected-output object.
 {
   "$error": {
     "code": 422,
+    "reason": "WRONG_DOCUMENT_TYPE",
     "messageContains": "unsupported document type",
     "step": "rejectUnsupported"
   }
 }
 ```
 
-The `$error` object must contain at least one of `code`, `messageContains`, or
-`step`. It asserts that the automation should fail with a matching error: the
-`statusCode` and `message` of a `fail` step, and that step's name.
-`messageContains` is case-sensitive.
+The `$error` object must contain at least one of `code`, `reason`,
+`messageContains`, or `step`. It asserts that the automation should fail with a
+matching error: the `statusCode`, `reason` and `message` of a `fail` step, and
+that step's name. `reason` must match exactly; `messageContains` is a
+case-sensitive part of the message.
 
 A fail step inside an inline sub-workflow is reported by its path: the step
 `rejectNotContract` of the sub-workflow a step `reading` invokes is
 `reading/rejectNotContract`. `step` accepts that path or the step's own name.
 When a failure does not match, `eigenpal experiments get <experiment>` prints
 what was expected and what the run failed with, and `eigenpal runs get <run>
---json` shows the run's `error.statusCode`, `error.message` and `error.step`.
+--json` shows the run's `error.statusCode`, `error.reason`, `error.message` and
+`error.step`.
 An example that failed the wrong way counts as failed (scored), not as errored.
 
 ## How a row materializes
@@ -389,11 +392,12 @@ When grading success, `expected.json` is a JSON object mirroring the workflow `o
 
 ### `expected.json`: failure-expected (`$error`)
 
-Failure-expected examples store a single top-level `$error` object. At least one of `code`, `messageContains`, or `step` is required:
+Failure-expected examples store a single top-level `$error` object. At least one of `code`, `reason`, `messageContains`, or `step` is required:
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `code` | integer | no |  |  |
+| `reason` | string | no |  |  |
 | `messageContains` | string | no |  |  |
 | `step` | string | no |  |  |
 
@@ -568,6 +572,11 @@ Failure-expected `$error` object:
       "type": "integer",
       "minimum": 400,
       "maximum": 599
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[A-Z][A-Z0-9_]*$"
     },
     "messageContains": {
       "type": "string",

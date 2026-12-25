@@ -55,6 +55,7 @@ Use the installed declarations and existing examples.
   `patch` for a fix, `minor` for a new capability, `major` for a breaking change, or `X.Y.Z`) and
   `eigenpal release patch --yes` once the plan is right and the user asked for it. Release merges the
   branch into `main`, waits until it is live and tags it. Do not push to `main` yourself (EigenPal
-  does not refuse that push unless the repository protects `main`; it goes live at once), and do not
+  refuses that push only when your release rules or the repository's branch rules do not allow it;
+  otherwise it goes live at once), and do not
   save dataset edits in Studio's Dataset tab (it commits them straight to `main`): edit the dataset on
   your branch.

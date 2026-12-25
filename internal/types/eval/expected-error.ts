@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { FailReasonSchema, readFailReason, type FailReason } from '../workflow/fail-reason';
 
 /**
  * Expected-failure assertion for an eval example.
@@ -16,13 +17,15 @@ import { z } from 'zod';
  * `$error` key.
  *
  * The scorer reads the typed envelope persisted to `executions.error` by the
- * worker's `control.fail` handler (`{ code, message, step }`) and matches
+ * worker's `control.fail` handler (`{ code, message, step, reason, details }`) and matches
  * against the fields the user set here. Unspecified fields are not checked.
  */
 export const ExpectedErrorSchema = z
   .object({
     /** Exact HTTP-style status code that the execution must fail with. */
     code: z.number().int().min(400).max(599).optional(),
+    /** Exact business reason the `fail` step must give, such as `WRONG_DOCUMENT_TYPE`. */
+    reason: FailReasonSchema.optional(),
     /**
      * Substring expected to appear in the failure message. **Case-sensitive
      * substring match** — `"REJECTED"` will NOT match a message containing
@@ -40,10 +43,13 @@ export const ExpectedErrorSchema = z
      */
     step: z.string().min(1).max(200).optional(),
   })
-  .refine((v) => v.code != null || v.messageContains != null || v.step != null, {
-    message:
-      'expected.json $error must specify at least one of: code, messageContains, step (otherwise any failure would match)',
-  });
+  .refine(
+    (v) => v.code != null || v.reason != null || v.messageContains != null || v.step != null,
+    {
+      message:
+        'expected.json $error must specify at least one of: code, reason, messageContains, step (otherwise any failure would match)',
+    }
+  );
 
 export type ExpectedError = z.infer<typeof ExpectedErrorSchema>;
 
@@ -55,12 +61,13 @@ export type ExpectedError = z.infer<typeof ExpectedErrorSchema>;
  */
 export function parseFailureEnvelope(
   error: string | null | undefined
-): { code?: number; message?: string; step?: string } | null {
+): ({ code?: number; message?: string; step?: string } & FailReason) | null {
   if (!error) return null;
   try {
     const parsed = JSON.parse(error);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const out: { code?: number; message?: string; step?: string } = {};
+    const out: { code?: number; message?: string; step?: string } & FailReason =
+      readFailReason(parsed);
     if (typeof parsed.code === 'number') out.code = parsed.code;
     if (typeof parsed.message === 'string') out.message = parsed.message;
     if (typeof parsed.step === 'string') out.step = parsed.step;
@@ -87,7 +94,7 @@ export interface ExpectedErrorComparison {
   actualStatus: string;
   /** Field-level mismatches for UI display. */
   mismatches: Array<{
-    field: 'code' | 'messageContains' | 'step';
+    field: 'code' | 'reason' | 'messageContains' | 'step';
     expected: unknown;
     actual: unknown;
   }>;
@@ -141,6 +148,9 @@ export function compareExpectedError(
   const mismatches: ExpectedErrorComparison['mismatches'] = [];
   if (expected.code != null && envelope.code !== expected.code) {
     mismatches.push({ field: 'code', expected: expected.code, actual: envelope.code });
+  }
+  if (expected.reason != null && envelope.reason !== expected.reason) {
+    mismatches.push({ field: 'reason', expected: expected.reason, actual: envelope.reason });
   }
   if (
     expected.messageContains != null &&

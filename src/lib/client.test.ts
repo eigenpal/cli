@@ -234,6 +234,50 @@ describe('ApiClient linked project', () => {
     }
   });
 
+  test('a project is never added to setting or deleting a variable: without one it is the organization', async () => {
+    const origFetch = global.fetch;
+    const urls: string[] = [];
+    global.fetch = (async (url: string) => {
+      urls.push(url);
+      return jsonResponse({ ok: true, project: { id: 'prj_retail', slug: 'retail' } });
+    }) as unknown as typeof fetch;
+    resetEnvKeyProjectCache();
+    try {
+      const config = { baseUrl: 'http://localhost:9999', apiKey: 'k' };
+      for (const client of [
+        new ApiClient({ ...config, keyProject: { id: 'prj_retail', slug: 'retail' } }),
+        new ApiClient({ ...config, keyFromEnv: true, project: 'prj_retail' }),
+      ])
+        for (const path of ['/v1/variables/LIMIT', '/api/v1/variables/LIMIT']) {
+          await client.delete(path);
+          await client.put(path, {});
+          await client.delete(`${path}?project=retail`);
+        }
+      expect([...new Set(urls.map((url) => new URL(url).search))]).toEqual(['', '?project=retail']);
+      expect(urls.filter((url) => url.includes('auth/check'))).toEqual([]);
+      // Decided on the path that is sent, however it was written.
+      const key = { ...config, keyProject: { id: 'prj_retail', slug: 'retail' } };
+      urls.length = 0;
+      for (const path of [
+        '/v1/./variables/LIMIT',
+        '/v1/x/../variables/LIMIT',
+        '/v1/%2e/variables/LIMIT',
+        '/v1\\variables/LIMIT',
+        '/v1//variables/LIMIT',
+        '//v1/variables/LIMIT',
+      ])
+        await new ApiClient(key).delete(path);
+      const prefixed = { ...key, baseUrl: 'http://localhost:9999/api/v1' };
+      await new ApiClient(prefixed).delete('/variables/LIMIT');
+      await new ApiClient(prefixed).delete('/v1/variables/LIMIT');
+      expect(urls.filter((url) => url.includes('project='))).toEqual([]);
+      expect(urls).toHaveLength(8);
+    } finally {
+      global.fetch = origFetch;
+      resetEnvKeyProjectCache();
+    }
+  });
+
   test('an unreachable auth check leaves the call as it was', async () => {
     const origFetch = global.fetch;
     const urls: string[] = [];

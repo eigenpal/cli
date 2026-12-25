@@ -68,7 +68,7 @@ export const runsList = defineCommand({
     'eigenpal runs list --experiment evb_41 --all',
   ],
   result: [
-    'items[]{id,automation,project,kind (workflow, agent, parser or extractor),source (live, draft or preview),trigger (what started it: api, cli, eval, ...),parentRunId,status,createdAt (the order of the list),startedAt,durationMs (worked time, without queue and review waits),error{code,step,message},url}',
+    'items[]{id,automation,project,kind (workflow, agent, parser or extractor),source (live, draft or preview),trigger (what started it: api, cli, eval, ...),parentRunId,status,createdAt (the order of the list),startedAt,durationMs (worked time, without queue and review waits),error{code,reason (the business reason code of a fail step, or null),step,message},url}',
     'nextCursor',
   ],
   exitCodes: { 0: 'listed', 2: 'bad filter value', 4: 'not signed in: eigenpal auth login' },
@@ -242,7 +242,7 @@ export const runsRerun = defineCommand({
     {
       name: 'run',
       summary:
-        'The run id. Optionally @<version>: @live (default), @original (the version it ran on), @1.8.0, @^1 or @<commit>',
+        'The run id. Optionally @<version>: @live (default, except for a run of a draft or preview: @original), @original (the version it ran on), @1.8.0, @^1 or @<commit>',
       required: true,
     },
   ],

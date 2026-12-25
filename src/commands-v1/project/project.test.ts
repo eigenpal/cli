@@ -312,6 +312,98 @@ export default createWorkflow({ inputSchema: z.object({ files: z.array(file()) }
     }
   });
 
+  test('an agent the project does not have is an error by name, and by id once the server is asked', async () => {
+    const { root } = project();
+    const id = 'agent_abcdefghijklmnopqrstu';
+    const call = (agent: string) =>
+      writeFileSync(
+        join(root, 'payments/payment-review/workflow.ts'),
+        `import { createWorkflow } from '@eigenpal/automations';
+import { z } from 'zod';
+export default createWorkflow({ inputSchema: z.object({}) })
+  .invoke({ id: 'ask', agent: '${agent}', input: {} } as never)
+  .output(() => ({ ok: true }));
+`
+      );
+    let agent: unknown;
+    const server = fakeServer({
+      'GET /v1/auth/check': () => ({ modules: ['workflows', 'agents'] }),
+      'GET /v1/variables': () => ({ data: [] }),
+      [`GET /v1/automations/${id}`]: () => agent,
+    });
+    type Found = { diagnostics: Array<{ severity: string; code: string; message: string }> };
+    const check = async (...flags: string[]) => {
+      const run = flags.length
+        ? await server.run(['check', ...flags], { cwd: root })
+        : await runInProcess(['check'], { cwd: root, env: signedOut });
+      const { diagnostics } = run.json<Found>();
+      return [run.exitCode, ...diagnostics.map((d) => [d.severity, d.code, d.message])];
+    };
+    const none = 'and this project has no agent.ts in a folder named triage. It has no agents.';
+    try {
+      link(root, server.url);
+      call('triage');
+      for (const flags of [[], ['--connected']])
+        expect(await check(...flags)).toEqual([
+          1,
+          [
+            'error',
+            expect.any(String),
+            expect.stringContaining(`runs the agent "triage", ${none}`),
+          ],
+        ]);
+
+      // Not signed in, and signed in without --connected: nothing to compare the id with, so no error.
+      call(id);
+      const unknown = [0, ['warning', 'instance_required', expect.stringContaining(id)]];
+      expect(await check()).toEqual(unknown);
+
+      const error = (message: string) => [
+        1,
+        ['error', 'invoke_target_not_found', expect.stringContaining(message)],
+      ];
+      const own = {
+        id,
+        kind: 'agent',
+        name: 'triage',
+        project: { id: 'prj_1', slug: 'finance-ops' },
+      };
+      agent = own;
+      expect(await check('--connected')).toEqual(error(none));
+      agent = { ...own, name: 'contract-reviewer', project: { id: 'prj_2', slug: 'legal' } };
+      writeAgent(root, 'createAgent({})');
+      expect(await check('--connected')).toEqual(error('contract-reviewer of the project legal'));
+      agent = { status: 404, body: {} };
+      expect(await check('--connected')).toEqual(error('neither in this repository nor on'));
+      agent = { ...own, name: 'contract-reviewer' };
+      expect(await check('--connected')).toEqual([0]);
+      // The server of --env has its own id for this project. (`check` declares no route of --env itself, which
+      // the fake server refuses.)
+      agent = { ...own, name: 'contract-reviewer', project: { id: 'prj_9', slug: 'finance-ops' } };
+      const prod = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch: (request): Response | Promise<Response> => {
+          const { pathname, origin, search } = new URL(request.url);
+          return pathname.endsWith('/projects/prj_1/status')
+            ? Response.json({ environments: [{ name: 'prod', url: origin }] })
+            : fetch(`${server.url}${pathname}${search}`, { headers: request.headers });
+        },
+      });
+      try {
+        const run = await runInProcess(['check', '--connected', '--env', 'prod'], {
+          cwd: root,
+          env: { EIGENPAL_API_KEY: 'test', EIGENPAL_BASE_URL: prod.url.origin },
+        });
+        expect([run.exitCode, run.json<Found>().diagnostics]).toEqual([0, []]);
+      } finally {
+        await prod.stop(true);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   test('only a reported module list can rule out running an automation', async () => {
     const { root } = project();
     let reply: unknown = { modules: [] };

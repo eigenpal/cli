@@ -80,6 +80,7 @@ export const routesSet = defineCommand({
   ],
   result: [
     'name',
+    'scope',
     'created',
     'changes[]',
     'checks[]{environment,visible,writesAs,branchExists,problem}',
@@ -110,7 +111,7 @@ export const routesDelete = defineCommand({
     'eigenpal routes delete risk --dry-run',
     'eigenpal routes delete risk --env prod --yes',
   ],
-  result: ['name', 'deleted', 'changed'],
+  result: ['name', 'scope', 'deleted', 'changed'],
   exitCodes: {
     0: 'deleted',
     2: 'needs --yes without a terminal',

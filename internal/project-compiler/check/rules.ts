@@ -400,7 +400,16 @@ function checkDefinition(source: string, file: string, kind: DocumentKind): Find
   ];
 }
 
-export function check(source: string, file = 'workflow.ts'): Finding[] {
+export type CheckOptions = {
+  /**
+   * The project folder on disk holds everything the project has, so in one without an agent a call of an agent
+   * by name is an error. Not set by a build: the migration to Git builds folders whose agents are not there yet,
+   * or stay in `legacy/`.
+   */
+  wholeProject?: boolean;
+};
+
+export function check(source: string, file = 'workflow.ts', options: CheckOptions = {}): Finding[] {
   const kind = DOCUMENT_KINDS.find((k) => DOCUMENT_ENTRIES[k].file === basename(file));
   if (kind) return checkDefinition(source, file, kind);
   const r = read(source, file);
@@ -1116,16 +1125,15 @@ export function check(source: string, file = 'workflow.ts'): Finding[] {
     }
     if (agentNode) {
       const name = u.target;
-      // An id is checked when the project is built: the project's agents are known by name here.
-      const have =
-        name && !name.startsWith('(') && !isAgentIdRef(name)
-          ? Object.keys(automationsOf(file, 'agent'))
-          : [];
-      if (have.length && !have.includes(name!))
+      // An id says nothing about its folder: `eigenpal check --connected` asks the server for it.
+      if (!name || name.startsWith('(') || isAgentIdRef(name)) return;
+      const have = Object.keys(automationsOf(file, 'agent'));
+      if (!have.length && !(options.wholeProject && findProjectRoot(file))) return;
+      if (!have.includes(name))
         add(
           agentNode,
           'invoke',
-          `"${u.id}" runs the agent "${name}", and this project has no agent.ts in a folder named ${name}. Its agents are: ${have.join(', ')}.`
+          `"${u.id}" runs the agent "${name}", and this project has no agent.ts in a folder named ${name}. ${have.length ? `Its agents are: ${have.join(', ')}.` : 'It has no agents.'}`
         );
       return;
     }
