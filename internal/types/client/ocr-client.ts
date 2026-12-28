@@ -268,7 +268,7 @@ export interface OCRClient {
  * OCR Client configuration
  */
 export interface OCRClientConfig {
-  provider: 'azure' | 'google' | 'aws' | 'tesseract' | 'openparser' | 'paddle';
+  provider: 'azure' | 'google' | 'aws' | 'tesseract' | 'openparser' | 'paddle' | 'mistral';
   apiKey?: string;
   endpoint?: string;
   region?: string;
