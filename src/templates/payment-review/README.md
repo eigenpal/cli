@@ -54,8 +54,10 @@ release it the way Studio's **Release** does:
 
 ```sh
 git push -u origin my-change
-npx eigenpal release patch --dry-run   # what would be released; nothing changes
-npx eigenpal release patch --yes       # merge into main, wait until live, tag the next version
+# What would be released, without a change
+npx eigenpal release patch --dry-run
+# Merge into main, wait until live, tag the next version
+npx eigenpal release patch --yes
 ```
 
 `eigenpal release` needs a clean tree and a pushed branch, waits until the

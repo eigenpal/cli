@@ -9,8 +9,10 @@ The folder `review-critical-fields` gives the workflow its name. In Studio it ap
 ```sh
 npm install
 npx eigenpal auth login
-npx eigenpal check              # the workflow rules, the type check and the bundle
-npx eigenpal automations get review-critical-fields   # inputs, output and an example run command
+# The workflow rules, the type check and the bundle
+npx eigenpal check
+# Inputs, output and an example run command
+npx eigenpal automations get review-critical-fields
 npx eigenpal run review-critical-fields ./invoice.pdf
 ```
 

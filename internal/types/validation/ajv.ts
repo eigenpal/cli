@@ -27,12 +27,15 @@ import draft7MetaSchema from 'ajv/dist/refs/json-schema-draft-07.json';
 let sharedAjv: Ajv | null = null;
 
 export function getEigenpalAjv(): Ajv {
-  if (!sharedAjv) {
-    const ajv = new Ajv({ allErrors: true, strict: false, verbose: true });
-    addFormats(ajv);
-    ajv.addKeyword({ keyword: 'x-eigenpal-type', metaSchema: { type: 'string' } });
-    ajv.addMetaSchema({ ...draft7MetaSchema, $id: 'https://json-schema.org/draft-07/schema#' });
-    sharedAjv = ajv;
-  }
+  sharedAjv ??= createEigenpalAjv({ allErrors: true });
   return sharedAjv;
+}
+
+/** An instance with the same rules for one short-lived use: an instance keeps every schema it compiled. */
+export function createEigenpalAjv({ allErrors }: { allErrors: boolean }): Ajv {
+  const ajv = new Ajv({ allErrors, strict: false, verbose: true });
+  addFormats(ajv);
+  ajv.addKeyword({ keyword: 'x-eigenpal-type', metaSchema: { type: 'string' } });
+  ajv.addMetaSchema({ ...draft7MetaSchema, $id: 'https://json-schema.org/draft-07/schema#' });
+  return ajv;
 }

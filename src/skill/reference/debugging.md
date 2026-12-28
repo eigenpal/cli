@@ -127,12 +127,16 @@ eigenpal eval invoice-extraction                      # waits, reports failed ex
 eigenpal experiments get <experiment> --failed
 eigenpal experiments get <experiment> --format csv --out results.csv
 eigenpal experiments compare <experiment> <other-experiment>
-eigenpal experiments compare <experiment> <other-experiment> --threshold 0.05
+eigenpal experiments compare <experiment> <other-experiment> --exit-code
 eigenpal experiments compare <experiment> <other-experiment> --outputs
 ```
 
 `compare` shows the score per example and evaluator, before and after, and
-lists what got worse. `--threshold` exits 1 when a score drops by more than it.
+lists what got worse. `fields` names each field that `exactDiff` finds wrong now
+and right before (`broke`) or the other way round (`fixed`), with its examples; an
+example can break a field without a lower score. `--threshold <n>` does not count a
+score change of at most n as worse or better (without it only a model judge's change of
+at most 0.05 is ignored, because a judge moves a little on every run), and `--exit-code` exits 1 when an example got worse.
 `--outputs` compares the outputs instead of the scores.
 
 ## 7. Connection or sign-in

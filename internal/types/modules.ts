@@ -115,7 +115,7 @@ export const MODULES = {
   promotion: {
     label: 'Promotion',
     defaultOn: true,
-    pages: ['/environments'],
+    pages: ['/environments', '/settings/promotion'],
     api: [
       '/api/promotion/setup',
       '/api/promotion/overview',
@@ -307,6 +307,26 @@ export const DOCUMENT_KINDS = ['parser', 'extractor'] as const;
 export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
 export const PUBLIC_AUTOMATION_KINDS = ['workflow', 'agent', ...DOCUMENT_KINDS] as const;
 export type PublicAutomationKind = (typeof PUBLIC_AUTOMATION_KINDS)[number];
+
+/**
+ * What a release also covers and its reader cannot open: how many of each kind, never a name. `removed`: how many
+ * of them the release takes away.
+ */
+export const HIDDEN_ITEM_KINDS = [...PUBLIC_AUTOMATION_KINDS, 'queue'] as const;
+export type HiddenItems = {
+  kind: (typeof HIDDEN_ITEM_KINDS)[number];
+  count: number;
+  removed?: number;
+}[];
+
+/** "2 workflows (1 removed) and 1 review queue". */
+export function hiddenItemsText(hidden: HiddenItems): string {
+  const parts = hidden.map(({ kind, count, removed }) => {
+    const noun = kind === 'queue' ? 'review queue' : kind;
+    return `${count} ${noun}${count === 1 ? '' : 's'}${removed ? ` (${removed} removed)` : ''}`;
+  });
+  return [parts.slice(0, -1).join(', '), ...parts.slice(-1)].filter(Boolean).join(' and ');
+}
 
 export function automationFamily(kind: PublicAutomationKind): 'workflow' | 'agent' {
   return kind === 'agent' ? 'agent' : 'workflow';

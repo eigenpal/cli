@@ -13,7 +13,7 @@
  * `check` adds.
  */
 import type { DiscoveredAutomation } from '@eigenpal/types';
-import { validateInput } from '@eigenpal/types';
+import { datasetIssueText, datasetSchemaIssues, isDatasetSchema } from '@eigenpal/types';
 import { spawnSync } from 'node:child_process';
 import { getProcessEnv } from '../../env';
 import type { DatasetCheck, DatasetDiagnostic } from '../project/lib/local';
@@ -32,6 +32,8 @@ const HINTS: Record<string, string> = {
   dataset_too_large: 'Split the dataset or remove examples: at most 10,000 per automation.',
   dataset_input_invalid:
     'Make input.json fit the inputs of the automation (`eigenpal automations get <automation>` lists them).',
+  dataset_expected_missing:
+    'Add expected.json with the complete output the automation should return, or `{ "$error": ... }` when it should fail.',
   dataset_expected_mismatch:
     "Check whether the expected value or the output schema is wrong. Keep a correct expected value even when the workflow returns something else. A free-text field that only a judge grades can be left out of expected.json: name it in judgedOnly of that judge in the workflow's evaluators, for example .defineEvaluator('note', llmJudge({ prompt, select, judgedOnly: ['summary'] })). A field inside a list is named with [], such as 'issues[].quote'.",
   git_lfs_missing:
@@ -66,25 +68,6 @@ function gitIn(cwd: string): Git {
   };
 }
 
-function isSchema(value: unknown): value is Record<string, unknown> {
-  return (
-    !!value &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    ('type' in value || 'properties' in value || 'anyOf' in value || 'oneOf' in value)
-  );
-}
-
-/** Field paths (in validateInput's `a.b[0]` form) that hold a `$file` reference. */
-function fileRefFields(value: unknown, at = ''): string[] {
-  if (Array.isArray(value)) return value.flatMap((v, i) => fileRefFields(v, `${at}[${i}]`));
-  if (!value || typeof value !== 'object') return [];
-  if (typeof (value as Record<string, unknown>).$file === 'string') return [at || '<root>'];
-  return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) =>
-    fileRefFields(v, at ? `${at}.${k}` : k)
-  );
-}
-
 function schemaIssues(
   value: unknown,
   schema: Record<string, unknown>,
@@ -96,14 +79,6 @@ function schemaIssues(
    */
   missing?: Set<string>
 ): string[] {
-  let result: ReturnType<typeof validateInput>;
-  try {
-    result = validateInput(value, schema);
-  } catch {
-    return []; // A schema the validator cannot compile is the build's error, not the dataset's.
-  }
-  if (result.ok) return [];
-  const refs = fileRefFields(value);
   const judged = optional.map(fieldKey);
   // A judged field may be missing at any depth (`issues[3].quote` under `issues[].quote` or `issues`),
   // but a value that is given must still fit the schema.
@@ -111,13 +86,11 @@ function schemaIssues(
     const key = fieldKey(field);
     return judged.some((j) => key === j || key.startsWith(`${j}.`));
   };
-  const kept = result.issues
-    .filter((i) => !refs.some((r) => i.field === r || i.field.startsWith(`${r}.`)))
-    .filter((i) => !(i.code === 'missing_required' && judgedAway(i.field)));
+  const kept = datasetSchemaIssues(value, schema).filter(
+    (i) => !(i.code === 'missing_required' && judgedAway(i.field))
+  );
   for (const i of kept) if (i.code === 'missing_required') missing?.add(judgedPath(i.field));
-  return kept
-    .filter((i) => !(missing && i.code === 'missing_required'))
-    .map((i) => `${i.field === '<root>' ? 'the input' : i.field}: ${i.message}`);
+  return kept.filter((i) => !(missing && i.code === 'missing_required')).map(datasetIssueText);
 }
 
 /**
@@ -222,7 +195,11 @@ function lfsDiagnostics(input: {
   // Files with bytes on disk that `git add` would store: are they LFS-tracked?
   const pending = files.filter((f) => f.local && f.size > 0);
   if (pending.length === 0) return out;
-  const attrs = git(['check-attr', '-z', 'filter', '--', ...pending.map((f) => f.file)]).stdout;
+  // By stdin: the names of a large dataset are longer than one command line may be.
+  const attrs = git(
+    ['check-attr', '-z', '--stdin', 'filter'],
+    pending.map((f) => `${f.file}\0`).join('')
+  ).stdout;
   const parts = attrs.split('\0');
   const tracked = new Set<string>();
   for (let i = 0; i + 2 < parts.length; i += 3) if (parts[i + 2] === 'lfs') tracked.add(parts[i]!);
@@ -259,7 +236,7 @@ export async function checkDataset(input: CheckDatasetInput): Promise<DatasetDia
   }));
   const judgedOnly = judgedOnlyFields(input.evaluation);
   // A judgedOnly path that names no output field silences nothing: say so where the warning shows.
-  const unknown = isSchema(input.outputSchema)
+  const unknown = isDatasetSchema(input.outputSchema)
     ? judgedOnly.filter((path) => !schemaHasField(input.outputSchema, fieldKey(path).split('.')))
     : [];
   const unknownJudged = unknown.length
@@ -267,9 +244,10 @@ export async function checkDataset(input: CheckDatasetInput): Promise<DatasetDia
     : '';
   // Required fields expected.json leaves out, reported once per set of fields over the examples that miss
   // them (not once per example: eight examples without `note` are one finding).
+  const withoutExpected: string[] = [];
   const missingBy = new Map<string, { fields: string[]; examples: string[]; file: string }>();
   for (const example of examples) {
-    if (isSchema(input.inputSchema)) {
+    if (isDatasetSchema(input.inputSchema)) {
       const issues = schemaIssues(example.input, input.inputSchema);
       if (issues.length)
         out.push({
@@ -282,9 +260,10 @@ export async function checkDataset(input: CheckDatasetInput): Promise<DatasetDia
         });
     }
     const expected = example.expected;
+    if (expected === undefined) withoutExpected.push(example.dir);
     const failureExpected =
       !!expected && typeof expected === 'object' && '$error' in (expected as object);
-    if (expected !== undefined && !failureExpected && isSchema(input.outputSchema)) {
+    if (expected !== undefined && !failureExpected && isDatasetSchema(input.outputSchema)) {
       const missing = new Set<string>();
       const issues = schemaIssues(expected, input.outputSchema, judgedOnly, missing);
       if (missing.size) {
@@ -311,6 +290,19 @@ export async function checkDataset(input: CheckDatasetInput): Promise<DatasetDia
   }
   const judges = judgeNames(input.evaluation);
   const exactDiff = hasExactDiff(input.evaluation);
+  // An exactDiff has nothing to compare these with: an eval runs them, at full cost, and cannot score them.
+  // An example that broken JSON left out is reported above.
+  if (exactDiff && withoutExpected.length) {
+    const names = withoutExpected.map((dir) => dir.split('/').pop() ?? dir);
+    out.push({
+      severity: 'warning',
+      code: 'dataset_expected_missing',
+      file: withoutExpected[0]!,
+      message: `${names.length === 1 ? `The example ${names[0]} has` : `${names.length} examples have`} no expected.json${names.length === 1 ? '' : ` (${exampleList(names)})`}: the exactDiff of ${automation.name} has nothing to compare, so no eval can score ${names.length === 1 ? 'it' : 'them'}.`,
+      hint: HINTS.dataset_expected_missing!,
+      fixable: false,
+    });
+  }
   for (const group of missingBy.values()) {
     const required = group.fields.map((f) => `${f}: field is required`).join('; ');
     const where =

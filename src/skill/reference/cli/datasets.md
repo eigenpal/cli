@@ -149,7 +149,7 @@ eigenpal datasets reviews list --status open
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ items[]{id,automation,status,progress,createdAt,url}, nextCursor }
+{ items[]{id,title,automation,automationId,status,progress,examples[],createdAt,url}, nextCursor }
 ```
 
 ### Exit codes
@@ -196,7 +196,7 @@ eigenpal datasets reviews get dsr_12 --json
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, status, progress, examples[], commit, branch, url }
+{ id, title, automation, automationId, status, progress, instructions, focus[]{path,reason}, ignored[], examples[], notes[], commit, branch, createdAt, closedAt, url }
 ```
 
 ### Exit codes

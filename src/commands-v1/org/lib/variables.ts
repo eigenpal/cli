@@ -7,6 +7,7 @@ import { looksLikeCredentialName } from '@eigenpal/types';
 import type { ResolvedContext } from '../../../kernel';
 import {
   CliError,
+  commandLine,
   confirm,
   emitChange,
   emitList,
@@ -14,6 +15,7 @@ import {
   paginate,
   readValue,
   resolveContext,
+  variablesSetCommand,
   warning,
   type HandlerContext,
 } from '../../../kernel';
@@ -212,25 +214,36 @@ async function target(
   return { rc, project: organization ? null : (rc.project?.ref ?? null) };
 }
 
+/** The flag that makes a suggested command act on the same variable: its scope, or the project that was named. */
+function targetFlag(ctx: HandlerContext, project: string | null): string {
+  if (!project) return ' --scope organization';
+  return ctx.global.project ? ` --project ${ctx.global.project}` : '';
+}
+
 /**
  * A value typed as an argument stays in the shell's history. `--secret` refuses one, but without it the
  * variable can still be a secret (a replace keeps it one), or a new plain one may be meant as a secret.
  * Warns, after the value is saved.
  */
-function warnTypedSecret(ctx: HandlerContext, name: string, secret: boolean): void {
+function warnTypedSecret(
+  ctx: HandlerContext,
+  name: string,
+  secret: boolean,
+  project: string | null
+): void {
   const arg = ctx.args.value;
   if (typeof arg !== 'string' || arg === '-' || arg.startsWith('@')) return;
-  const fromFile = `\`eigenpal variables set ${name} @<path>\``;
+  const command = `eigenpal variables set ${name} @<path>${targetFlag(ctx, project)}`;
   if (secret)
     warning(
       'secret_value_in_history',
-      `${name} is a secret and its value was typed on the command line, so it may be in your shell history. Remove it there, or replace the secret. Next time read it from a file (${fromFile}) or from stdin (\`-\`).`
+      `${name} is a secret and its value was typed on the command line, so it may be in your shell history. Remove it there, or replace the secret. Next time read it from a file (\`${command}\`) or from stdin (\`-\`).`
     );
   // `--no-secret` says it is not one.
   else if (ctx.flags.secret === undefined && looksLikeCredentialName(name))
     warning(
       'secret_value_in_history',
-      `${name} looks like a secret, but it is saved as a plain variable whose value every list shows, and what you typed may be in your shell history. To keep it secret, run \`eigenpal variables set ${name} --secret\` and type the value at the prompt.`
+      `${name} looks like a secret, but it is saved as a plain variable whose value every list shows, and what you typed may be in your shell history. To keep it secret, run \`${command} --secret\` (- instead of @<path> reads stdin).`
     );
 }
 
@@ -242,26 +255,29 @@ export async function variableValue(ctx: HandlerContext): Promise<string> {
   const name = String(ctx.args.name);
   const secret = ctx.flags.secret === true;
   const arg = typeof ctx.args.value === 'string' ? ctx.args.value : undefined;
+  // The same command with another value: same project, scope and settings.
+  const again = (value: string) => `\`${commandLine(variablesSetCommand(ctx, value))}\``;
+  const fromFile = `Read it from a file: ${again('@<path>')}, or from stdin: \`-\` in place of \`@<path>\`, and \`< file\` at the end.`;
   let value: string;
   if (arg === '-') value = stripNewline(readTextFile('-', 'stdin'));
   else if (arg?.startsWith('@')) value = stripNewline(readTextFile(arg.slice(1), '@file'));
   else if (arg !== undefined) {
     if (secret)
       throw new CliError('usage', 'A secret value never travels as an argument.', {
-        hint: `Read it from a file or stdin: \`eigenpal variables set ${name} @<path> --secret\` or \`eigenpal variables set ${name} - --secret < file\`.`,
+        hint: fromFile,
       });
     value = arg;
   } else if (secret && !stdinIsPiped()) value = await promptHidden(`Value of ${name} (hidden): `);
   else
     throw new CliError('missing_argument', `eigenpal variables set ${name} needs a value.`, {
       hint: secret
-        ? `Read it from a file or stdin: \`eigenpal variables set ${name} @<path> --secret\` or \`eigenpal variables set ${name} - --secret < file\`.`
-        : `Write \`eigenpal variables set ${name} <value>\`, \`@<path>\` to read a file, or \`-\` to read stdin.`,
+        ? fromFile
+        : `Write ${again('<value>')}, with \`@<path>\` as the value to read a file, or \`-\` to read stdin.`,
     });
   if (value === '')
     throw new CliError('invalid_value', `The value of ${name} is empty.`, {
       hint: secret
-        ? `Read the value from a file that is not empty: \`eigenpal variables set ${name} @<path> --secret\`.`
+        ? `Read the value from a file that is not empty: ${again('@<path>')}.`
         : 'Pass a value that is not empty.',
     });
   return value;
@@ -314,9 +330,9 @@ export async function setVariable(ctx: HandlerContext): Promise<void> {
     overrides: project && other ? ('organization' as const) : null,
     overriddenBy: !project && rc.project && other ? ('project' as const) : null,
   };
-  warnTypedSecret(ctx, name, record.secret);
+  warnTypedSecret(ctx, name, record.secret, project);
   if (record.created && ctx.flags.secret === undefined && !record.secret)
-    warnSecretChoiceMissing(name, project);
+    warnSecretChoiceMissing(ctx, name, project);
   const changed = saved.changed !== false;
   const precedence = record.overrides
     ? ` It overrides the organization value of ${name} for the automations of ${record.project ?? 'this project'}; the organization value stays for other projects.`
@@ -337,12 +353,12 @@ export async function setVariable(ctx: HandlerContext): Promise<void> {
  * A new variable created without --secret or --no-secret is plain, as it always was. Say so, and which
  * flag to pass next time; a credential-like name gets the stronger text. Exit stays 0.
  */
-function warnSecretChoiceMissing(name: string, project: string | null): void {
-  const scope = project ? '' : ' --scope organization';
+function warnSecretChoiceMissing(ctx: HandlerContext, name: string, project: string | null): void {
+  const scope = targetFlag(ctx, project);
   if (looksLikeCredentialName(name)) {
     warning(
       'secret_choice_missing',
-      `${name} looks like a credential but was saved as a plain variable whose value every list shows. Encrypt it in place with \`eigenpal variables set ${name} --secret${scope}\` (same name, workflows keep reading it), and rotate it if it is a real credential. Pass --secret or --no-secret when you create a variable.`
+      `${name} looks like a credential but was saved as a plain variable whose value every list shows. Encrypt it in place with \`eigenpal variables set ${name} @<path>${scope} --secret\` (- instead of @<path> reads stdin; same name, workflows keep reading it), and rotate it if it is a real credential. Pass --secret or --no-secret when you create a variable.`
     );
     return;
   }

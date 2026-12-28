@@ -275,6 +275,9 @@ function instancePathToField(instancePath: string, params: ErrorObject['params']
   return out || '<root>';
 }
 
+/** The message for an object in place of a file. Its other issues are about the forms a file can have. */
+export const NOT_A_FILE_REFERENCE = 'not a file reference';
+
 function classifyAjvError(err: ErrorObject): { code: InputValidationCode; message: string } {
   const params = (err.params ?? {}) as Record<string, unknown>;
   switch (err.keyword) {
@@ -292,7 +295,10 @@ function classifyAjvError(err: ErrorObject): { code: InputValidationCode; messag
       // `type: 'object'` inputs still surface as `type_mismatch`.
       const parent = (err as ErrorObject & { parentSchema?: Record<string, unknown> }).parentSchema;
       if (parent && parent['x-eigenpal-type'] === 'file') {
-        return { code: 'file_required', message: `expected a file reference, got ${typeOf(err)}` };
+        return {
+          code: 'file_required',
+          message: `expected a file reference, got ${typeOf(err)}`,
+        };
       }
       return { code: 'type_mismatch', message: `expected ${expected}, got ${typeOf(err)}` };
     }
@@ -310,6 +316,12 @@ function classifyAjvError(err: ErrorObject): { code: InputValidationCode; messag
       const limit = params.limit;
       const verb = err.keyword === 'minItems' ? 'at least' : 'at most';
       return { code: 'array_length', message: `must have ${verb} ${limit} items` };
+    }
+    case 'anyOf': {
+      const parent = (err as ErrorObject & { parentSchema?: Record<string, unknown> }).parentSchema;
+      if (parent?.['x-eigenpal-type'] === 'file')
+        return { code: 'invalid_value', message: NOT_A_FILE_REFERENCE };
+      return { code: 'invalid_value', message: err.message ?? 'invalid value' };
     }
     default:
       return { code: 'invalid_value', message: err.message ?? 'invalid value' };

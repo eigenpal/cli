@@ -1,5 +1,11 @@
 /** Handlers of `experiments list|get|compare|cancel`. */
-import { compareExperiments, type ExperimentOutputRow } from '@eigenpal/types';
+import {
+  compareExperiments,
+  EXAMPLE_WITHOUT_CREDITS,
+  percentLabel,
+  SUSPICION_REASON,
+  type ExperimentOutputRow,
+} from '@eigenpal/types';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import {
@@ -27,6 +33,7 @@ import {
   fetchExperimentRuns,
 } from '../../../lib/experiment-compare';
 import { resolveLocalAutomation } from '../../../lib/local-automations';
+import { shellArg } from '../../project/lib/setup';
 import {
   automationName,
   experimentPath,
@@ -231,14 +238,14 @@ async function list(ctx: HandlerContext): Promise<void> {
         key: 'score',
         header: 'SCORE',
         align: 'right',
-        format: (value) => (typeof value === 'number' ? `${Math.round(value * 100)}%` : '-'),
+        format: (value) => (typeof value === 'number' ? percentLabel(value) : '-'),
       },
       { key: 'startedAt', header: 'STARTED' },
     ],
   });
 }
 
-function csv(rows: Obj[], columns: string[]): string {
+function csv(columns: string[], rows: unknown[][]): string {
   const cell = (value: unknown) => {
     const text =
       value === null || value === undefined
@@ -248,13 +255,9 @@ function csv(rows: Obj[], columns: string[]): string {
           : typeof value === 'object'
             ? JSON.stringify(value)
             : String(value);
-    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
-  return (
-    [columns.join(','), ...rows.map((row) => columns.map((c) => cell(row[c])).join(','))].join(
-      '\n'
-    ) + '\n'
-  );
+  return `${[columns, ...rows].map((row) => row.map(cell).join(',')).join('\n')}\n`;
 }
 
 /**
@@ -272,15 +275,17 @@ export function csvOfExamples(examples: Obj[]): string {
       )
     ),
   ].sort((x, y) => x.localeCompare(y));
+  const before = ['name', 'outcome', 'score', 'failedBy', 'fields'];
+  const after = ['runId', 'runStatus', 'runUrl'];
   const rows = examples.map((example) => {
-    const row: Obj = { ...example };
+    // Beside the example, not in it: an evaluator may be called `fields` or `score` too.
+    const scores = new Map<string, unknown[]>();
     for (const ev of (example.evaluators as Obj[]) ?? []) {
       if (typeof ev.name !== 'string') continue;
-      row[ev.name] = ev.score;
       const differences = ((ev.differences as Obj[] | undefined) ?? []).map(
         (d) => `${String(d.path)}: expected ${diffValue(d.expected)}, got ${diffValue(d.actual)}`
       );
-      row[`${ev.name}.reason`] =
+      const reason =
         (typeof ev.error === 'string' && ev.error) ||
         (typeof ev.rationale === 'string' && ev.rationale) ||
         (Array.isArray(ev.reasons) && ev.reasons.length ? ev.reasons.join('; ') : null) ||
@@ -288,20 +293,30 @@ export function csvOfExamples(examples: Obj[]): string {
         (Array.isArray(ev.couldNotRead) ? couldNotReadLine(example, ev) : null) ||
         (ev.skipped === true ? 'not scored: the example expects the run to fail' : null) ||
         (differences.length ? differences.join('; ') : null);
+      const warnings = (ev.warnings as string[] | undefined) ?? [];
+      scores.set(ev.name, [
+        ev.score,
+        warnings.length
+          ? [reason, ...warnings.map((warning) => `Warning: ${warning}`)].filter(Boolean).join('\n')
+          : reason,
+      ]);
     }
-    return row;
+    return [
+      ...before.map((key) => example[key]),
+      ...names.flatMap((name) => scores.get(name) ?? [null, null]),
+      ...after.map((key) => example[key]),
+    ];
   });
-  return csv(rows, [
-    'name',
-    'outcome',
-    'score',
-    'failedBy',
-    'fields',
-    ...names.flatMap((name) => [name, `${name}.reason`]),
-    'runId',
-    'runStatus',
-    'runUrl',
-  ]);
+  return csv([...before, ...names.flatMap((name) => [name, `${name}.reason`]), ...after], rows);
+}
+
+/** Run only the examples that never started (no credits), on what is live: for a list that fits a command line. */
+function notStartedNext(view: Obj): string[] {
+  const names = ((view.examples as Obj[]) ?? [])
+    .filter((e) => e.outcome === 'cancelled' && e.error === EXAMPLE_WITHOUT_CREDITS)
+    .map((e) => `--example ${shellArg(String(e.name))}`);
+  if (!names.length || names.length > 10 || view.source !== 'live' || !view.automation) return [];
+  return [`eigenpal eval ${String(view.automation)}@live ${names.join(' ')}`];
 }
 
 /** The commands that follow an experiment record. */
@@ -321,8 +336,9 @@ export function experimentNext(
       }),
       ...(view.automation ? [`eigenpal eval ${String(view.automation)}`] : []),
     ];
-  if (typeof view.failed !== 'number' || view.failed === 0) return [];
-  if (!options.failedShown) return [`eigenpal experiments get ${id} --failed`];
+  const rest = notStartedNext(view);
+  if (typeof view.failed !== 'number' || view.failed === 0) return rest;
+  if (!options.failedShown) return [`eigenpal experiments get ${id} --failed`, ...rest];
   // The failed examples are on screen: the next step is one failed run, then the fix and eval again.
   const first = ((view.examples as Obj[]) ?? []).find((e) => isFailedExample(e) && e.runId);
   return [
@@ -340,20 +356,28 @@ function experimentLabel(view: Obj): string {
         ? view.source
         : null,
     typeof view.version === 'string' && view.version !== 'draft' ? view.version : null,
-    typeof view.score === 'number' ? `score ${Math.round(view.score * 100)}%` : null,
+    typeof view.score === 'number' ? `score ${percentLabel(view.score)}` : null,
   ].filter(Boolean);
   return parts.length ? ` · ${parts.join(' · ')}` : '';
 }
 
-const score = (value: unknown) => (typeof value === 'number' ? value.toFixed(2) : '-');
+/** Two decimals, or a third where two would call 0.996 a full score or 0.004 none. */
+const score = (value: unknown) => {
+  if (typeof value !== 'number') return '-';
+  const text = value.toFixed(2);
+  if (text === '1.00' && value < 1) return (Math.floor(value * 1000) / 1000).toFixed(3);
+  return text === '0.00' && value > 0 ? value.toFixed(3) : text;
+};
 
 /** `experiments compare` for a person: which side is which, the evaluators, then what changed per example. */
 export function renderComparison(record: Obj): string {
   const examples = (record.examples as Obj[]) ?? [];
   const worse = (record.worse as string[]) ?? [];
   const better = (record.better as string[]) ?? [];
+  const changed = examples.filter((e) => e.status === 'changed').length;
+  const unchanged = examples.length - worse.length - better.length - changed;
   const lines = [
-    `${String(record.after)} (after) against ${String(record.before)} (before): ${worse.length} worse, ${better.length} better, ${examples.length - worse.length - better.length} unchanged of ${String(record.compared)} examples both ran`,
+    `${String(record.after)} (after) against ${String(record.before)} (before): ${worse.length} worse, ${better.length} better, ${changed ? `${changed} changed, ` : ''}${unchanged} unchanged of ${String(record.compared)} examples both ran`,
   ];
   const evaluators = (record.evaluators as Obj[]) ?? [];
   if (evaluators.length) {
@@ -364,11 +388,26 @@ export function renderComparison(record: Obj): string {
         `  ${String(e.name).padEnd(width)}  ${score(e.before).padStart(6)}  ${score(e.after).padStart(6)}  ${(typeof e.delta === 'number' ? (e.delta > 0 ? '+' : '') + e.delta.toFixed(2) : '-').padStart(6)}`
       );
   }
-  for (const example of examples) {
-    if (example.status === 'same') continue;
+  const changedEvaluators = (record.changedEvaluators as string[]) ?? [];
+  if (changedEvaluators.length)
+    lines.push(
+      `  evaluators that changed in between: ${changedEvaluators.join(', ')}. Their scores may differ for that, and their fields are not compared.`
+    );
+  const changedExamples = (record.changedExamples as string[]) ?? [];
+  if (changedExamples.length)
+    lines.push(
+      `  examples that changed in between: ${changedExamples.slice(0, MAX_FIELD_EXAMPLES).join(', ')}${changedExamples.length > MAX_FIELD_EXAMPLES ? ` and ${changedExamples.length - MAX_FIELD_EXAMPLES} more` : ''}. Their scores may differ for that, and their fields are not compared.`
+    );
+  lines.push(...fieldLines((record.fields as Obj[]) ?? []));
+  // What got worse is what a person looks for: it comes first.
+  const order = ['worse', 'changed', 'better'];
+  const moved = examples
+    .filter((e) => e.status !== 'same')
+    .sort((a, b) => order.indexOf(String(a.status)) - order.indexOf(String(b.status)));
+  for (const example of moved) {
     const outcome = example.outcome as Obj | undefined;
     const changes = ((example.evaluators as Obj[]) ?? [])
-      .filter((e) => typeof e.delta === 'number' && e.delta !== 0)
+      .filter((e) => e.before !== e.after)
       .map((e) => `${String(e.name)} ${score(e.before)} -> ${score(e.after)}`);
     const differences = ((example.differences as Obj[] | null) ?? []).map((d) => String(d.path));
     lines.push(
@@ -377,6 +416,21 @@ export function renderComparison(record: Obj): string {
         (changes.length ? `${outcome ? ',' : ':'} ${changes.join(', ')}` : '')
     );
     if (outcome?.error) lines.push(`      now: ${String(outcome.error).split('\n')[0]}`);
+    // Why a score moved or is missing, as Studio shows it: the judge's reason or the error, then and now.
+    for (const e of (example.evaluators as Obj[]) ?? []) {
+      const reasons = e.reasons as Obj | undefined;
+      if (!reasons || e.before === e.after) continue;
+      for (const side of ['before', 'after'] as const)
+        if (typeof reasons[side] === 'string')
+          lines.push(`      ${String(e.name)} ${side}: ${oneLine(reasons[side], 300)}`);
+    }
+    const broke = ((example.fields as Obj[]) ?? []).filter((f) => f.change === 'broke');
+    for (const f of broke.slice(0, MAX_DIFF_LINES))
+      lines.push(
+        `      ${f.path === '$' ? String(f.evaluator) : String(f.path)}: expected ${diffValue(f.expected)}, got ${diffValue(f.actual)}`
+      );
+    if (broke.length > MAX_DIFF_LINES)
+      lines.push(`      and ${broke.length - MAX_DIFF_LINES} more fields`);
     if (differences.length) lines.push(`      output differs at ${differences.join(', ')}`);
   }
   const onlyIn = (record.onlyIn as Obj) ?? {};
@@ -386,6 +440,27 @@ export function renderComparison(record: Obj): string {
       lines.push(`  only in ${String(record[side])} (${side}): ${names.join(', ')}`);
   }
   return `${lines.join('\n')}\n`;
+}
+
+/** Example names listed per field before the rest is left to `--json`. */
+const MAX_FIELD_EXAMPLES = 12;
+
+/** Which fields are wrong that were right before, and the other way round, with their examples. */
+function fieldLines(fields: Obj[]): string[] {
+  const label = (f: Obj) => `${String(f.field)} (${String(f.evaluator)})`;
+  const width = Math.max(0, ...fields.map((f) => label(f).length));
+  return (['broke', 'fixed'] as const).flatMap((change) => {
+    const rows = fields.filter((f) => (f[change] as string[]).length > 0);
+    if (!rows.length) return [];
+    return [
+      change === 'broke' ? '  fields wrong now, right before' : '  fields right now, wrong before',
+      ...rows.map((f) => {
+        const names = f[change] as string[];
+        const more = names.length - MAX_FIELD_EXAMPLES;
+        return `    ${label(f).padEnd(width)}  ${String(names.length).padStart(3)}: ${names.slice(0, MAX_FIELD_EXAMPLES).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+      }),
+    ];
+  });
 }
 
 /** Fields that differed, shown per evaluator before the rest is left to `--json`. */
@@ -411,6 +486,32 @@ function diffValue(value: unknown): string {
   return oneLine(JSON.stringify(value) ?? String(value), 120);
 }
 
+/** Fields with one pattern in most examples, shown before the rest is left to `--json`. */
+const MAX_SUSPICIONS = 5;
+
+function suspicionLines(view: Obj): string[] {
+  const suspicions = (view.suspicions as Obj[] | undefined) ?? [];
+  if (!suspicions.length) return [];
+  const rest = suspicions.length - MAX_SUSPICIONS;
+  return [
+    ...suspicions
+      .slice(0, MAX_SUSPICIONS)
+      .flatMap((s) => [
+        `  ! ${String(s.says)}`,
+        ...(s.samples as Obj[]).map(
+          (d) =>
+            `      ${String(d.example)} ${String(d.path)}: expected ${diffValue(d.expected)}, got ${diffValue(d.actual)}`
+        ),
+      ]),
+    ...(rest > 0
+      ? [
+          `    and ${rest} more field${rest === 1 ? '' : 's'} like this (eigenpal experiments get ${String(view.id)} --json)`,
+        ]
+      : []),
+    `    ${SUSPICION_REASON}`,
+  ];
+}
+
 export function renderExperiment(view: Obj): string {
   const lines = [
     // All ungraded: the first line says nothing was checked (F12), never "0 failed".
@@ -431,8 +532,9 @@ export function renderExperiment(view: Obj): string {
     : evaluatorAverages((view.examples as Obj[]) ?? []);
   if (averages.length)
     lines.push(
-      `  evaluators${view.shown === 'failed' ? ' (all examples)' : ''}: ${averages.map((e) => `${e.name} ${Math.round(e.score * 100)}%`).join(', ')}`
+      `  evaluators${view.shown === 'failed' ? ' (all examples)' : ''}: ${averages.map((e) => `${e.name} ${percentLabel(e.score)}`).join(', ')}`
     );
+  lines.push(...suspicionLines(view));
   if (view.shown === 'failed') {
     const shown = ((view.examples as Obj[]) ?? []).length;
     lines.push(
@@ -477,7 +579,7 @@ export function renderExperiment(view: Obj): string {
         const why = expectedFailureLine(ev.failure as Obj | undefined);
         // Each line names its example, so it reads on its own (a passed example's line has no mark).
         lines.push(
-          `      ${String(example.name)} ${String(ev.name)}: ${ev.error ? String(ev.error) : `score ${String(ev.score)}`}${why ? `: ${why}` : ''}${example.outcome === 'passed' ? ' (the pass rule still passed the example)' : ''}`
+          `      ${String(example.name)} ${String(ev.name)}: ${ev.error ? String(ev.error) : `score ${typeof ev.score === 'number' ? percentLabel(ev.score) : String(ev.score)}`}${why ? `: ${why}` : ''}${example.outcome === 'passed' ? ' (the pass rule still passed the example)' : ''}`
         );
         if (typeof ev.rationale === 'string')
           lines.push(`        reason: ${oneLine(ev.rationale, 300)}`);
@@ -493,6 +595,10 @@ export function renderExperiment(view: Obj): string {
             `        and ${differences.length - MAX_DIFF_LINES} more (eigenpal experiments get ${String(view.id)} --json)`
           );
       }
+    // What a judge did not see can matter most where it passed, so also there.
+    for (const ev of (example.evaluators as Obj[]) ?? [])
+      for (const warning of (ev.warnings as string[] | undefined) ?? [])
+        lines.push(`      ${String(example.name)} ${String(ev.name)}: warning: ${warning}`);
     // Extra output items an exact comparison accepted: arrays default to `items: 'at_least'`.
     for (const ev of (example.evaluators as Obj[]) ?? [])
       for (const extra of ((ev.allowedExtraItems as Obj[] | undefined) ?? []).slice(
@@ -576,7 +682,7 @@ async function compare(ctx: HandlerContext): Promise<void> {
   const client = resolved.client;
   const afterId = String(ctx.args.experiment);
   const beforeId = String(ctx.args.otherExperiment);
-  const threshold = typeof ctx.flags.threshold === 'number' ? ctx.flags.threshold : 0;
+  const threshold = typeof ctx.flags.threshold === 'number' ? ctx.flags.threshold : undefined;
   const outputs = ctx.flags.outputs === true;
   const [before, after, runsBefore, runsAfter] = await Promise.all([
     fetchEvalResults(client, beforeId),
@@ -599,11 +705,11 @@ async function compare(ctx: HandlerContext): Promise<void> {
   const record = compareExperiments({
     before: {
       id: beforeId,
-      runs: runsBefore,
+      ...runsBefore,
       results: before.results,
       outputs: outputRows?.before,
     },
-    after: { id: afterId, runs: runsAfter, results: after.results, outputs: outputRows?.after },
+    after: { id: afterId, ...runsAfter, results: after.results, outputs: outputRows?.after },
     threshold,
   });
   // Comparing nothing is no result: a regression gate must not pass on it.
@@ -619,6 +725,9 @@ async function compare(ctx: HandlerContext): Promise<void> {
   if (ctx.flags.exitCode === true && record.worse.length > 0) setExitCode(1);
   emit(record, (value) => renderComparison(value as Obj));
 }
+
+/** How long `cancel` waits for the runs it asked to stop. */
+const CANCEL_WAIT_MS = 30_000;
 
 async function cancel(ctx: HandlerContext): Promise<void> {
   const resolved = await resolveContext(ctx, { preferProject: true });
@@ -641,13 +750,20 @@ async function cancel(ctx: HandlerContext): Promise<void> {
   });
   if (!ok) return;
   await client.post(`${experimentPath(loaded.automationId, id)}/cancel`, {});
-  const after = experimentView(
-    (await client.get(experimentPath(loaded.automationId, id))) as Obj,
-    loaded.ctx
-  );
+  // Queued runs end with the request, a running one when its worker sees it, seconds later.
+  const { detail, timedOut } = await followExperiment(client, loaded, {
+    timeoutMs: CANCEL_WAIT_MS,
+    intervalMs: 1000,
+  });
+  const after = experimentView(detail, loaded.ctx);
+  const cancelled = Number(after.cancelled) > 0;
   emitChange(after, {
-    changed: true,
-    message: `Experiment ${id} is cancelled; runs already finished keep their results.`,
+    changed: cancelled || timedOut,
+    message: timedOut
+      ? `Experiment ${id} is being cancelled; its last runs are still ending. See it with \`eigenpal experiments get ${id}\`.`
+      : cancelled
+        ? `Experiment ${id} is cancelled; runs already finished keep their results.`
+        : `Experiment ${id} ended before the cancel reached it (${String(after.status)}). Its results stay.`,
     url: String(after.url),
   });
 }

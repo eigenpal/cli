@@ -104,4 +104,16 @@ describe('buildRunInput', () => {
     });
     expect(pair.input).toEqual({ claim: { receipt: { $file: join(parts, 'r2.pdf') } } });
   });
+
+  test('a folder given for a file is called a folder, not a file that does not exist', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'eigenpal-inputs-')));
+    dirs.push(root);
+    const order = [{ name: 'order', type: 'file' as const, required: true }];
+    expect(() => buildRunInput('intake', order, { input: [`order=${root}`] })).toThrow(
+      'is a folder'
+    );
+    expect(() => buildRunInput('intake', order, { input: [`order=${root}/no.pdf`] })).toThrow(
+      'does not exist'
+    );
+  });
 });

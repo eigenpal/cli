@@ -819,7 +819,7 @@ const [mode, bundlePath, resultPath, sha256, name] = process.argv.slice(2);
 const report = (value) => writeFile(resultPath, JSON.stringify(value));
 try {
   // Error stacks then name the author's file and line.
-  if (mode === 'agents') process.setSourceMapsEnabled?.(true);
+  if (mode === 'agents' || mode === 'project') process.setSourceMapsEnabled?.(true);
   const mod = await import(pathToFileURL(bundlePath).href);
   const wf = mod.default;
   if (mode === 'data') {
@@ -846,7 +846,7 @@ try {
       ? \`\${ACCESS_DENIED} (\${error.permission ?? 'access'}\${error.resource ? ': ' + error.resource : ''})\`
       : error instanceof Error ? error.message : String(error);
   const sourceToken = typeof error?.sourceToken === 'string' ? error.sourceToken : undefined;
-  await report({ ok: false, message, sourceToken });
+  await report({ ok: false, message, sourceToken, stack: String(error?.stack ?? '') });
 }
 process.exit(0);
 `;
@@ -921,7 +921,19 @@ type Evaluation =
       message: string;
       /** Text in workflow.ts where the problem is declared, when the compiler knows it. */
       sourceToken?: string;
+      /** The error's stack; it names the author's files when the bundle carries a source map. */
+      stack?: string;
     };
+
+/** A project bundle that threw while it was loaded, before anything says which file did. */
+export class ProjectLoadError extends WorkflowSourceError {
+  constructor(
+    message: string,
+    readonly loadStack: string
+  ) {
+    super(message);
+  }
+}
 
 /**
  * Evaluate a bundle outside this process, with no environment variables, so
@@ -1032,7 +1044,7 @@ export async function describeProjectBundle(
   options: CompileOptions = {}
 ): Promise<Record<string, unknown>> {
   const evaluated = await evaluateBundle(options, 'project', code);
-  if (!evaluated.ok) throw new WorkflowSourceError(evaluated.message);
+  if (!evaluated.ok) throw new ProjectLoadError(evaluated.message, evaluated.stack ?? '');
   return (evaluated.value ?? {}) as Record<string, unknown>;
 }
 

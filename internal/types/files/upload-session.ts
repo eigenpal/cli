@@ -23,6 +23,23 @@ export function isEphemeralPoolFilePurpose(purpose: string | null | undefined): 
   return isRunInputFilePurpose(purpose);
 }
 
+/** Starts the stored purpose of every review upload, see `isReviewUploadPurpose`. */
+export const REVIEW_UPLOAD_PURPOSE_PREFIX = 'review:';
+
+/** What one review upload may be used for: a review item, or the Anonymize window. */
+export function reviewUploadPurpose(use: { itemId: string } | 'anonymize'): string {
+  return REVIEW_UPLOAD_PURPOSE_PREFIX + (use === 'anonymize' ? use : `item:${use.itemId}`);
+}
+
+/**
+ * True for an upload a reviewer started without the right to upload files. Only that person may use it, only
+ * for what its purpose names, and it never becomes a file of the organization: every other reader and route
+ * must treat it as missing.
+ */
+export function isReviewUploadPurpose(purpose: string | null | undefined): boolean {
+  return purpose?.startsWith(REVIEW_UPLOAD_PURPOSE_PREFIX) ?? false;
+}
+
 /**
  * Lifecycle of a storage-direct reusable-file upload session.
  *

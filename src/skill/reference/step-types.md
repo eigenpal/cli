@@ -117,7 +117,7 @@ Pull structured data out of text with a model, at temperature 0 and a fixed seed
 | `instructions` | `string \| ProjectFile \| readonly (string \| ProjectFile)[]` | was `prompt`; Guidance the model always reads. Text, an imported text file of the project, or a list of both, joined in the order written (import style from './style.md'; instructions: ['Dates are day first.', style]). Markdown .md, text .txt or CSV .csv files; at most 200,000 characters in all. |
 | `model` | `string` | was `provider`; The model, as `provider/model`: an id that `eigenpal models list` shows (the models this installation offers), the same id as the workflow's `model`. Left out, the workflow's model, then the organization's default. |
 | `reasoningEffort` | `"none" \\| "minimal" \\| "low" \\| "medium" \\| "high" \\| "xhigh" \\| "max"` | Reasoning effort for models that support it. Omit to use the selected model's default. |
-| `maxInputTokens` | `integer` | Max input tokens. Truncates input text and logs a warning when exceeded. Omit for no limit. |
+| `maxInputTokens` | `integer` | Max input tokens. A longer text is cut at this limit, and the step keeps a warning that says how much of it the model read. Omit for no limit. |
 | `grounding` | `'auto' \| 'required' \| 'off'` | default `"auto"`; was `grounded`; Whether each field is traced back to the text (its source span and a confidence of high, medium or low), so that a review can show where a value came from and ask about the fields it could not find. "auto" (default): traced with the grounding model, or by plain text alignment when no grounding model is available. "required": the step fails when the grounding model cannot be found. "off": not traced. The grounding is kept with the step, not in its output. |
 | `groundingModel` | `string` | The model of the grounding pass, as `provider/model`. Default: the organization's default model. |
 | `groundingReasoningEffort` | `"none" \\| "minimal" \\| "low" \\| "medium" \\| "high" \\| "xhigh" \\| "max"` | Reasoning effort for models that support it. Omit to use the selected model's default. |
@@ -135,7 +135,7 @@ Pick one label for a text. Was `ai.classify`.
 | `instructions` | `string \| ProjectFile \| readonly (string \| ProjectFile)[]` | was `prompt`; Guidance the model always reads. Text, an imported text file of the project, or a list of both, joined in the order written (import style from './style.md'; instructions: ['Dates are day first.', style]). Markdown .md, text .txt or CSV .csv files; at most 200,000 characters in all. |
 | `model` | `string` | was `provider`; The model, as `provider/model`: an id that `eigenpal models list` shows (the models this installation offers), the same id as the workflow's `model`. Left out, the workflow's model, then the organization's default. |
 | `reasoningEffort` | `"none" \\| "minimal" \\| "low" \\| "medium" \\| "high" \\| "xhigh" \\| "max"` | Reasoning effort for models that support it. Omit to use the selected model's default. |
-| `maxInputTokens` | `integer` | Max input tokens. Truncates input text when exceeded. Omit for no limit. |
+| `maxInputTokens` | `integer` | Max input tokens. A longer text is cut at this limit, and the step keeps a warning that says how much of it the model read. Omit for no limit. |
 
 ### `ai.labelPages`: Label pages
 
@@ -231,7 +231,7 @@ Fill a Word or Excel File template of the project with data and store the result
 
 | Setting | Type | Notes |
 | --- | --- | --- |
-| `template` | `ProjectFile \| string` | **required**; The File template: a Word .docx or Excel .xlsx file of the project, imported (import offerLetter from './offer-letter.docx'; template: offerLetter). A run fills the file as its own build has it. Deprecated: an id of the old templates table ('tmpl_...'), which still runs until 1.3.0. |
+| `template` | `ProjectFile \| string` | **required**; The File template: a Word .docx or Excel .xlsx file of the project, imported (import offerLetter from './offer-letter.docx'; template: offerLetter). A run fills the file as its own build has it. Deprecated: an id of the old templates table ('tmpl_...'). It still runs; a later release will remove it. |
 | `data` | `object` | **required**; The values the template refers to, by placeholder name. Word (.docx, docxtemplater): {field} for a value; {#items}...{/items} repeats for each item of a list, with the item's fields inside ({#items}{name}{/items}); {#flag}...{/flag} shows when flag is set and {^flag}...{/flag} when it is not; an object's fields go inside its section ({#client}{name}{/client}), dotted names such as {client.name} are not read. Excel (.xlsx, xlsx-template): {field} or {client.name} in a cell for a value; {table:items.field} in a row repeats that row for each item of items. One pair of braces, as in Word. |
 | `filename` | `string` | was `outputFilename`; The name of the file it produces. |
 | `highlightNotFound` | `boolean` | default `true`; Highlight missing variables with red-colored text in the output document (DOCX only; ignored for XLSX) |

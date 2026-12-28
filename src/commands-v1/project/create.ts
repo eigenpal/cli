@@ -21,7 +21,7 @@ import {
   type HandlerContext,
 } from '../../kernel';
 import { ApiError, HtmlResponseError, isServerUnavailable, type ApiClient } from '../../lib/client';
-import { git, gitHead, gitText, gitTopLevel } from '../../lib/git';
+import { git, gitHead, gitStatus, gitText, gitTopLevel } from '../../lib/git';
 import { remoteRepositoryPath } from '../../lib/link';
 import { discoverAtRef } from '../../lib/local-automations';
 import { projectIdFromOrigin, projectRoot, writeProjectConnection } from '../../lib/project';
@@ -132,7 +132,7 @@ function repositoryOf(flag: string | undefined, origin: string | null): string {
   const path = origin ? remoteRepositoryPath(origin) : null;
   if (!path)
     throw new CliError('usage', 'No repository to create the project from.', {
-      hint: 'Run it in a clone of your GitHub or GitLab repository, or name the repository: eigenpal projects create <name> --repo owner/name.',
+      hint: 'Run it in a clone of your GitHub or GitLab repository, or name the repository: eigenpal projects create <name> --repo owner/name. Without a GitHub or GitLab repository, `eigenpal init <name>` creates the project on EigenPal Git.',
     });
   return path;
 }
@@ -300,10 +300,7 @@ export async function automationsAt(
   const commit = gitText(root, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]) || null;
   const ignored = committedIgnored(root, paths);
   if (ref !== 'HEAD') return { names, commit, leftOut: { files: 0, automations: [] }, ignored };
-  const status = git(root, ['status', '--porcelain', '-z', '--untracked-files=all', '--', '.']);
-  const files = status.ok
-    ? status.stdout.split('\0').filter((entry) => /^.. /.test(entry)).length
-    : 0;
+  const files = gitStatus(root).files.length;
   const committed = new Set(names);
   const working = files ? (await discoverRepo(root)).automations.map((a) => a.name) : [];
   return {
@@ -689,9 +686,9 @@ async function createProject(ctx: HandlerContext): Promise<void> {
   // The clone is linked, so every command in it acts on the new project.
   let linked: string | null = null;
   if (clone && root) {
-    const { connection } = await projectConnection(resolved, created);
+    const { connection, repository } = await projectConnection(resolved, created);
     await writeProjectConnection(root, connection);
-    if (gitLfsInstalled()) await setUpLinkedGit(resolved, clone, origin);
+    if (gitLfsInstalled()) await setUpLinkedGit(resolved, clone, origin, repository.remoteUrl);
     linked = relative(process.cwd(), root) || '.';
   }
   const url = studioUrl(resolved.baseUrl, created.slug, '');

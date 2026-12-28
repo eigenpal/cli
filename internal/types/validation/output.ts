@@ -1,5 +1,5 @@
-import type Ajv from 'ajv';
-import { getEigenpalAjv } from './ajv';
+import { _, Name, type default as Ajv, type KeywordCxt } from 'ajv';
+import { createEigenpalAjv, getEigenpalAjv } from './ajv';
 
 export interface ValidationResult {
   valid: boolean;
@@ -70,6 +70,8 @@ export function readableSchemaErrors(errors: readonly SchemaError[]): string[] {
         for (const type of declared) {
           if (typeof type === 'string' && type && !types.includes(type)) types.push(type);
         }
+      } else if (error.keyword === 'additionalProperties') {
+        other.push(`${label} must not have the field "${params.additionalProperty}".`);
       } else if (error.keyword !== 'anyOf' && error.keyword !== 'oneOf') {
         other.push(`${label} ${error.message ?? 'is not valid'}.`);
       }
@@ -93,12 +95,70 @@ export function readableSchemaErrors(errors: readonly SchemaError[]): string[] {
   return [...new Set(messages)];
 }
 
-/** `validateOutput` with `readableSchemaErrors`, for people who fix the value by hand. */
+const TEXT_RULES = ['format', 'pattern', 'minLength', 'maxLength', 'enum', 'const'];
+
+/** An instance whose rules for texts also take the texts of `accepted`. Types and all other rules stay. */
+function ajvAccepting(accepted: ReadonlySet<unknown>): Ajv {
+  const plain = createEigenpalAjv({ allErrors: false });
+  const ajv = createEigenpalAjv({ allErrors: false });
+  // How often a text of `accepted` broke a rule and passed all the same.
+  const excused = { count: 0 };
+  for (const keyword of TEXT_RULES) {
+    ajv.removeKeyword(keyword);
+    ajv.addKeyword({
+      keyword,
+      compile: (rule: unknown) => {
+        const check = plain.compile({ [keyword]: rule });
+        return (value: unknown) =>
+          (check(value) as boolean) || (accepted.has(value) && ++excused.count > 0);
+      },
+    });
+  }
+  // "Exactly one member fits" stays, but members that fit only because of an accepted text may be several.
+  ajv.removeKeyword('oneOf');
+  ajv.addKeyword({
+    keyword: 'oneOf',
+    schemaType: 'array',
+    trackErrors: true,
+    code(cxt: KeywordCxt) {
+      const { gen } = cxt;
+      const count = _`${gen.scopeValue('obj', { ref: excused })}.count`;
+      const fitting = gen.let('fitting', 0);
+      const unexcused = gen.let('unexcused', 0);
+      cxt.schema.forEach((_member: unknown, schemaProp: number) => {
+        const before = gen.const('before', count);
+        const fits = gen.name('fits');
+        const member = cxt.subschema({ keyword: 'oneOf', schemaProp, compositeRule: true }, fits);
+        gen.if(fits, () => {
+          gen.code(_`${fitting}++`);
+          gen.if(_`${before} === ${count}`, () => gen.code(_`${unexcused}++`));
+          cxt.mergeEvaluated(member, Name);
+        });
+      });
+      // The errors of the members that did not fit go when one did.
+      cxt.result(_`${fitting} > 0 && ${unexcused} < 2`, () => cxt.reset());
+    },
+  });
+  return ajv;
+}
+
+/**
+ * `validateOutput` with `readableSchemaErrors`, for people who fix the value by hand. `accepted`: texts that may
+ * break a rule for texts (a format, a length, a list of values).
+ */
 export function validateOutputReadable(
   output: unknown,
-  schema: Record<string, unknown>
+  schema: Record<string, unknown>,
+  accepted: readonly string[] = []
 ): ValidationResult {
-  const validate = getEigenpalAjv().compile(schema);
+  // Not the shared instance: a stored schema is a new object on each read, and one with an `$id` is refused there
+  // the second time.
+  const validate = createEigenpalAjv({ allErrors: true }).compile(schema);
   if (validate(output)) return { valid: true, errors: [] };
-  return { valid: false, errors: readableSchemaErrors(validate.errors ?? []) };
+  const errors = validate.errors ?? [];
+  if (accepted.length === 0) return { valid: false, errors: readableSchemaErrors(errors) };
+  const texts: ReadonlySet<unknown> = new Set(accepted);
+  if (ajvAccepting(texts).validate(schema, output)) return { valid: true, errors: [] };
+  const own = errors.filter((e) => !texts.has(e.data));
+  return { valid: false, errors: readableSchemaErrors(own.length ? own : errors) };
 }

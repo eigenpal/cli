@@ -6,11 +6,18 @@ import { getProcessEnv } from '../env';
 import {
   cliNeedsUpgrade,
   fetchServerVersion,
+  nodeWarning,
   upgradeCommand,
   versionWarning,
   WARNING_INTERVAL_MS,
   warningDue,
 } from './server-version';
+
+test('an older Node.js than the CLI needs is said', () => {
+  expect(nodeWarning('18.20.8')).toContain('needs Node.js 22');
+  expect(nodeWarning('22.0.0')).toBeNull();
+  expect(nodeWarning('24.1.0')).toBeNull();
+});
 
 describe('cliNeedsUpgrade', () => {
   test.each([

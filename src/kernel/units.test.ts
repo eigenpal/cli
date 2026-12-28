@@ -1,12 +1,12 @@
 /** Error mapping, pagination, values and sign-in resolution of the kernel. */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { allCommands } from '../commands-v1';
 import { getProcessEnv } from '../env';
 import { evalSignIn } from '../evals/sign-in';
-import { ApiError, HtmlResponseError } from '../lib/client';
+import { ApiClient, ApiError, HtmlResponseError } from '../lib/client';
 import { renderCompletion } from './completion';
 import { resolveContext } from './context';
 import { renderDocsPages } from './docs';
@@ -18,6 +18,8 @@ import {
   listFooter,
   namedList,
   newPipedClock,
+  printError,
+  renderTable,
   resetOutput,
   warning,
   withPipedWait,
@@ -38,6 +40,7 @@ describe('server errors map to the catalog', () => {
 
   const cases: Array<[number, unknown, string, number]> = [
     [401, { issues: [{ message: 'Invalid API key' }] }, 'key_rejected', 4],
+    [402, { code: 'insufficient_credits', message: 'No credits.' }, 'insufficient_credits', 1],
     [403, { error: 'Forbidden' }, 'forbidden', 4],
     [404, { error: 'Run not found' }, 'not_found', 5],
     [409, { issues: [{ message: 'Version changed' }], hint: 'Get it again.' }, 'conflict', 6],
@@ -59,6 +62,75 @@ describe('server errors map to the catalog', () => {
       expect(err.status).toBe(status);
       expect(err.hint.length).toBeGreaterThan(0);
     });
+
+  // The server answers an HTTP client (headers, `Authorization: Bearer`); a CLI user types commands.
+  test('a rate limit says how long to wait, not which header holds it', () => {
+    const body = {
+      code: 'rate_limited',
+      message: 'rate limit exceeded',
+      hint: 'Wait for the time in the Retry-After header, then try again.',
+    };
+    expect(toCliError(new ApiError(429, body, 42)).hint).toBe('Wait 42s, then retry.');
+    expect(toCliError(new ApiError(429, body)).hint).toBe('Wait a moment, then retry.');
+    // Waiting does not empty a full storage.
+    const full = { message: 'Storage is full.', hint: 'Delete unused files.' };
+    expect(toCliError(new ApiError(429, full)).hint).toBe('Delete unused files.');
+  });
+
+  test('a refused key names what to do in the CLI', () => {
+    const refused = () =>
+      toCliError(
+        new ApiError(401, {
+          code: 'unauthorized',
+          message: 'unauthorized',
+          hint: 'Send a valid API key as `Authorization: Bearer <key>`.',
+        })
+      );
+    const env = getProcessEnv();
+    const saved = env.EIGENPAL_API_KEY;
+    try {
+      delete env.EIGENPAL_API_KEY;
+      expect(refused()).toMatchObject({
+        message: 'The server refused the API key.',
+        hint: 'Run `eigenpal auth login` to save a new one (with `--base-url <server>` for a self-hosted EigenPal).',
+      });
+      // A saved sign-in does not help while the variable holds the refused key.
+      env.EIGENPAL_API_KEY = 'old';
+      expect(refused().hint).toContain('EIGENPAL_API_KEY');
+    } finally {
+      if (saved === undefined) delete env.EIGENPAL_API_KEY;
+      else env.EIGENPAL_API_KEY = saved;
+    }
+  });
+
+  test('an issue that repeats the message is not printed again under it', () => {
+    const written: string[] = [];
+    const write = spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    try {
+      resetOutput({ json: false });
+      const printed = (err: CliError) => {
+        written.length = 0;
+        printError(err);
+        return written.join('');
+      };
+      const print = (issues: unknown[]) =>
+        printed(toCliError(new ApiError(400, { message: 'Enter a number', issues })));
+      const root = { field: '<root>', message: 'Enter a number' };
+      expect(print([root])).not.toContain('<root>');
+      expect(print([{ field: 'limit', message: 'Enter a number' }])).toContain('limit');
+      expect(
+        printed(
+          toCliError(new ApiError(401, { issues: [{ field: '<root>', message: 'unauthorized' }] }))
+        )
+      ).not.toContain('<root>');
+      expect(print([root, { field: '<root>', message: 'And a unit' }])).toContain('And a unit');
+    } finally {
+      write.mockRestore();
+    }
+  });
 
   test('the 1.0 envelope keeps its code, message, hint, issues and request id', () => {
     const err = toCliError(
@@ -374,6 +446,37 @@ describe('sign-in resolution (CLI_SPEC 8.2)', () => {
     expect(evalConfig).toMatchObject({ baseUrl: 'https://dev.example.com', apiKey: keys.dev });
   });
 
+  test('a key in the environment for another server than the link: the hint is not to sign in, which changes nothing', async () => {
+    const root = join(home, 'finance-ops');
+    mkdirSync(join(root, '.eigenpal'), { recursive: true });
+    writeFileSync(join(root, 'eigenpal.config.ts'), 'export default {};\n');
+    writeFileSync(
+      join(root, '.eigenpal', 'project.json'),
+      JSON.stringify({
+        version: 1,
+        name: 'finance-ops',
+        baseUrl: 'https://dev.example.com',
+        gitRepositoryPath: 'projects/prj_1.git',
+        remoteUrl: 'https://dev.example.com/git/projects/prj_1.git',
+        project: { id: 'prj_1', slug: 'finance-ops' },
+      })
+    );
+    process.chdir(root);
+    env.EIGENPAL_API_KEY = key('env');
+    const next = ['export EIGENPAL_BASE_URL=https://dev.example.com'];
+    await expect(resolveContext({ global: global() })).rejects.toMatchObject({
+      code: 'wrong_server',
+      hint: expect.stringContaining('EIGENPAL_BASE_URL is not set'),
+      next,
+    });
+    // Followed literally, it works.
+    env.EIGENPAL_BASE_URL = 'https://dev.example.com';
+    expect(await resolveContext({ global: global() })).toMatchObject({
+      baseUrl: 'https://dev.example.com',
+      signInSource: 'env-key',
+    });
+  });
+
   test("a linked folder takes its own project's key, never the active profile's other project", async () => {
     const own = key('own');
     const other = key('other');
@@ -569,6 +672,86 @@ describe('long waits without a terminal', () => {
   });
 });
 
+describe('a server that does not answer', () => {
+  /** One read of a server that answers only when told, with the clock moved `seconds` on. */
+  const read = async (
+    state: Parameters<typeof resetOutput>[0],
+    seconds: number,
+    around: <T>(work: Promise<T>) => Promise<T> = (work) => work,
+    request = (client: ApiClient) => client.get('/v1/auth/check')
+  ) => {
+    let answer = () => {};
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => new Promise((done) => (answer = () => done(Response.json({ ok: true })))),
+    });
+    const lines: string[] = [];
+    const write = process.stderr.write;
+    resetOutput(state);
+    process.stderr.write = ((chunk: string) => (lines.push(String(chunk)), true)) as never;
+    jest.useFakeTimers();
+    try {
+      const client = new ApiClient({ baseUrl: server.url.origin, apiKey: 'test' });
+      const reading = around(request(client));
+      while (server.pendingRequests === 0) await new Promise((done) => setImmediate(done));
+      jest.advanceTimersByTime(seconds * 1000);
+      answer();
+      expect(await reading).toEqual({ ok: true });
+      // Nothing runs on after the answer.
+      const said = lines.length;
+      jest.advanceTimersByTime(120_000);
+      expect(lines.length).toBe(said);
+    } finally {
+      jest.useRealTimers();
+      process.stderr.write = write;
+      resetOutput({});
+      await server.stop(true);
+    }
+    return lines.map((line) => line.replace(server.url.origin, '<server>'));
+  };
+
+  test('is named after 10s and every 30s, with the way to stop', async () => {
+    expect(await read({ json: true }, 9)).toEqual([]);
+    expect(await read({ json: true }, 45)).toEqual([
+      'waiting: no answer yet from <server> after 10s (Ctrl+C stops waiting)\n',
+      'waiting: no answer yet from <server> after 40s (Ctrl+C stops waiting)\n',
+    ]);
+  });
+
+  test('on a terminal in the updating line, cleared by the answer; with -q not at all', async () => {
+    const tty = await read({ stderrIsTTY: true }, 11);
+    expect(tty.join('')).toContain('no answer yet from <server> after 11s (Ctrl+C stops waiting)');
+    expect(tty.join('')).not.toContain('waiting:');
+    expect(tty.at(-1)).toBe('\r\x1b[2K');
+    expect(await read({ json: true, quiet: true }, 45)).toEqual([]);
+  });
+
+  test('a file that is still being sent is not called a server without an answer', async () => {
+    const send = (client: ApiClient) => client.putBytes('/v1/files/uploads/up_1', Buffer.from('x'));
+    expect(await read({ json: true }, 11, undefined, send)).toEqual([
+      'waiting: sending a file to <server>, not confirmed yet after 10s (Ctrl+C stops)\n',
+    ]);
+  });
+
+  test('the line fits a narrow terminal, so no row stays behind', async () => {
+    const columns = process.stderr.columns;
+    process.stderr.columns = 40;
+    try {
+      const [line] = await read({ stderrIsTTY: true }, 10);
+      expect(Bun.stringWidth(line!)).toBe(39);
+    } finally {
+      process.stderr.columns = columns;
+    }
+  });
+
+  test('a wait that reports itself is not said twice', async () => {
+    const wait = <T>(work: Promise<T>) => withPipedWait(work, () => 'building the draft');
+    expect(await read({ json: true }, 11, wait)).toEqual(['waiting: building the draft\n']);
+    expect(await read({ stderrIsTTY: true }, 11, wait)).toEqual([]);
+  });
+});
+
 describe('a rate limit during a wait', () => {
   const waitThrough = async (polls: Array<string | Error>, timeoutMs = 600_000) => {
     let now = 0;
@@ -664,4 +847,16 @@ describe('piped output keeps its warnings', () => {
     });
     expect(content).toContain('The docs bundle is old.');
   });
+});
+
+test('a value with line breaks stays on the line of its row', () => {
+  const table = renderTable(
+    [{ id: 'exec_a', error: 'Timed out.\r\nTry again.' }],
+    [
+      { key: 'id', header: 'RUN' },
+      { key: 'error', header: 'ERROR' },
+    ]
+  );
+  expect(table.split('\n')).toHaveLength(2);
+  expect(table).toContain('Timed out. Try again.');
 });

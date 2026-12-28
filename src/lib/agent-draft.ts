@@ -9,6 +9,8 @@
  */
 import { DRAFT_REF_PREFIX } from '@eigenpal/types';
 import { createHash, randomUUID } from 'node:crypto';
+import { CliError } from '../kernel/errors';
+import { sayingWhenUnanswered } from '../kernel/output';
 import { ApiClient } from './client';
 import type { CliConfig } from './config';
 import {
@@ -19,11 +21,12 @@ import {
   type SnapshotOptions,
 } from './deploy-git';
 import { describeUrl, fetchNamingUrl } from './format-error';
-import { gitMust } from './git';
+import { gitMust, shownPaths } from './git';
 import {
   assertReachableGitRemote,
   gitBootstrapAuthEnv,
   resolveGitAuthorIdentity,
+  sourceRepositoryFromRemoteUrl,
 } from './source-git';
 
 // Independent watchers and eval preparation must never update the same ref.
@@ -80,7 +83,7 @@ export function snapshotWorkingTreeWithTree(
   const secrets = secretsInSnapshot(root, DRAFT_SNAPSHOT);
   if (secrets.length > 0)
     throw new AgentDraftError(
-      `Not uploading a draft: ${secrets.join(', ')} look${secrets.length === 1 ? 's' : ''} like credentials. Add ${secrets.length === 1 ? 'it' : 'them'} to .gitignore (or move ${secrets.length === 1 ? 'it' : 'them'} out of the project) and keep credentials in EigenPal variables (\`eigenpal variables set NAME --secret\`).`
+      `Not uploading a draft: ${shownPaths(secrets).join(', ')} look${secrets.length === 1 ? 's' : ''} like credentials. Add ${secrets.length === 1 ? 'it' : 'them'} to .gitignore (or move ${secrets.length === 1 ? 'it' : 'them'} out of the project) and keep credentials in EigenPal variables (\`eigenpal variables set NAME --secret\`).`
     );
   let tree: string;
   try {
@@ -145,16 +148,30 @@ export async function uploadAgentDraft(
     throw new AgentDraftError('The instance has no source repository configured.');
   const remoteUrl = repository.remoteUrl;
   assertReachableGitRemote(remoteUrl, config.baseUrl);
+  // The API key goes only to EigenPal Git. A Helm install runs none and answers with the project's own
+  // repository, whose Git host must never see the key.
+  const eigenpalGit = sourceRepositoryFromRemoteUrl(remoteUrl);
+  if (!eigenpalGit)
+    throw new CliError(
+      'conflict',
+      'This EigenPal installation has no EigenPal Git, where local source is uploaded as a draft (Helm installs do not include it). Push a branch instead: EigenPal builds a preview of it.',
+      {
+        hint: 'Run the preview with `eigenpal run <automation>@<branch>`, or what is live with `eigenpal run <automation>@live`.',
+        next: ['git push', 'eigenpal status'],
+      }
+    );
   if (!previous) {
     const initUrl = new URL(remoteUrl);
-    const match = initUrl.pathname.match(/^(.*)\/projects\/([^/]+)\.git$/);
-    if (!match)
-      throw new AgentDraftError('The instance returned an invalid source repository URL.');
-    initUrl.pathname = `${match[1]}/init/orgs/${match[2]}`;
-    const initialized = await fetchNamingUrl(initUrl, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${config.apiKey}` },
-    });
+    initUrl.pathname = initUrl.pathname.replace(
+      /\/projects\/[^/]+$/,
+      `/init/orgs/${eigenpalGit.gitRepositoryPath}`
+    );
+    const initialized = await sayingWhenUnanswered(initUrl, null, () =>
+      fetchNamingUrl(initUrl, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${config.apiKey}` },
+      })
+    );
     await initialized.body?.cancel();
     if (!initialized.ok)
       throw new AgentDraftError(

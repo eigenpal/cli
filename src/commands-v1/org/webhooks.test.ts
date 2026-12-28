@@ -31,6 +31,7 @@ const NONE = {
 };
 
 let server: FakeServer;
+const posted = () => server.calls.filter((c) => c.method === 'POST').map((c) => c.body);
 afterEach(() => server?.close());
 
 describe('webhooks get', () => {
@@ -144,12 +145,13 @@ describe('webhooks rotate', () => {
     server = fakeServer({
       ...LIST,
       'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => ({ ...NONE, bearer: true }),
+      'POST /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => ({ kind: 'bearer' }),
     });
     const r = await server.run(['webhooks', 'rotate', 'slack-events', '--kind', 'bearer'], {
       env: PROJECT,
     });
     expect(r.exitCode).toBe(2);
-    expect(server.calls.some((c) => c.method === 'POST')).toBe(false);
+    expect(posted()).toEqual([{ kind: 'bearer', dryRun: true }]);
   });
 
   test('--dry-run creates nothing when there is no credential yet', async () => {
@@ -170,7 +172,46 @@ describe('webhooks rotate', () => {
         kind: 'bearer',
       },
     });
-    expect(server.calls.some((c) => c.method === 'POST')).toBe(false);
+    expect(posted()).toEqual([{ kind: 'bearer', dryRun: true }]);
+  });
+
+  test('what the server would refuse is refused before a plan is shown', async () => {
+    for (const [status, args] of [
+      [NONE, ['--dry-run']],
+      [{ ...NONE, url: true }, []],
+    ] as const) {
+      server?.close();
+      server = fakeServer({
+        ...LIST,
+        'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => status,
+        'POST /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () =>
+          Response.json(
+            { code: 'webhook_credential_not_accepted', message: 'It lists "bearer".', issues: [] },
+            { status: 409 }
+          ),
+      });
+      const r = await server.run(['webhooks', 'rotate', 'slack-events', ...args], { env: PROJECT });
+      expect(r.exitCode).toBe(6);
+      expect(r.stdout + r.stderr).toContain('It lists');
+      expect(posted()).toEqual([{ kind: 'url', dryRun: true }]);
+    }
+  });
+
+  test('a server that does not know dryRun refuses the field: the plan is shown as before', async () => {
+    server = fakeServer({
+      ...LIST,
+      'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => NONE,
+      'POST /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () =>
+        Response.json(
+          { code: 'invalid_request', message: 'Unrecognized key: "dryRun"', issues: [] },
+          { status: 400 }
+        ),
+    });
+    const r = await server.run(['webhooks', 'rotate', 'slack-events', '--dry-run'], {
+      env: PROJECT,
+    });
+    expect(r.exitCode).toBe(0);
+    expect(r.json()).toMatchObject({ applied: false });
   });
 
   test('Twilio without a public base URL: the server refusal is shown with exit 6', async () => {
@@ -203,6 +244,23 @@ describe('webhooks rotate', () => {
     expect(r.stdout + r.stderr).toContain('--kind bearer');
     expect(r.stdout + r.stderr).not.toContain('public base URL');
   });
+});
+
+test('rotate of an automation without a webhook trigger: exit 6, and the hint fits', async () => {
+  server = fakeServer({
+    ...LIST,
+    'GET /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () => NONE,
+    'POST /v1/automations/wf_1xxxxxxxxxxxxxxxxxxxx/webhook': () =>
+      Response.json(
+        { code: 'webhook_trigger_missing', message: 'No webhook trigger.', issues: [] },
+        { status: 409 }
+      ),
+  });
+  const r = await server.run(['webhooks', 'rotate', 'slack-events'], { env: PROJECT });
+  expect(r.exitCode).toBe(6);
+  expect(r.stdout + r.stderr).toContain('No webhook trigger.');
+  expect(r.stdout + r.stderr).toContain('Nothing was created');
+  expect(r.stdout + r.stderr).not.toContain('public base URL');
 });
 
 describe('webhooks revoke', () => {

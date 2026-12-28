@@ -26,7 +26,7 @@ eigenpal rollback [version]
 
 ```text
 eigenpal automations list
-eigenpal automations get <automation>[@live]
+eigenpal automations get [<project>/]<automation>[@live]
 eigenpal runs list
 eigenpal runs get <run>
 eigenpal runs logs <run>

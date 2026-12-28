@@ -50,7 +50,11 @@ const repo: RepoContext = {
 };
 
 /** A workspace whose sources the test edits; fakes stand in for the platform. */
-function harness(agentExists = true) {
+function harness(
+  agentExists = true,
+  /** What is live as `notes` is a workflow: the ids the server answers for the draft's agents. */
+  overWorkflow?: Record<string, string>
+) {
   const registrations: unknown[] = [];
   const source: Record<string, string> = { triage: 't1', intake: 'i1', notes: 'n1' };
   const broken = new Set<string>();
@@ -67,13 +71,14 @@ function harness(agentExists = true) {
       get: async (path) => {
         expect(path).toBe('/v1/automations/notes');
         if (!agentExists) throw new ApiError(404, { error: 'Not found' });
+        if (overWorkflow) return { id: 'wf_notes', kind: 'workflow' };
         return { id: 'agent_notes' };
       },
       post: async (path, body) => {
         expect(path).toBe('/api/agent-drafts');
         registrations.push(body);
         agentExists = true;
-        return {};
+        return overWorkflow ? { agentIds: overWorkflow } : {};
       },
     },
     now: () => new Date('2026-11-04T00:00:00Z'),
@@ -169,6 +174,29 @@ describe('dev session', () => {
     const built = await existing.session.build(repo);
     expect(built.automations.find((a) => a.name === 'notes')?.error).toBeNull();
     expect(existing.registrations).toEqual([]);
+  });
+
+  test('an agent that replaces a live workflow of its name is registered once and runs by its own id', async () => {
+    const h = harness(true, { notes: 'agent_notes' });
+    await h.session.build(repo);
+    h.source.notes = 'n2';
+    const { automations } = await h.session.build(repo, ['agents/notes/agent.ts']);
+    expect(automations.find((a) => a.name === 'notes')).toMatchObject({
+      target: `agent_notes@${'n2'.padEnd(40, '0')}`,
+      error: null,
+    });
+    expect(h.registrations).toHaveLength(1);
+  });
+
+  test('an agent the server does not register says so and stops no other automation', async () => {
+    const { automations } = await harness(true, {}).session.build(repo);
+    const notes = automations.find((a) => a.name === 'notes')!;
+    expect(notes.target).toBeNull();
+    expect(notes.error).toContain('did not register it');
+    expect(automations.find((a) => a.name === 'triage')).toMatchObject({
+      target: expect.stringContaining('wf_triage@'),
+      error: null,
+    });
   });
 
   test('a broken agent edit preserves the last good agent and dependent workflow drafts', async () => {

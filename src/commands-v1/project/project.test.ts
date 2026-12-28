@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fakeServer, runInProcess } from '../../kernel/testing';
 import { layoutError } from '../runs/lib/start';
 import { exampleRun, toInputs } from './automations';
@@ -110,6 +110,24 @@ function writeAgent(root: string, definition: string): string {
 const signedOut = { EIGENPAL_API_KEY: undefined, EIGENPAL_BASE_URL: undefined };
 
 describe('eigenpal check', () => {
+  test('a named check fails when another workflow keeps the project from building', async () => {
+    const { root } = project();
+    mkdirSync(join(root, 'payments/orders'), { recursive: true });
+    writeFileSync(
+      join(root, 'payments/orders/workflow.ts'),
+      `import { createWorkflow } from '@eigenpal/automations';\nimport { z } from 'zod';\nexport default createWorkflow({ triggers: { webhook: { filter: { status: 'paid' } } }, inputSchema: z.object({}) }).output(() => ({ done: true }));\n`
+    );
+    const named = await runInProcess(['check', 'payment-review'], { cwd: root, env: signedOut });
+    expect(named.exitCode).toBe(1);
+    expect(named.json<{ diagnostics: unknown[] }>().diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'bundle',
+        file: 'payments/orders/workflow.ts',
+        automation: 'orders',
+      }),
+    ]);
+  });
+
   test('a clean project passes; a type error is exit 1 with the diagnostic', async () => {
     const { root } = project();
     const ok = await runInProcess(['check'], { cwd: root, env: signedOut });
@@ -236,6 +254,30 @@ describe('eigenpal check', () => {
     ]);
   });
 
+  test('says to install TypeScript only when it is missing', async () => {
+    const { root } = project();
+    const typescript = async () =>
+      (await runInProcess(['check'], { cwd: root, env: signedOut })).json<{
+        diagnostics: Array<{ code: string; message: string; hint: string; next: string[] }>;
+      }>().diagnostics;
+
+    // TypeScript runs, and refuses the project's own configuration.
+    writeFileSync(join(root, 'tsconfig.json'), '{ "include": ["nothing-here"] }\n');
+    const [refused] = await typescript();
+    expect(refused).toMatchObject({ code: 'typescript', next: [] });
+    expect(refused!.message).toContain('TS18003');
+    expect(refused!.hint).toContain('TypeScript is installed');
+    expect(refused!.hint).not.toContain('npm install');
+
+    writeFileSync(join(root, 'package.json'), '{ "name": "finance-ops", "type": "module" }\n');
+    const [missing] = await typescript();
+    expect(missing).toMatchObject({
+      code: 'typescript',
+      next: ['npm install --save-dev typescript'],
+    });
+    expect(missing!.hint).toContain('Add TypeScript to the project');
+  });
+
   test('connected checks use compiled steps, document kinds, agent review queues and queue definitions', async () => {
     const { root } = project();
     const queue = 'payments/payment-review/checks';
@@ -261,7 +303,7 @@ export default createWorkflow({ inputSchema: z.object({ files: z.array(file()) }
       join(root, queue, 'queue.ts'),
       "import { createQueue } from '@eigenpal/automations';\nexport default createQueue({});\n"
     );
-    writeAgent(root, "createAgent({ reviewQueue: 'checks' })");
+    writeAgent(root, "createAgent({ instructions: 'Review.', reviewQueue: 'checks' })");
     const modules = ['workflows', 'agents'];
     const server = fakeServer({
       'GET /v1/auth/check': () => ({ project: { id: 'prj_1', slug: 'finance' }, modules }),
@@ -311,6 +353,36 @@ export default createWorkflow({ inputSchema: z.object({ files: z.array(file()) }
       await server.close();
     }
   });
+
+  test('an agent without instructions is an error, unless it has a file system', async () => {
+    const { root } = project();
+    const agent = writeAgent(root, 'createAgent({})');
+    const agentMd = agent.replace(/agent\.ts$/, 'AGENT.md');
+    const check = async () => {
+      const run = await runInProcess(['check'], { cwd: root, env: signedOut });
+      const { diagnostics } = run.json<{ diagnostics: Array<{ code: string }> }>();
+      return [run.exitCode, ...diagnostics];
+    };
+    const refused = [
+      1,
+      expect.objectContaining({
+        code: 'agent_no_instructions',
+        severity: 'error',
+        file: relative(root, agent),
+        message: expect.stringContaining(relative(root, agentMd)),
+      }),
+    ];
+    expect(await check()).toEqual(refused);
+    writeFileSync(agentMd, ' \n');
+    expect(await check()).toEqual(refused);
+    writeFileSync(agentMd, 'Review the contract.\n');
+    expect(await check()).toEqual([0]);
+    rmSync(agentMd);
+    writeAgent(root, "createAgent({ instructions: 'Review.' })");
+    expect(await check()).toEqual([0]);
+    writeAgent(root, 'createAgent({}).withFilesystem()');
+    expect(await check()).toEqual([0]);
+  }, 60_000);
 
   test('an agent the project does not have is an error by name, and by id once the server is asked', async () => {
     const { root } = project();
@@ -371,7 +443,7 @@ export default createWorkflow({ inputSchema: z.object({}) })
       agent = own;
       expect(await check('--connected')).toEqual(error(none));
       agent = { ...own, name: 'contract-reviewer', project: { id: 'prj_2', slug: 'legal' } };
-      writeAgent(root, 'createAgent({})');
+      writeAgent(root, "createAgent({ instructions: 'Review.' })");
       expect(await check('--connected')).toEqual(error('contract-reviewer of the project legal'));
       agent = { status: 404, body: {} };
       expect(await check('--connected')).toEqual(error('neither in this repository nor on'));
@@ -398,6 +470,68 @@ export default createWorkflow({ inputSchema: z.object({}) })
         expect([run.exitCode, run.json<Found>().diagnostics]).toEqual([0, []]);
       } finally {
         await prod.stop(true);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('a workflow of another project you may not run is a warning, in the words of a missing one', async () => {
+    const { root } = project();
+    writeFileSync(
+      join(root, 'payments/payment-review/workflow.ts'),
+      `import { createWorkflow } from '@eigenpal/automations';
+import { z } from 'zod';
+export default createWorkflow({ inputSchema: z.object({}) })
+  .invoke({ id: 'post', workflow: 'billing/post@1.2.0', mode: 'child', input: () => ({}) })
+  .output(() => ({ ok: true }));
+`
+    );
+    let post: unknown;
+    const server = fakeServer({
+      'GET /v1/auth/check': () => ({ modules: ['workflows', 'agents'] }),
+      'GET /v1/variables': () => ({ data: [] }),
+      'GET /v1/automations/post': () => post,
+    });
+    const check = async (...flags: string[]) => {
+      const run = await server.run(['check', ...flags], { cwd: root });
+      const { diagnostics } = run.json<{ diagnostics: Array<Record<string, unknown>> }>();
+      return [run.exitCode, ...diagnostics.map((d) => [d.severity, d.code, d.message])];
+    };
+    const warning = [
+      0,
+      [
+        'warning',
+        'invoke_target_not_runnable',
+        'post invokes billing/post, which does not exist or which you may not run. A run you start fails at this step. (post)',
+      ],
+    ];
+    try {
+      link(root, server.url);
+      expect(await check()).toEqual([0]);
+      expect(server.callsTo('GET', '/v1/automations/post')).toHaveLength(0);
+      post = { status: 404, body: {} };
+      expect(await check('--connected')).toEqual(warning);
+      expect(server.callsTo('GET', '/v1/automations/post')[0]!.query).toEqual({
+        project: 'billing',
+      });
+      for (const found of [
+        { myAccess: 'viewer' },
+        { myAccess: 'runner', kind: 'agent' },
+        { myAccess: 'runner', status: 'archived' },
+      ]) {
+        post = { name: 'post', ...found };
+        expect(await check('--connected')).toEqual(warning);
+      }
+      // A server that cannot answer is no reason to fail the check.
+      post = { status: 400, body: { error: { message: 'Try later' } } };
+      expect(await check('--connected')).toEqual([
+        0,
+        ['warning', 'invoke_target_unchecked', expect.stringContaining('could not be checked')],
+      ]);
+      for (const myAccess of ['runner', 'manager', null]) {
+        post = { name: 'post', myAccess };
+        expect(await check('--connected')).toEqual([0]);
       }
     } finally {
       await server.close();
@@ -653,6 +787,29 @@ export default createWorkflow({ inputSchema: z.object({}) })
   // Studio hid it: check compiles every resource as the build does and reports a broken one.
   // An imported file is stored with the build: over 5 MB it is an error where it is imported, as the server
   // build refuses it; a file nobody imports is never stored or checked.
+  test('a named check fails while another workflow does not load: nothing of the project was compiled', async () => {
+    const { root } = project();
+    mkdirSync(join(root, 'payments/broken'), { recursive: true });
+    writeFileSync(
+      join(root, 'payments/broken/workflow.ts'),
+      WORKFLOW.replace(
+        'export default',
+        "if (Payment) throw new Error('no rates');\nexport default"
+      )
+    );
+    const r = await runInProcess(['check', 'payment-review'], { cwd: root, env: signedOut });
+    expect(r.exitCode, r.stdout).toBe(1);
+    expect(r.json<{ diagnostics: unknown[] }>().diagnostics).toEqual([
+      expect.objectContaining({
+        code: 'bundle',
+        automation: 'broken',
+        file: 'payments/broken/workflow.ts',
+        line: 7,
+        message: 'no rates',
+      }),
+    ]);
+  });
+
   test('an imported file over the 5 MB limit is an error; a large file nobody imports is not', async () => {
     const { root } = project();
     const dir = join(root, 'payments/payment-review');
@@ -776,7 +933,7 @@ export default createWorkflow({ inputSchema: z.object({}) })
     expect(named.exitCode).toBe(5);
     expect(named.stdout).toContain('verification queue');
 
-    writeAgent(root, "createAgent({ reviewQueue: 'invoice-check' })");
+    writeAgent(root, "createAgent({ instructions: 'Review.', reviewQueue: 'invoice-check' })");
     const bad = await runInProcess(['check'], { cwd: root, env: signedOut });
     expect(bad.exitCode).toBe(1);
     expect(bad.json<{ diagnostics: unknown[] }>().diagnostics).toContainEqual(
@@ -1393,6 +1550,135 @@ describe('eigenpal automations', () => {
     expect(human.stdout).toContain('run this in a clone');
   });
 
+  describe('get <project>/<automation>', () => {
+    /** Two projects with a payment-review each (loans' in the folder "eu"); `key`: the project the key is bound to. */
+    function twoProjects(key: string | null = null, folderHidden = false) {
+      const asked: string[] = [];
+      const s = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch(request): Response {
+          const url = new URL(request.url);
+          const project = url.searchParams.get('project') ?? '';
+          asked.push(`${url.pathname.replace(/^.*\/v1/, '')} ${project}`.trim());
+          if (url.pathname.endsWith('/v1/auth/check'))
+            return Response.json({
+              ok: true,
+              keyId: 'key_1',
+              organizationSlug: 'finance',
+              project: key ? { id: key, slug: key } : null,
+            });
+          if (url.pathname.endsWith('/v1/projects'))
+            return Response.json({
+              data: ['finance-ops', 'loans'].map((slug) => ({ id: `prj_${slug}`, slug })),
+            });
+          if (url.pathname.endsWith('/v1/variables'))
+            return Response.json({ data: [{ name: 'SAP_URL', scope: 'project' }] });
+          if (url.pathname.endsWith('/evaluators')) return Response.json({ evaluation: null });
+          if (url.pathname.endsWith('/v1/automations/payment-review')) {
+            if (key && project && project !== key)
+              return Response.json({ code: 'project_key_out_of_scope' }, { status: 403 });
+            const folder = { loans: 'eu', 'finance-ops': 'payments', prj_1: 'payments' }[
+              project || (key ?? '')
+            ];
+            if (folder)
+              return Response.json({
+                id: 'wf_1xxxxxxxxxxxxxxxxxxxx',
+                kind: 'workflow',
+                name: 'payment-review',
+                description: `In ${folder}`,
+                status: 'active',
+                variables: ['SAP_URL'],
+                settings: {
+                  file: folderHidden ? 'workflow.ts' : `${folder}/payment-review/workflow.ts`,
+                },
+              });
+          }
+          return Response.json({ message: 'Not found.' }, { status: 404 });
+        },
+      });
+      servers.push(s);
+      const env = { EIGENPAL_API_KEY: KEY, EIGENPAL_BASE_URL: s.url.origin };
+      const get = (cwd: string, ...args: string[]) =>
+        runInProcess(['automations', 'get', ...args], { cwd, env });
+      return { s, asked, get };
+    }
+    const empty = () => {
+      const cwd = mkdtempSync(join(tmpdir(), 'eigenpal-p-prefix-'));
+      dirs.push(cwd);
+      return cwd;
+    };
+
+    test('outside a clone it names the project, as run does', async () => {
+      const { s, asked, get } = twoProjects();
+      for (const name of ['loans/payment-review', 'loans/payment-review@live']) {
+        const r = await get(empty(), name);
+        expect(r.exitCode, r.stderr).toBe(0);
+        expect(r.json()).toMatchObject({
+          name: 'payment-review',
+          description: 'In eu',
+          variables: [{ name: 'SAP_URL', defined: true, scope: 'project' }],
+          example: 'eigenpal run loans/payment-review@live',
+          url: `${s.url.origin}/loans/automations/payment-review`,
+        });
+      }
+      expect(asked).toContain('/variables loans');
+    });
+
+    test('in a clone, a path of this folder wins and another project is what is live there', async () => {
+      const { s, get } = twoProjects();
+      const { root } = project();
+      link(root, s.url.origin);
+      expect((await get(root, 'payments/payment-review')).json()).toMatchObject({
+        source: 'local',
+      });
+      const other = (await get(root, 'loans/payment-review')).json<{ note: string }>();
+      expect(other).toMatchObject({ source: 'live', description: 'In eu' });
+      expect(other.note).toContain('work in a clone of loans');
+      // The project of this folder, by its own name: what is live, never "another project".
+      const own = (await get(root, 'finance-ops/payment-review')).json<{ note: string }>();
+      expect(own).toMatchObject({ source: 'live', description: 'In payments' });
+      expect(own.note).not.toContain('another project');
+      // Neither a path here nor a project: this folder's automations are what helps.
+      const none = await get(root, 'nothing/payment-review');
+      expect(none.exitCode).toBe(5);
+      expect(none.stdout + none.stderr).toContain(
+        'in this project, and none is live in a project nothing'
+      );
+      expect(none.stdout + none.stderr).toContain('Its automations are: payment-review');
+    });
+
+    test('an id is read in the project it is given with', async () => {
+      const { asked, get } = twoProjects();
+      const r = await get(empty(), 'loans/wf_2xxxxxxxxxxxxxxxxxxxx');
+      expect(r.exitCode).toBe(5);
+      expect(asked).toContain('/automations/wf_2xxxxxxxxxxxxxxxxxxxx loans');
+    });
+
+    test('a file without its folder does not rule a path out', async () => {
+      const r = await twoProjects('loans', true).get(empty(), 'eu/payment-review');
+      expect(r.exitCode, r.stderr).toBe(0);
+      expect(r.json()).toMatchObject({ description: 'In eu' });
+    });
+
+    test('a folder path still finds the automation of the project in use, and only there', async () => {
+      const bound = twoProjects('loans');
+      const r = await bound.get(empty(), 'eu/payment-review');
+      expect(r.exitCode, r.stderr).toBe(0);
+      expect(r.json()).toMatchObject({ description: 'In eu' });
+      // Another project's automation is not answered with this project's of the same name.
+      const wrong = await bound.get(empty(), 'finance-ops/payment-review');
+      expect(wrong.exitCode).not.toBe(0);
+
+      const { get } = twoProjects();
+      const flagged = await get(empty(), 'payments/payment-review', '--project', 'finance-ops');
+      expect(flagged.json()).toMatchObject({ description: 'In payments' });
+      const missing = await get(empty(), 'nothing/payment-review');
+      expect(missing.exitCode).toBe(5);
+      expect(missing.stdout + missing.stderr).toContain('in project nothing');
+    });
+  });
+
   test('get of a local agent shows what its source declares, without asking the server to compile it', async () => {
     const { root } = project();
     writeAgent(
@@ -1787,6 +2073,25 @@ describe('eigenpal status', () => {
     expect(await hintFor('eigenpal')).toContain("on EigenPal's side");
     expect(await hintFor('eigenpal')).not.toContain('eigenpal check');
     expect(await hintFor('other')).toContain('Your source is not the cause');
+    // A repository EigenPal can no longer read is no build error: checking the source finds nothing.
+    const unread = server([], {
+      current: null,
+      live: {
+        ...failed,
+        build: build('bld_live', 'c'.repeat(40), 'succeeded'),
+        live: true,
+        problem: 'EigenPal can no longer read acme/finance: the Git host refused the token (401).',
+      },
+    });
+    const access = (
+      await runInProcess(['status', '--project', 'prj_1'], { cwd: root, env: env(unread) })
+    ).json<{ live: unknown; problems: Array<{ code: string; message: string; hint: string }> }>();
+    expect(access.live).toMatchObject({ commit: 'ccccccc' });
+    expect(access.problems.map((p) => p.code)).not.toContain('build_failed');
+    expect(access.problems.find((p) => p.code === 'not_live')).toMatchObject({
+      message: expect.stringContaining('refused the token'),
+      hint: expect.stringContaining('Do what the message says'),
+    });
     // An older build is still live: that one is named, with its own commit.
     const older = server([], {
       current: null,
@@ -1840,7 +2145,7 @@ describe('eigenpal status', () => {
     expect(waiting.stdout).not.toContain('nothing live yet');
   });
 
-  test('lists the branch previews: ready to run, or still building after a push', async () => {
+  test('lists the branch previews: ready to run, also after a push that changes nothing, or building', async () => {
     const preview = (branch: string, head: string, built: string, previewed: boolean) => ({
       branch,
       headCommit: head.repeat(40),
@@ -1858,7 +2163,12 @@ describe('eigenpal status', () => {
       agents: ['letter-writer'],
     });
     const s = server([], {
-      previews: [preview('fix-rates', 'd', 'd', true), preview('new-rule', 'e', 'b', true)],
+      previews: [
+        preview('fix-rates', 'd', 'd', true),
+        // Its newest commit changes no project file, so there is nothing to build.
+        preview('empty-commit', 'f', 'b', true),
+        preview('new-rule', 'e', 'e', false),
+      ],
     });
     const { root } = project();
     const doc = (
@@ -1875,7 +2185,13 @@ describe('eigenpal status', () => {
         automations: ['payment-review', 'letter-writer'],
         problem: null,
       },
-      // A newer push builds while the older build is still previewed.
+      {
+        branch: 'empty-commit',
+        commit: 'fffffff',
+        state: 'ready',
+        automations: ['payment-review', 'letter-writer'],
+        problem: null,
+      },
       {
         branch: 'new-rule',
         commit: 'eeeeeee',
@@ -1884,6 +2200,46 @@ describe('eigenpal status', () => {
         problem: null,
       },
     ]);
+  });
+
+  test('says what the builds of production and of the branch here warned about', async () => {
+    const build = (sha: string, warnings?: string[]) => ({
+      id: `bld_${sha}`,
+      status: 'succeeded',
+      commitSha: sha.repeat(40),
+      ...(warnings ? { warnings } : {}),
+    });
+    const preview = (branch: string, sha: string) => ({
+      branch,
+      headCommit: sha.repeat(40),
+      build: build(sha, [`warning of ${branch}`]),
+      previewed: true,
+      waitingForSlot: false,
+      problem: null,
+    });
+    const { root } = project();
+    Bun.spawnSync(['git', 'switch', '-q', '-c', 'fix-rates'], { cwd: root });
+    const read = async (live: Record<string, unknown>) => {
+      const s = server([], {
+        live: { branch: 'main', headCommit: 'a'.repeat(40), build: live, live: true },
+        previews: [preview('fix-rates', 'd'), preview('of-a-colleague', 'e')],
+      });
+      const r = await runInProcess(['status', '--project', 'prj_1'], {
+        cwd: root,
+        env: { EIGENPAL_API_KEY: KEY, EIGENPAL_BASE_URL: s.url.origin },
+      });
+      return r
+        .json<{ warnings?: Array<{ code: string; message: string }> }>()
+        .warnings?.filter((item) => item.code === 'build_warning')
+        .map((item) => item.message);
+    };
+    expect(await read(build('a', ['one', 'two']))).toEqual([
+      'Build of aaaaaaa: one',
+      'Build of aaaaaaa: two',
+      'Build of ddddddd: warning of fix-rates',
+    ]);
+    // An older server says nothing about a build's warnings.
+    expect(await read(build('a'))).toEqual(['Build of ddddddd: warning of fix-rates']);
   });
 
   test('signed out: auth is null, exit 0, and the problem says how to sign in', async () => {
@@ -1901,6 +2257,16 @@ describe('eigenpal status', () => {
     expect(doc.local).toMatchObject({ branch: 'main', uncommitted: 0, unpushed: 0 });
     expect(doc.problems[0]).toMatchObject({ code: 'not_signed_in' });
     expect(doc.problems.map((p: { code: string }) => p.code)).toContain('not_linked');
+  });
+
+  test('signed out in a linked clone: what is live is not known, never "nothing live yet"', async () => {
+    const { root } = project();
+    link(root, 'https://studio.example.test');
+    const r = await runInProcess(['status', '--no-json'], { cwd: root, env: signedOut });
+    expect(r.stdout).toMatch(/^Live +not known, see below$/m);
+    expect(r.stdout + r.stderr).toContain(
+      'eigenpal auth login --base-url https://studio.example.test'
+    );
   });
 
   test('an unreachable server: reachable false, exit 1', async () => {
@@ -1955,6 +2321,97 @@ describe('eigenpal dev', () => {
     expect(error.code).toBe('project_required');
     expect(error.message).toStartWith('This folder is not linked to a project');
     expect(error.next).toContain('eigenpal link');
+  });
+
+  test.each([
+    ['SIGINT', 'answers'],
+    ['SIGTERM', 'answers'],
+    ['SIGINT', 'hangs'],
+    ['SIGINT', 'hangs on an update'],
+  ] as const)(
+    'stopped by %s while the server %s it closes its session, then exits 130',
+    async (signal, server) => {
+      const { root } = project();
+      rmSync(join(root, 'payments'), { recursive: true });
+      mkdirSync(join(root, 'orders'));
+      const closed: string[] = [];
+      let saving: ReturnType<typeof setInterval> | undefined;
+      const s = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch(request): Response | Promise<Response> {
+          const { pathname } = new URL(request.url);
+          if (request.method === 'DELETE') {
+            closed.push(pathname);
+            if (server === 'hangs') return new Promise(() => {});
+          }
+          if (request.method === 'PATCH') {
+            clearInterval(saving);
+            child.kill(signal);
+            return new Promise(() => {});
+          }
+          return Response.json(pathname.endsWith('/dev-sessions') ? { id: 'dev_1' } : { data: [] });
+        },
+      });
+      servers.push(s);
+      link(root, s.url.origin);
+      const child = Bun.spawn(['bun', join(import.meta.dir, '../../cli.ts'), 'dev', '--no-open'], {
+        cwd: root,
+        env: { ...process.env, EIGENPAL_API_KEY: KEY, EIGENPAL_BASE_URL: s.url.origin },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      let out = '';
+      const decoder = new TextDecoder();
+      for await (const chunk of child.stdout) {
+        const before = out;
+        out += decoder.decode(chunk);
+        if (!out.includes('"ready"') || before.includes('"ready"')) continue;
+        if (server !== 'hangs on an update') child.kill(signal);
+        else {
+          // A save makes the session send its automations, and the stop comes while that request is open.
+          // Saved again each second: the folder is watched only a moment after the ready line.
+          let saves = 0;
+          saving = setInterval(
+            () => writeFileSync(join(root, 'orders/workflow.ts'), `export default ${saves++};\n`),
+            1000
+          );
+        }
+      }
+      expect({ code: await child.exited, closed }).toEqual({
+        code: 130,
+        closed: ['/api/dev-sessions/dev_1'],
+      });
+      expect(out).toContain('"stopped"');
+    },
+    20_000
+  );
+
+  test('--no-json writes for a person without a terminal too', async () => {
+    const { root } = project();
+    const s = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request): Response {
+        if (new URL(request.url).pathname.endsWith('/v1/auth/check'))
+          return Response.json({
+            ok: true,
+            keyId: 'key_1',
+            organizationSlug: 'finance',
+            project: { id: 'prj_1', slug: 'finance' },
+          });
+        // No draft and no session: the command ends after it said that it builds.
+        return Response.json({ code: 'forbidden', message: 'No drafts here.' }, { status: 403 });
+      },
+    });
+    servers.push(s);
+    const dev = (...flags: string[]) =>
+      runInProcess(['dev', '--no-open', ...flags], {
+        cwd: root,
+        env: { EIGENPAL_API_KEY: KEY, EIGENPAL_BASE_URL: s.url.origin, NO_COLOR: '1' },
+      });
+    expect((await dev('--no-json')).stderr).toMatch(/^Building \d+ automations/m);
+    expect((await dev()).stderr).not.toContain('Building');
   });
 });
 

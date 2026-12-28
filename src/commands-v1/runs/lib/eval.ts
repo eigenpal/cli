@@ -2,8 +2,8 @@
  * `eigenpal eval <automation>[@<version>]`: one experiment over the dataset
  * examples, on the local source (a draft) or on what is
  * live or released. Waits by default, reports passed and failed examples, and
- * compares with a baseline (default: the newest finished experiment on a
- * released version).
+ * compares with a baseline (default: the newest finished experiment of what
+ * was live).
  *
  * Dataset examples of the local folder reach the server through the dataset
  * manifest upload (CLI_SPEC 12, S7), which lane D adds through
@@ -29,6 +29,7 @@ import {
   setNdjsonProgress,
   timeoutOf,
   warning,
+  warningFirst,
   withPipedWait,
   type HandlerContext,
   type PipedClock,
@@ -247,6 +248,8 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
   if (plan.examples?.length === 0)
     failNothingToEvaluate(plan.automation, kind, repo?.root, local, evaluated);
 
+  if (version === null && live)
+    warningFirst('evaluates_live', testsLiveNotice(resolved, text, !!repo, selected));
   progress(
     `Evaluating ${plan.automation}${live ? (plan.sourceRef ? `@${plan.sourceRef}` : ' (live)') : ' (local source as a draft)'}`
   );
@@ -316,7 +319,8 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
   };
   // A draft's or preview's experiment is listed with its live automation. A workflow that was never live
   // has no page yet; an agent has one from its first draft.
-  let hasPage = (live && !namesPreview(version)) || kind === 'agent';
+  const ranLive = live && !namesPreview(version);
+  let hasPage = ranLive || kind === 'agent';
   if (!hasPage) {
     try {
       const home = (await client.get(`/v1/experiments/${encodeURIComponent(id)}`)) as Obj;
@@ -329,7 +333,13 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
     automationId: plan.automationId,
     automation: plan.automationRecord,
     detail: { status: 'queued', ...created, id },
-    ctx: { ...base, automation: plan.automation, kind, hasPage },
+    ctx: {
+      ...base,
+      automation: plan.automation,
+      kind,
+      hasPage,
+      pageId: kind === 'agent' && !ranLive ? plan.automationId : null,
+    },
   };
   if (ctx.flags.wait === false) {
     const view = { ...experimentView(loaded.detail, loaded.ctx), baseline: null };
@@ -398,11 +408,47 @@ export async function evalHandler(ctx: HandlerContext): Promise<void> {
   const next = timedOut
     ? [`eigenpal experiments get ${id} --wait`]
     : experimentNext(view, { kind, ...place });
+  // The failed examples mix what was wrong before with what this version broke: the comparison tells them apart.
+  const baseline = view.baseline as Obj | null;
+  if ((baseline?.worse as string[] | undefined)?.length)
+    next.push(`eigenpal experiments compare ${id} ${String(baseline!.id)}`);
   // Nothing checked is not a pass (F13, Timur): exit 4, code not_checked; the examples ran and are in `result`.
   if (finished && !timedOut && view.status === NOT_CHECKED)
     throw notChecked(view, plan.automation, 'no evaluator', next);
   if (finished && (Number(view.failed) > 0 || view.status !== 'succeeded')) setExitCode(1);
   emitStarted(view, { next, timedOut, human: renderExperiment });
+}
+
+/**
+ * Said when nobody asked for `@live` and live is tested all the same: a check of a change in such a folder
+ * passes or fails for what is live, whatever the change does. `automation` as it was typed: an id of another
+ * project's automation would by its name find one of this project.
+ */
+function testsLiveNotice(
+  resolved: ResolvedContext,
+  automation: string,
+  inProject: boolean,
+  selected: readonly string[]
+): string {
+  const project = resolved.project?.slug ?? resolved.project?.ref ?? '<project>';
+  const [why, local] = !resolved.root
+    ? ['this is not a project folder', 'run it inside a clone of the project']
+    : inProject
+      ? [
+          `this project folder has no automation ${automation}`,
+          'run it in a clone that has its folder',
+        ]
+      : resolved.link
+        ? [
+            `this folder belongs to another project than ${project}`,
+            `run it in a clone of ${project}`,
+          ]
+        : [
+            'this folder is not linked to a project',
+            `run \`eigenpal link ${project}\`, then the eval again`,
+          ];
+  const askForLive = [`eigenpal eval ${automation}@live`, ...selected.map((n) => `--example ${n}`)];
+  return `This tests the live version of ${automation}, not your local files: ${why}. To test local files, ${local}. If you mean the live version, \`${scopedNext([askForLive.join(' ')])[0]}\` says so.`;
 }
 
 /**
@@ -524,6 +570,7 @@ function emptyResult(automation: string, summary: string, note: string): Obj {
     failed: 0,
     total: 0,
     note,
+    suspicions: [],
     examples: [],
     baseline: null,
     url: null,
@@ -549,7 +596,7 @@ function failNothingToEvaluate(
   root: string | undefined,
   local: DiscoveredAutomation | undefined,
   version: string | null,
-  /** The server's answer, which says why a preview has none (not pushed, files missing). */
+  /** The server's answer, which says why a preview has none (not pushed). */
   serverSays?: string
 ): never {
   const dataset = local ? join(local.dir, 'dataset') : `<${automation} folder>/dataset`;

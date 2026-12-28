@@ -24,6 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
+import { sayingWhenUnanswered } from '../kernel/output';
 import { apiPath } from './api-paths';
 import { ApiError, type ApiClient } from './client';
 import { guessMimeType } from './fs-helpers';
@@ -376,7 +377,7 @@ async function putStorageObject(
   };
   let response: Response;
   try {
-    response = await fetch(url, init);
+    response = await sayingWhenUnanswered(url, body, () => fetch(url, init));
   } catch (error) {
     if (stream) destroyUnreadNodeReadable(body as NodeJS.ReadableStream);
     throw error;

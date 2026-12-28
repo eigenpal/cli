@@ -16,6 +16,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer, type Server } from 'node:net';
@@ -112,6 +113,8 @@ function instance(
     projectKey?: boolean;
     /** A single-tenant install: no EigenPal Git, `/v1/auth/check` says why. */
     noEigenpalGit?: string;
+    /** The release rules do not let this key deploy: `/v1/auth/check` says so ('older': it does not yet). */
+    mayNotDeploy?: true | 'older';
   } = {}
 ) {
   const storage = tempDir('eigenpal-fake-git-');
@@ -154,6 +157,23 @@ function instance(
         state.gitAuth.push(request.headers.get('authorization') ?? '');
         if (state.refusePush && url.pathname.endsWith('/git-receive-pack'))
           return new Response('unavailable', { status: 503 });
+        // As EigenPal Git does (`git-server/src/refused-push.ts`).
+        if (options.mayNotDeploy && url.pathname.endsWith('/git-receive-pack')) {
+          const line = (text: string) => (text.length + 4).toString(16).padStart(4, '0') + text;
+          const report = [
+            line('unpack ok\n'),
+            line('ng refs/heads/main release rules: not allowed\n'),
+            '0000',
+          ].join('');
+          return new Response(
+            line(
+              "\u0002main was not changed: a push to it goes live, and the organization's release rules do not let members deploy.\n"
+            ) +
+              line(`\u0001${report}`) +
+              '0000',
+            { headers: { 'content-type': 'application/x-git-receive-pack-result' } }
+          );
+        }
         if (!request.headers.get('authorization'))
           return new Response('Unauthorized', {
             status: 401,
@@ -310,6 +330,9 @@ function instance(
           eigenpalGit: options.noEigenpalGit
             ? { available: false, message: options.noEigenpalGit }
             : { available: true, message: null },
+          ...(options.mayNotDeploy === true
+            ? { deployRights: { trackedBranch: false, restricted: true } }
+            : {}),
         });
       return new Response('unexpected request', { status: 500 });
     },
@@ -334,6 +357,21 @@ globalThis.fetch = async (input, init) => {
 
 type Run = { out: string; err: string; code: number; json: () => Record<string, any> };
 
+const LFS_WITH_HOOKS = `#!/bin/sh
+[ "$1" = version ] && echo git-lfs/3.6.0
+[ "$1 $2" = "install --local" ] || exit 0
+git config --local filter.lfs.clean cat
+hook="$(git rev-parse --git-path hooks)/pre-push"
+printf '#!/bin/sh\\ngit lfs pre-push "$@"\\n' > lfs-hook.tmp
+if [ -e "$hook" ] && ! cmp -s "$hook" lfs-hook.tmp; then
+  rm lfs-hook.tmp
+  echo "Hook already exists: pre-push" >&2
+  exit 2
+fi
+mv lfs-hook.tmp "$hook"
+chmod +x "$hook"
+`;
+
 /**
  * The bin with a fresh home, a stand-in npm, and a stand-in git-lfs that
  * records its calls (`lfs: false` puts a git-lfs first on PATH that fails, as
@@ -345,11 +383,20 @@ async function cli(
   args: string[],
   options: {
     preload?: string;
-    /** false: no git-lfs; 'hook-conflict': `install --local` sets the filter, then fails on a hook. */
-    lfs?: boolean | 'hook-conflict';
+    /**
+     * false: no git-lfs; 'hook-conflict': `install --local` sets the filter, then fails on a hook;
+     * 'hooks': it writes its pre-push hook, and refuses a hook that is not its own, as git-lfs does;
+     * 'filter-conflict': it refuses the filter that is set.
+     */
+    lfs?: boolean | 'hook-conflict' | 'hooks' | 'filter-conflict';
     env?: Record<string, string>;
     /** The stand-in npm's script, in place of one that records its arguments and works. */
     npm?: string;
+    /** git refuses to write the clone's sign-in (`credential.<url>.helper`), as with a locked .git/config. */
+    refuseSignIn?: boolean;
+    /** false: no Git on this machine. */
+    git?: boolean;
+    stdin?: string;
   } = {}
 ): Promise<Run & { home: string }> {
   const home = tempDir('eigenpal-p-home-');
@@ -364,9 +411,24 @@ async function cli(
     join(bin, 'git-lfs'),
     options.lfs === false
       ? '#!/bin/sh\nexit 1\n'
-      : // `install --local` sets up the clone's filter as git-lfs does (here a pass-through).
-        `#!/bin/sh\necho "$@" >> "${home}/lfs.log"\n[ "$1" = version ] && echo git-lfs/3.6.0\n[ "$1 $2" = "install --local" ] && [ "$(git config core.hooksPath)" = /dev/null ] && echo "mkdir /dev/null: not a directory" >&2 && exit 2\n[ "$1 $2" = "install --local" ] && git config --local filter.lfs.clean cat${options.lfs === 'hook-conflict' ? ' && echo "Hook already exists: pre-push" >&2 && exit 2' : ''}\nexit 0\n`
+      : options.lfs === 'hooks'
+        ? LFS_WITH_HOOKS
+        : options.lfs === 'filter-conflict'
+          ? `#!/bin/sh\n[ "$1" = version ] && exit 0\necho 'the "filter.lfs.smudge" attribute should be "git-lfs smudge -- %f"' >&2\nexit 2\n`
+          : // `install --local` sets up the clone's filter as git-lfs does (here a pass-through).
+            `#!/bin/sh\necho "$@" >> "${home}/lfs.log"\n[ -n "$GIT_CONFIG_KEY_0" ] && echo "$GIT_CONFIG_KEY_0" >> "${home}/lfs-sign-in.log"\n[ "$1" = version ] && echo git-lfs/3.6.0\n[ "$1 $2" = "install --local" ] && [ "$(git config core.hooksPath)" = /dev/null ] && echo "mkdir /dev/null: not a directory" >&2 && exit 2\n[ "$1 $2" = "install --local" ] && git config --local filter.lfs.clean cat${options.lfs === 'hook-conflict' ? ' && echo "Hook already exists: pre-push" >&2 && exit 2' : ''}\nexit 0\n`
   );
+  if (options.refuseSignIn) {
+    writeFileSync(
+      join(bin, 'git'),
+      `#!/bin/sh\ncase "$*" in *--local*credential.http*) echo "error: could not lock config file .git/config: File exists" >&2; exit 255;; esac\nexec "${Bun.which('git')}" "$@"\n`
+    );
+    chmodSync(join(bin, 'git'), 0o755);
+  }
+  if (options.git === false) {
+    writeFileSync(join(bin, 'git'), '#!/bin/sh\nexit 127\n');
+    chmodSync(join(bin, 'git'), 0o755);
+  }
   chmodSync(join(bin, 'npm'), 0o755);
   chmodSync(join(bin, 'git-lfs'), 0o755);
   const env: Record<string, string> = {
@@ -400,6 +462,7 @@ async function cli(
   const child = Bun.spawn(['bun', ...preload, cliPath, ...args], {
     cwd,
     env,
+    stdin: new Blob([options.stdin ?? '']),
     stdout: 'pipe',
     stderr: 'pipe',
   });
@@ -726,6 +789,16 @@ describe('eigenpal init', () => {
     expect(r.json().error.message).not.toContain('already exists');
   });
 
+  test('without Git: said before a project or a file is made', async () => {
+    const cwd = tempDir('eigenpal-init-cwd-');
+    const { server, state } = instance();
+    const r = await cli(cwd, server.url.origin, ['init', 'loans'], { git: false });
+    expect(r.code).toBe(1);
+    expect(r.json().error.message).toContain('Git is not installed');
+    expect(state.created).toEqual([]);
+    expect(existsSync(join(cwd, 'loans'))).toBe(false);
+  });
+
   test('a server without EigenPal Git: says so and the supported path before writing a file', async () => {
     const cwd = tempDir('eigenpal-init-cwd-');
     const reason =
@@ -742,6 +815,50 @@ describe('eigenpal init', () => {
     expect(error.hint).toContain(`${server.url.origin}/projects/new?source=github`);
     expect(state.created).toEqual([]);
     expect(existsSync(join(cwd, 'loans'))).toBe(false);
+  });
+
+  test('someone the release rules do not let deploy is told before a project or file is made', async () => {
+    const cwd = tempDir('eigenpal-init-cwd-');
+    const { server, state } = instance({ mayNotDeploy: true });
+    const r = await cli(cwd, server.url.origin, ['init', 'loans']);
+    const error = r.json().error;
+    expect(error).toMatchObject({
+      code: 'forbidden',
+      message: expect.stringContaining('release rules'),
+      hint: expect.stringContaining('owner or admin'),
+      next: ['eigenpal init loans --no-remote'],
+    });
+    expect(state.created).toEqual([]);
+    expect(existsSync(join(cwd, 'loans'))).toBe(false);
+    // The suggestion keeps the folder and the starter.
+    mkdirSync(join(cwd, 'claims'));
+    const next = async (dir: string, ...args: string[]) =>
+      (await cli(dir, server.url.origin, ['init', ...args])).json().error.next;
+    expect(await next(join(cwd, 'claims'))).toEqual(['eigenpal init claims --no-remote --dir .']);
+    expect(await next(cwd, 'loans', '--dir', 'apps/loans', '--starter', 'blank')).toEqual([
+      'eigenpal init loans --no-remote --dir apps/loans --starter blank',
+    ]);
+    // The files alone need no right to deploy.
+    expect((await cli(cwd, server.url.origin, ['init', 'loans', '--no-remote'])).code).toBe(0);
+    // In that folder init would make the repository: refused again, and it does not suggest --no-remote.
+    const again = await cli(join(cwd, 'loans'), server.url.origin, ['init', 'loans', '--dir', '.']);
+    expect(again.json().error).toMatchObject({ code: 'forbidden', next: [] });
+    expect(state.created).toEqual([]);
+  });
+
+  test('a first push the release rules refuse is `forbidden`, and the same push is not suggested', async () => {
+    const cwd = tempDir('eigenpal-init-cwd-');
+    const { server, bare } = instance({ mayNotDeploy: 'older' });
+    const r = await cli(cwd, server.url.origin, ['init', 'loans']);
+    const error = r.json().error;
+    expect(error, r.err).toMatchObject({
+      code: 'forbidden',
+      message: expect.stringContaining('Project loans exists and is empty'),
+      hint: expect.stringContaining('owner or admin'),
+      next: [],
+    });
+    expect(error.message).toContain('release rules');
+    expect(git(bare, 'for-each-ref')).toBe('');
   });
 
   test('a connection dropped while creating the project is retried without a second project', async () => {
@@ -832,6 +949,34 @@ describe('eigenpal init', () => {
     expect(rerun.code, rerun.err).toBe(0);
     expect(fake.state.created).toHaveLength(1);
     expect(git(fake.bare, 'rev-parse', 'refs/heads/main')).toBe(git(root, 'rev-parse', 'HEAD'));
+  });
+
+  test('a Git sign-in that could not be set up is said, on a push that worked and on one that failed', async () => {
+    const cwd = tempDir('eigenpal-init-cwd-');
+    const { server, bare } = instance();
+    const run = await cli(cwd, server.url.origin, ['init', 'finance-ops'], { refuseSignIn: true });
+    expect(run.code).toBe(0);
+    expect(git(bare, 'log', '--oneline', 'main')).toContain('Scaffold finance-ops');
+    const warned = (r: Run) =>
+      (r.json().warnings as Array<{ code: string; message: string }>).find(
+        (w) => w.code === 'git_sign_in_not_set_up'
+      )?.message;
+    expect(warned(run)).toContain('could not lock config file');
+    expect(warned(run)).toContain('eigenpal link');
+
+    const refusing = instance({ refusePush: true });
+    const failed = await cli(
+      tempDir('eigenpal-init-cwd-'),
+      refusing.server.url.origin,
+      ['init', 'finance-ops'],
+      { refuseSignIn: true }
+    );
+    expect(failed.code).toBe(1);
+    expect(warned(failed)).toContain('git config');
+    // A plain `git push` could not sign in: only the rerun is offered.
+    expect(failed.json().error.next).toEqual([
+      'cd finance-ops && eigenpal init finance-ops --dir .',
+    ]);
   });
 
   test('a rate limit on the rerun of a failed push is a rate limit, not another failed push', async () => {
@@ -1126,6 +1271,31 @@ describe('eigenpal clone', () => {
     expect(r.json().error.next).toEqual([gitLfsInstallCommand(), 'git lfs install']);
     expect(existsSync(join(cwd, 'loans'))).toBe(false);
     expect(state.gitAuth).toEqual([]);
+  });
+
+  test('Git itself missing is not called a missing Git LFS', async () => {
+    const cwd = tempDir('eigenpal-clone-cwd-');
+    const { server } = instance({ existing: { slug: 'loans', commits: true } });
+    const r = await cli(cwd, server.url.origin, ['clone', 'loans'], { git: false });
+    expect(r.code).toBe(6);
+    expect(r.json().error).toMatchObject({
+      code: 'git_lfs_missing',
+      message: 'Git is not installed, so loans was not cloned.',
+    });
+  });
+
+  test('link in project files that are no Git repository: says that, and writes no link', async () => {
+    const root = tempDir('eigenpal-link-cwd-');
+    writeFileSync(join(root, 'eigenpal.config.ts'), 'export default {};\n');
+    const { server } = instance({ existing: { slug: 'loans', commits: true } });
+    const r = await cli(root, server.url.origin, ['link', 'loans']);
+    expect(r.code).toBe(1);
+    expect(r.json().error).toMatchObject({
+      code: 'git_failed',
+      message: expect.stringContaining('not in a Git repository'),
+      next: ['eigenpal clone loans'],
+    });
+    expect(existsSync(join(root, '.eigenpal'))).toBe(false);
   });
 
   test("git's rule (F13): the clone folder is where git puts the repository; the output leads with the project folder", async () => {
@@ -1793,18 +1963,22 @@ describe('projects create on a protected main, then the first release (dogfood R
     const repo = protectedRepository();
     const { server } = instance({ protectedMain: 'merges' });
     expect((await cli(repo.clone, null, ['init', 'loans'])).code).toBe(0);
+    writeFileSync(join(repo.clone, '02 costs.csv'), 'cost\n1\n');
     run(repo.clone, 'add', '-A');
     run(repo.clone, 'commit', '-qm', 'Add project');
     // b-haiku's state: a whole workflow folder still untracked.
     cpSync(join(repo.clone, 'pass-through'), join(repo.clone, 'expense-audit'), {
       recursive: true,
     });
+    const untracked = out(repo.clone, 'ls-files', '--others', '--exclude-standard').split('\n');
+    // A renamed file is one, whatever its old name looks like.
+    run(repo.clone, 'mv', '02 costs.csv', 'costs.csv');
     const dry = await cli(repo.clone, server.url.origin, ['projects', 'create', '--dry-run']);
     expect(dry.code, dry.err).toBe(0);
     expect(dry.json().plan).toMatchObject({
       automations: ['pass-through'],
       commit: out(repo.clone, 'rev-parse', 'HEAD'),
-      leftOut: { automations: ['expense-audit'] },
+      leftOut: { files: untracked.length + 1, automations: ['expense-audit'] },
     });
     expect(dry.json().plan.summary).toContain('Not committed, so left out');
     expect(dry.json().warnings.map((w: { code: string }) => w.code)).toContain(
@@ -1912,6 +2086,87 @@ describe('eigenpal link', () => {
     const repaired = await cli(root, server.url.origin, ['link', 'loans', '--force', '--yes']);
     expect(repaired.code, repaired.err).toBe(0);
     expect(repaired.json()).toMatchObject({ project: 'loans', changed: true });
+  });
+
+  test('an origin that only looks like EigenPal Git never gets the API key', async () => {
+    const { server } = instance({ existing: { slug: 'loans', commits: true } });
+    const remoteUrl = `${server.url.origin}/projects/prj_1.git`;
+    // A repository named prj_loans in a GitLab group named projects.
+    const gitlab = 'https://gitlab.example.test/acme/projects/prj_loans.git';
+    for (const [origin, signsIn] of [
+      [remoteUrl, true],
+      [gitlab, false],
+    ] as const) {
+      const root = tempDir('eigenpal-link-lookalike-');
+      git(root, 'init', '-q', '--initial-branch=main');
+      git(root, 'remote', 'add', 'origin', origin);
+      writeFileSync(join(root, 'eigenpal.config.ts'), 'export default {};\n');
+      // What an earlier CLI wrote there.
+      git(root, 'config', `credential.${origin}.helper`, '!eigenpal auth git-credential');
+      git(root, 'config', 'eigenpal.gitRemoteUrl', origin);
+      const linked = await cli(root, server.url.origin, ['link', 'loans']);
+      expect(linked.code, linked.err + linked.out).toBe(0);
+      const config = readFileSync(join(root, '.git/config'), 'utf8');
+      expect(config.includes('git-credential')).toBe(signsIn);
+      expect(existsSync(join(linked.home, 'lfs-sign-in.log'))).toBe(signsIn);
+
+      // A clone an earlier CLI linked and nobody linked again: Git still asks the helper.
+      git(root, 'config', 'eigenpal.gitRemoteUrl', origin);
+      const { protocol, host, pathname } = new URL(origin);
+      const answer = await cli(root, server.url.origin, ['auth', 'git-credential', 'get'], {
+        stdin: `protocol=${protocol.slice(0, -1)}\nhost=${host}\npath=${pathname.slice(1)}\n\n`,
+      });
+      expect(answer.out.includes('password=')).toBe(signsIn);
+    }
+  });
+
+  test("Git LFS and the hook of `eigenpal setup` share pre-push; somebody else's hook is left alone", async () => {
+    const { server } = instance({ existing: { slug: 'loans', commits: true } });
+    const cwd = tempDir('eigenpal-link-cwd-');
+    const root = join(cwd, 'loans');
+    expect((await cli(cwd, server.url.origin, ['clone', 'loans'])).code).toBe(0);
+    const hook = join(root, '.git/hooks/pre-push');
+    const setup = () => cli(root, null, ['setup', '--ci', 'none', '--no-lint']);
+    const link = () => cli(root, server.url.origin, ['link'], { lfs: 'hooks' });
+    const both = (text: string) => {
+      expect(text.startsWith('#!/bin/sh\n# >>> eigenpal check')).toBe(true);
+      expect(text.match(/npx --no-install eigenpal check/g)).toHaveLength(1);
+      expect(text.match(/git lfs pre-push "\$@"/g)).toHaveLength(1);
+      expect(text.indexOf('eigenpal check')).toBeLessThan(text.indexOf('git lfs pre-push'));
+    };
+
+    // `eigenpal init` leaves this: our check alone. Linking adds the Git LFS step after it.
+    expect((await setup()).code).toBe(0);
+    const added = await link();
+    expect(added.code, added.err + added.out).toBe(0);
+    const text = readFileSync(hook, 'utf8');
+    both(text);
+    expect(statSync(hook).mode & 0o111).not.toBe(0);
+    // Git LFS refuses a hook that is not word for word its own, also one that runs it.
+    expect((await link()).code).toBe(0);
+    expect(readFileSync(hook, 'utf8')).toBe(text);
+
+    // The other order, as after `eigenpal clone`: Git LFS first, then our check.
+    rmSync(hook);
+    expect((await link()).code).toBe(0);
+    expect((await setup()).code).toBe(0);
+    both(readFileSync(hook, 'utf8'));
+    expect((await link()).code).toBe(0);
+
+    // Another refusal of Git LFS is not about this hook, though the hook runs Git LFS: still an error.
+    const filter = await cli(root, server.url.origin, ['link'], { lfs: 'filter-conflict' });
+    expect(filter.code).toBe(1);
+    expect(filter.json().error.message).toContain('filter.lfs.smudge');
+
+    // A step of their own next to our check: nothing is written, and the error says where to look.
+    rmSync(hook);
+    writeFileSync(hook, '#!/bin/sh\necho theirs\n');
+    expect((await setup()).code).toBe(0);
+    const theirs = readFileSync(hook, 'utf8');
+    const refused = await link();
+    expect(refused.code).toBe(1);
+    expect(refused.json().error.message).toContain('Hook already exists: pre-push');
+    expect(readFileSync(hook, 'utf8')).toBe(theirs);
   });
 
   test('outside a project folder: not_a_project (exit 5)', async () => {

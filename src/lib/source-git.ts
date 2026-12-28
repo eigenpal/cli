@@ -10,6 +10,7 @@ import { requireApiKey, resolveApiKey, resolveSource, type CliConfig } from './c
 import { readActiveCredentials } from './credentials';
 import { describeUrl, isLoopbackHost } from './format-error';
 import { gitInteractive, gitText, gitTopLevel, git as runGit, withGitConfig } from './git';
+import { readProjectConnection } from './project';
 
 export type SourceRepository = { gitRepositoryPath: string; remoteUrl: string };
 type GitAuthorEnv = Pick<
@@ -80,6 +81,22 @@ export function assertReachableGitRemote(remoteUrl: string, serverBaseUrl: strin
 
 function isEigenpalGitRemote(remoteUrl?: string | null): remoteUrl is string {
   return Boolean(sourceRepositoryFromRemoteUrl(remoteUrl ?? undefined));
+}
+
+/** Whether `remoteUrl` is a project repository beside `serverRemoteUrl`, the one the server named, on EigenPal Git. */
+export function isOnSameEigenpalGit(
+  remoteUrl: string | null | undefined,
+  serverRemoteUrl: string
+): remoteUrl is string {
+  if (
+    !remoteUrl ||
+    ![remoteUrl, serverRemoteUrl].every((url) => isEigenpalGitRemote(normalizeGitRemoteUrl(url)))
+  )
+    return false;
+  const [a, b] = [remoteUrl, serverRemoteUrl].map(
+    (url) => new URL('./', normalizeGitRemoteUrl(url))
+  );
+  return a.origin === b.origin && a.pathname === b.pathname;
 }
 
 export function gitBootstrapAuthEnv(
@@ -292,6 +309,15 @@ function credentialRequestMatchesRemote(
   return normalizeCredentialPath(fields.path) === normalizeCredentialPath(parsed.pathname);
 }
 
+/** The repository the server named for the project linked here; undefined without a readable link. */
+function linkedRemoteUrl(): string | undefined {
+  try {
+    return readProjectConnection(process.cwd())?.connection.remoteUrl;
+  } catch {
+    return undefined;
+  }
+}
+
 export function runSourceGitCredentialHelper(operation: string | undefined): void {
   if (operation && operation !== 'get') return;
 
@@ -302,6 +328,10 @@ export function runSourceGitCredentialHelper(operation: string | undefined): voi
     gitOutput(['config', '--get', 'eigenpal.gitRemoteUrl'], gitRoot) ??
     gitOutput(['remote', 'get-url', 'origin'], gitRoot);
   if (!remoteUrl || !isEigenpalGitRemote(remoteUrl)) return;
+
+  // The address alone proves nothing: a linked folder says which EigenPal Git is its server's.
+  const linked = linkedRemoteUrl();
+  if (linked && !isOnSameEigenpalGit(remoteUrl, linked)) return;
 
   const fields = parseCredentialHelperInput(readFileSync(0, 'utf8'));
   if (!credentialRequestMatchesRemote(fields, normalizeGitRemoteUrl(remoteUrl))) return;

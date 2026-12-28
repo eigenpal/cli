@@ -226,6 +226,23 @@ function cdPrefix(projectDir: string): string {
   return projectDir === '.' ? '' : `cd ${shellArg(projectDir)} && `;
 }
 
+/** Our block in a hook that holds no step besides it (a hook `setup` created), else null. */
+export function onlyCheckBlock(text: string): string | null {
+  const start = text.indexOf(MARK_START);
+  const end = text.indexOf(MARK_END);
+  if (start === -1 || end < start) return null;
+  const rest = text.slice(0, start).replace(/^#!.*/, '') + text.slice(end + MARK_END.length);
+  return rest.trim() === '' ? `${text.slice(start, end + MARK_END.length)}\n` : null;
+}
+
+/** A hook script with our block right after its shebang (and husky's own source line). */
+export function withCheckBlock(text: string, block: string): string {
+  const lines = text.split('\n');
+  let at = lines[0]?.startsWith('#!') ? 1 : 0;
+  while (at < lines.length && /husky\.sh/.test(lines[at] ?? '')) at++;
+  return [...lines.slice(0, at), block, ...lines.slice(at)].join('\n');
+}
+
 /**
  * Add our block to a shell hook (or create it). Our block goes right after the shebang (and husky's
  * own source line), before the hook's steps, so a trailing `exit 0` of theirs cannot skip it. A hook
@@ -259,25 +276,19 @@ function planScriptHook(
     });
     return;
   }
-  const lines = text.split('\n');
-  const shebang = lines[0]?.startsWith('#!') ? lines[0] : null;
+  const shebang = /^#!.*/.exec(text)?.[0];
   if (shebang && !/\b(sh|bash|zsh|dash|ksh)\b/.test(shebang)) {
     plan.manual.push(
       `${file} is not a shell script (${shebang}), so setup left it alone. Make it run: ${hookLine(plan.projectDir)}`
     );
     return;
   }
-  let at = shebang ? 1 : 0;
-  while (at < lines.length && /husky\.sh/.test(lines[at] ?? '')) at++;
-  const content = [...lines.slice(0, at), shellBlock(plan.projectDir), ...lines.slice(at)].join(
-    '\n'
-  );
   add(plan, {
     file,
     path,
     action: 'update',
     message: 'added eigenpal check before the steps of the existing pre-push hook',
-    content,
+    content: withCheckBlock(text, shellBlock(plan.projectDir)),
     executable: true,
   });
 }

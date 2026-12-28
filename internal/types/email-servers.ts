@@ -34,6 +34,16 @@ export type EmailServerId = z.infer<typeof EmailServerIdSchema>;
 export const EmailServerNameSchema = z.string().trim().min(1).max(128);
 export type EmailServerName = z.infer<typeof EmailServerNameSchema>;
 
+/**
+ * A step gives its server by name or by id, so a name that reads like an id could mean another server.
+ * Only new names are checked: a server that already has such a name keeps it.
+ */
+export const EMAIL_SERVER_NAME_LIKE_ID_MESSAGE =
+  'An email server cannot have a name that looks like an id. Choose a name that does not start with "ems_".';
+const NewEmailServerNameSchema = EmailServerNameSchema.refine((name) => !isEmailServerId(name), {
+  message: EMAIL_SERVER_NAME_LIKE_ID_MESSAGE,
+});
+
 export const EmailServerFromEmailSchema = z.string().trim().email();
 
 /** Display-name injection / confusion: no C0/C1 controls (includes CR/LF) or `<>`. */
@@ -116,7 +126,7 @@ function refineSmtpNoneRejectsCredentials(
 
 const CreateResendEmailServerRequestSchema = z
   .object({
-    name: EmailServerNameSchema,
+    name: NewEmailServerNameSchema,
     enabled: z.boolean().optional().default(true),
     transport: z.literal('resend'),
     apiKey: SecretStringSchema,
@@ -126,7 +136,7 @@ const CreateResendEmailServerRequestSchema = z
 
 const CreateSmtpEmailServerRequestSchema = z
   .object({
-    name: EmailServerNameSchema,
+    name: NewEmailServerNameSchema,
     enabled: z.boolean().optional().default(true),
     transport: z.literal('smtp'),
     host: SmtpHostSchema,

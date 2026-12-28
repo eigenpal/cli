@@ -100,7 +100,7 @@ export const authGitCredential = defineCommand({
   args: [{ name: 'operation', summary: 'get, store or erase (only get answers)' }],
   examples: [
     'git config --get-all credential.https://git.eigenpal.com/projects/prj_1.git.helper',
-    'git config credential.https://git.eigenpal.com/projects/prj_1.git.helper "!eigenpal auth git-credential"',
+    "git config credential.https://git.eigenpal.com/projects/prj_1.git.helper '!eigenpal auth git-credential'",
     'printf "protocol=https\\nhost=git.eigenpal.com\\npath=projects/prj_1.git\\n\\n" | eigenpal auth git-credential get',
   ],
   result: ['the credential in the git credential format (username, password), or nothing'],

@@ -324,7 +324,10 @@ function singular(noun: string): string {
 export function renderTable(rows: Array<Record<string, unknown>>, columns: Column[]): string {
   if (rows.length === 0) return pc.dim('(none)');
   const cells = rows.map((row) =>
-    columns.map((col) => (col.format ? col.format(row[col.key], row) : cell(row[col.key])))
+    columns.map((col) =>
+      // One line per row, also when a value has line breaks.
+      (col.format ? col.format(row[col.key], row) : cell(row[col.key])).replace(/[\r\n]+/g, ' ')
+    )
   );
   const widths = columns.map((col, i) =>
     Math.max(col.header.length, ...cells.map((r) => r[i]!.length))
@@ -433,6 +436,16 @@ export function warning(code: string, message: string): void {
 }
 
 /**
+ * A warning that must be seen before the command does its work: said at once also where stderr is no
+ * terminal (a CI log), as the `waiting:` lines are, and in the document's `warnings` like every other.
+ */
+export function warningFirst(code: string, message: string): void {
+  warning(code, message);
+  if (ndjsonProgress) progressEvent('note', { message });
+  else if (!stderrOpen() && !state.quiet) (directStderr ?? writeStderr)(`warning: ${message}\n`);
+}
+
+/**
  * Whether a write to stderr was taken as a warning: in JSON mode while stderr
  * is not a terminal, nothing goes there, and any line that still tries to
  * (old library code, `console.error`) is kept in `warnings` with code `note`.
@@ -454,7 +467,10 @@ let statusShown = false;
 export function waitingLine(message: string): void {
   if (ndjsonProgress || state.quiet || !state.stderrIsTTY) return;
   statusShown = true;
-  writeStderr(`\r\x1b[2K${pc.dim(message)}`);
+  // One row: what wraps stays behind, because only the last row is cleared.
+  const width = (process.stderr.columns || Infinity) - 1;
+  const line = message.length > width ? `${message.slice(0, width - 1)}…` : message;
+  writeStderr(`\r\x1b[2K${pc.dim(line)}`);
 }
 
 /** A wait this long without a terminal says it is still waiting; then again every PIPED_WAIT_EVERY_MS. */
@@ -493,6 +509,18 @@ export function takeInterruptNote(): string | null {
   const note = interruptNote;
   interruptNote = null;
   return note;
+}
+
+/** What a command that runs until it is stopped does on Ctrl-C or SIGTERM, instead of the exit at once. */
+let interruptHandler: (() => void) | null = null;
+export function setInterruptHandler(handler: (() => void) | null): void {
+  interruptHandler = handler;
+}
+/** Taken once: a second Ctrl-C, while the command closes, exits at once. */
+export function takeInterruptHandler(): (() => void) | null {
+  const handler = interruptHandler;
+  interruptHandler = null;
+  return handler;
 }
 
 /** The stderr write that skips the stray-line guard (set by the kernel while a command runs). */
@@ -539,7 +567,9 @@ export async function withPipedWait<T>(
   now: () => number = Date.now,
   clock?: PipedClock
 ): Promise<T> {
-  if (!ndjsonProgress && (state.quiet || state.stderrIsTTY)) return work;
+  reportedWaits++;
+  if (!ndjsonProgress && (state.quiet || state.stderrIsTTY))
+    return work.finally(() => void reportedWaits--);
   const started = now();
   const cadence = clock ?? { started, last: null };
   const tick = () => {
@@ -554,6 +584,63 @@ export async function withPipedWait<T>(
     return await work;
   } finally {
     clearInterval(timer);
+    reportedWaits--;
+  }
+}
+
+/** How many `withPipedWait` run now: they already say what the command waits for. */
+let reportedWaits = 0;
+/** The requests without an answer so far, oldest first: the server each went to, and when (ms). */
+const unanswered = new Set<{ origin: string; sendsFile: boolean; since: number }>();
+let unansweredTimer: ReturnType<typeof setInterval> | null = null;
+/** When a request last said it is still waiting (ms). */
+let unansweredSaid: number | null = null;
+
+function sayUnanswered(): void {
+  const [oldest] = unanswered;
+  if (!oldest || reportedWaits > 0) return;
+  const now = Date.now();
+  const elapsed = now - oldest.since;
+  if (elapsed < PIPED_WAIT_AFTER_MS) return;
+  const seconds = Math.round(elapsed / 1000);
+  const line = oldest.sendsFile
+    ? `sending a file to ${oldest.origin}, not confirmed yet after ${seconds}s (Ctrl+C stops)`
+    : `no answer yet from ${oldest.origin} after ${seconds}s (Ctrl+C stops waiting)`;
+  waitingLine(line);
+  if (unansweredSaid !== null && now - unansweredSaid < PIPED_WAIT_EVERY_MS) return;
+  unansweredSaid = now;
+  pipedWaitLine(line);
+}
+
+/**
+ * One request to `url`. A server that takes the connection and does not answer would leave the command
+ * silent for minutes, so after 10s this says which server it waits for and how to stop: the updating line
+ * on a terminal, else a `waiting:` line, again every 30s. Requests at the same time share one line, and
+ * a `withPipedWait` around them speaks instead. A large file takes longer than 10s to send, so a request
+ * with one (a body that is not text) does not blame the server. Only the origin is named: a storage URL holds a signature.
+ */
+export async function sayingWhenUnanswered<T>(
+  url: string | URL,
+  body: unknown,
+  request: () => Promise<T>
+): Promise<T> {
+  const sendsFile = body != null && typeof body !== 'string';
+  const entry = { origin: new URL(url).origin, sendsFile, since: Date.now() };
+  unanswered.add(entry);
+  if (!unansweredTimer) {
+    unansweredTimer = setInterval(sayUnanswered, 1000);
+    unansweredTimer.unref?.();
+  }
+  try {
+    return await request();
+  } finally {
+    unanswered.delete(entry);
+    if (Date.now() - entry.since >= PIPED_WAIT_AFTER_MS) clearWaitingLine();
+    if (unanswered.size === 0) {
+      clearInterval(unansweredTimer);
+      unansweredTimer = null;
+      unansweredSaid = null;
+    }
   }
 }
 
@@ -583,17 +670,22 @@ export function withNulls<K extends string>(
  */
 export function printError(err: CliError): void {
   const next = scopedNext(err.next);
+  clearWaitingLine();
   if (state.json) {
     const envelope = err.toEnvelope();
     writeStdout(document({ ...envelope, error: { ...envelope.error, next } }));
     if (state.stderrIsTTY) writeStderr(`${pc.red('✗')} ${err.message}\n`);
     return;
   }
-  clearWaitingLine();
   let text = `${pc.red('✗')} ${err.message}\n  ${err.hint}\n`;
   if (err.detail) text += err.detail.endsWith('\n') ? err.detail : `${err.detail}\n`;
-  if (err.issues.length)
-    text += err.issues.map((i) => `  ${pc.dim(i.field ?? '-')}  ${i.message}`).join('\n') + '\n';
+  // An issue about the whole request that only repeats the message adds nothing for a person.
+  const issues = err.issues.filter(
+    ({ field, message }) =>
+      !((!field || field === '<root>') && (message === err.message || err.code === 'key_rejected'))
+  );
+  if (issues.length)
+    text += issues.map((i) => `  ${pc.dim(i.field ?? '-')}  ${i.message}`).join('\n') + '\n';
   if (next.length) text += `  ${pc.dim('Next:')} ${next.join('   ')}\n`;
   // A server fault asks the reader to report the request id: show it.
   if (err.requestId && (err.status ?? 0) >= 500)

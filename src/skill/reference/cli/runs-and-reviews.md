@@ -6,12 +6,17 @@ Every run, draft or live, is in the run history of its project.
 
 ```bash
 eigenpal runs list --automation invoice-extraction --status failed --limit 10
-eigenpal runs get <run>                          # status, output, error, step summary, files
-eigenpal runs get <run> --step extract           # one step's input, output, error and timings
-eigenpal runs get <run> --full                   # every step's output
-eigenpal runs get <run> --wait                   # follow it to its end
+# Status, output, error, step summary, files
+eigenpal runs get <run>
+# Input, output, error and timings of one step
+eigenpal runs get <run> --step extract
+# The output of every step
+eigenpal runs get <run> --full
+# Follow it to its end
+eigenpal runs get <run> --wait
 eigenpal runs logs <run> --follow
-eigenpal runs logs <run> --out trace.jsonl       # the raw trace
+# The raw trace
+eigenpal runs logs <run> --out trace.jsonl
 eigenpal runs download <run> --out ./review/
 eigenpal runs rerun <run>@1.4.0
 eigenpal runs compare <run> <other-run> --ignore-dates
@@ -19,7 +24,7 @@ eigenpal runs cancel <run> --yes
 ```
 
 - Run status is one of `queued`, `running`, `waiting`, `succeeded`, `failed`, `cancelled`. Ids carry their kind:
-  runs `exec_...`, experiments `exp_...`, review tasks `hrt_...`, dataset reviews `dsr_...`.
+  runs `exec_...`, experiments `evb_...`, review tasks `hrt_...`, dataset reviews `dsr_...`.
 - `runs list --automation <name>` lists the runs of that automation, your draft runs included.
 - A failed AI step names its `model` and `provider`; when the provider answered with an error body, `error.upstream`
   holds it normalized: `{ provider, status, type, message }`.
@@ -64,6 +69,10 @@ eigenpal reviews reject <task> --reason "Wrong supplier" --yes
 Approve or reject only when the user asked. `reviews` is this queue of paused runs; `datasets reviews` is a person
 checking dataset examples (`eigenpal docs read cli/datasets-and-evaluators`). They are different things.
 
+A review in a queue is decided in Studio by a person with access to that queue. No API key can open it, whatever its
+owner may open: `runs get` then says that the run waits for `a review that this key cannot open`, with
+`review: null`, and `reviews list` leaves it out. The run is not stuck. Tell the user that a reviewer has to decide it.
+
 ## Verification queues
 
 A project's `queue.ts` defines a queue where people check records: those a review step sends
@@ -72,8 +81,10 @@ A project's `queue.ts` defines a queue where people check records: those a revie
 ```bash
 eigenpal verification queues list
 eigenpal verification submit invoice-checks @record.json --file invoice=./invoice.pdf
-eigenpal verification submit-run invoice-checks <run>      # the output of a finished run
-eigenpal verification get <task> --wait --timeout 2h       # result.data: the corrected record
+# The output of a finished run
+eigenpal verification submit-run invoice-checks <run>
+# The corrected record is in result.data
+eigenpal verification get <task> --wait --timeout 2h
 eigenpal verification evidence <task> result --out ./evidence/
 ```
 

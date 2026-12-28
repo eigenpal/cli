@@ -218,4 +218,9 @@ export type ProcessorExecutionContext = z.infer<typeof ProcessorExecutionContext
    * boxes were measured on.
    */
   emitRenderedPdf?: (pdf: Uint8Array) => void;
+  /**
+   * What may be missing or wrong in the output, said to a person, such as a text that was too long to be read
+   * whole. The engine keeps each text once in the step's `metadata.warnings`, never in the output.
+   */
+  emitWarning?: (warning: string) => void;
 };

@@ -3,6 +3,12 @@
  * and Studio's comparison page both read `compareExperiments`, so they cannot disagree on what got worse.
  */
 
+import {
+  fieldChanges,
+  summarizeFields,
+  type ComparedField,
+  type ComparedFieldSummary,
+} from './experiment-field-changes';
 import { caseIdOfExample } from './suite-results';
 
 // ---------------------------------------------------------------------------
@@ -14,6 +20,10 @@ export interface CompareInputRow {
   example: string | null;
   evaluatorName: string;
   score: number | null;
+  /** The evaluator's kind: a model judge's score (`llm_judge`) is not exact. */
+  evaluatorType?: string;
+  /** What the evaluator recorded; the fields that differ are read from it. */
+  details?: unknown;
   [k: string]: unknown;
 }
 
@@ -25,6 +35,8 @@ interface BatchDiffRow {
   scoreA: number | null;
   scoreB: number | null;
   delta: number | null;
+  /** A model judge gave the score. */
+  judge?: boolean;
   status: 'regression' | 'improvement' | 'unchanged' | 'incomparable';
   [k: string]: unknown;
 }
@@ -37,8 +49,8 @@ interface BatchDiffSummary {
   sharedExamples: number;
   onlyInA: string[];
   onlyInB: string[];
-  /** The threshold used to classify regressions/improvements. */
-  regressionThreshold: number;
+  /** The threshold asked for; without one each evaluator has its own (`scoreChange`). */
+  regressionThreshold: number | undefined;
   /**
    * Per-evaluator rollup so users don't have to fold the per-row table
    * themselves. Sorted by mean |Δ| desc (incomparable last), tiebreak alphabetical.
@@ -123,7 +135,7 @@ export function buildBatchDiff(args: {
   rowsA: CompareInputRow[];
   rowsB: CompareInputRow[];
   sort: CompareSort;
-  regressionThreshold: number;
+  regressionThreshold?: number;
 }): BatchDiffResult {
   const { batchIdA, batchIdB, rowsA, rowsB, sort, regressionThreshold } = args;
 
@@ -151,6 +163,9 @@ export function buildBatchDiff(args: {
     return { examples, scores };
   };
 
+  const judges = new Set(
+    [...rowsA, ...rowsB].flatMap((r) => (r.evaluatorType === 'llm_judge' ? [r.evaluatorName] : []))
+  );
   const a = indexed(rowsA);
   const b = indexed(rowsB);
 
@@ -175,12 +190,14 @@ export function buildBatchDiff(args: {
     const scoreA = a.scores.get(key) ?? null;
     const scoreB = b.scores.get(key) ?? null;
     const delta = scoreA != null && scoreB != null ? scoreB - scoreA : null;
-    let status: BatchDiffRow['status'];
-    if (delta == null) status = 'incomparable';
-    else if (delta < -regressionThreshold) status = 'regression';
-    else if (delta > regressionThreshold) status = 'improvement';
-    else status = 'unchanged';
-    return { example, evaluator, scoreA, scoreB, delta, status };
+    const judge = judges.has(evaluator);
+    let status: BatchDiffRow['status'] = 'incomparable';
+    if (delta != null) {
+      const change = scoreChange(delta, judge, regressionThreshold);
+      status =
+        change === 'worse' ? 'regression' : change === 'better' ? 'improvement' : 'unchanged';
+    }
+    return { example, evaluator, scoreA, scoreB, delta, judge, status };
   });
 
   sortDiffRows(rows, sort);
@@ -424,6 +441,28 @@ export interface ComparedRunOutcome {
   example: string;
   outcome: string;
   error: string | null;
+  /** Digests of the example content it was graded against, by how each is known (`gradedContentOf`). */
+  content?: Record<string, string>;
+}
+
+/**
+ * What is known of the content of the example a run was graded against: what its experiment recorded, and
+ * the hash a draft or preview stages its examples under.
+ */
+export function gradedContentOf(
+  run: { example?: string | null },
+  recorded?: Record<string, string> | null
+): Record<string, string> {
+  const staged = run.example && caseIdOfExample(run.example) ? run.example.slice(0, 12) : null;
+  return { ...recorded, ...(staged ? { staged } : {}) };
+}
+
+/** Each way the content is known counts only when both runs have it: a live run against a draft says nothing. */
+function contentDiffers(before: ComparedRunOutcome, after: ComparedRunOutcome): boolean {
+  return Object.entries(before.content ?? {}).some(([kind, digest]) => {
+    const now = after.content?.[kind];
+    return now !== undefined && now !== digest;
+  });
 }
 
 /** Ordering of outcomes for a compare: higher is better. */
@@ -437,6 +476,39 @@ export function outcomeChange(before: string, after: string): 'worse' | 'better'
   return b < a ? 'worse' : 'better';
 }
 
+/** A judge asked twice about the same output gives scores this far apart. */
+const JUDGE_NOISE = 0.05;
+
+/** Whether a score that moved by `delta` counts. A given `threshold` is for every evaluator alike. */
+function scoreChange(
+  delta: number,
+  judge: boolean,
+  threshold = judge ? JUDGE_NOISE : 0
+): 'worse' | 'better' | null {
+  // 0.72 - 0.67 is more than 0.05 as a float.
+  if (Math.abs(delta) <= threshold + 1e-9) return null;
+  return delta < 0 ? 'worse' : 'better';
+}
+
+/**
+ * Whether an example got worse or better between two experiments. Worse: its outcome dropped (passed,
+ * ungraded, failed, errored) or a score fell. Better: neither happened, and its outcome or a score rose.
+ * Without a `threshold`, an example that passes now and did not before is not worse for a judge's opinion.
+ */
+export function exampleVerdict(
+  outcome: { before: string; after: string } | null,
+  scores: ReadonlyArray<{ delta: number; judge: boolean }>,
+  threshold?: number
+): 'worse' | 'better' | null {
+  const ended = outcome && outcomeChange(outcome.before, outcome.after);
+  const passesNow = threshold === undefined && ended === 'better' && outcome?.after === 'passed';
+  const moved = scores
+    .filter((score) => !(score.judge && passesNow))
+    .map((score) => scoreChange(score.delta, score.judge, threshold));
+  if (ended === 'worse' || moved.includes('worse')) return 'worse';
+  return ended === 'better' || moved.includes('better') ? 'better' : null;
+}
+
 /** One experiment as a comparison reads it. */
 export interface ComparedExperimentSide {
   id: string;
@@ -444,6 +516,8 @@ export interface ComparedExperimentSide {
   runs: readonly ComparedRunOutcome[];
   /** Its evaluator scores. */
   results: CompareInputRow[];
+  /** A digest of each evaluator's definition, where recorded. */
+  evaluators?: Record<string, string> | null;
   /** Its outputs, to compare those too. Both sides or neither. */
   outputs?: ExperimentOutputRow[];
 }
@@ -452,14 +526,24 @@ export type ComparedExampleStatus = 'worse' | 'better' | 'changed' | 'same';
 
 export interface ComparedExample {
   example: string;
-  /** `changed`: same outcome and scores, another output (only when outputs were compared). */
+  /**
+   * `changed`: neither worse nor better, but another output (seen when outputs were compared) or other
+   * fields wrong than before: one fixed and one broken leave the score as it was.
+   */
   status: ComparedExampleStatus;
   evaluators: Array<{
     name: string;
     before: number | null;
     after: number | null;
     delta: number | null;
+    /** In an example worse or better: a model judge's reason for each score, or the error that left none. */
+    reasons?: { before: string | null; after: string | null };
   }>;
+  /**
+   * Fields an exact comparison found wrong in one experiment only. Each experiment is judged by the
+   * expected values and evaluators it ran with.
+   */
+  fields: ComparedField[];
   /** Output paths that differ; null when outputs were not compared. */
   differences: Array<{ path: string; before: unknown; after: unknown }> | null;
   /** Set when the example's outcome changed (passed, failed, errored), with the run's error after. */
@@ -481,23 +565,31 @@ export interface ExperimentComparison {
     after: number | null;
     delta: number | null;
   }>;
+  /**
+   * Evaluators defined differently in the two experiments, where that is recorded. They may name other
+   * fields or judge them by other rules, so none of theirs is in `fields`.
+   */
+  changedEvaluators: string[];
+  /**
+   * Examples whose content is known to differ between the two. Another expected output may name other
+   * fields, so none of theirs is in `fields`.
+   */
+  changedExamples: string[];
+  /** The fields that broke or got fixed, each with its examples; the most broken first. */
+  fields: ComparedFieldSummary[];
   examples: ComparedExample[];
   worse: string[];
   better: string[];
   onlyIn: { after: string[]; before: string[] };
 }
 
-/**
- * Compares two experiments. An example is worse when its outcome dropped (passed, ungraded, failed,
- * errored) or an evaluator's score fell by more than `threshold`, better when neither happened and its
- * outcome rose or a score went up.
- */
+/** Compares two experiments, each example by `exampleVerdict`. */
 export function compareExperiments(args: {
   before: ComparedExperimentSide;
   after: ComparedExperimentSide;
   threshold?: number;
 }): ExperimentComparison {
-  const { before, after, threshold = 0 } = args;
+  const { before, after, threshold } = args;
   const outputs = before.outputs && after.outputs ? [before.outputs, after.outputs] : null;
   const scores = buildBatchDiff({
     batchIdA: before.id,
@@ -516,24 +608,47 @@ export function compareExperiments(args: {
       example: name,
       status: 'same',
       evaluators: [],
+      fields: [],
       differences: outputs ? [] : null,
     };
     examples.set(name, entry);
     return entry;
   };
-  const worse = new Set<string>();
-  const better = new Set<string>();
+  const moves = new Map<string, Array<{ delta: number; judge: boolean }>>();
   const byEvaluator = new Map<string, { before: number[]; after: number[] }>();
+  const [detailsBefore, detailsAfter] = [detailsByRow(before.results), detailsByRow(after.results)];
+  const [reasonsBefore, reasonsAfter] = [reasonsByRow(before.results), reasonsByRow(after.results)];
+  const [definedBefore, definedAfter] = [before.evaluators ?? {}, after.evaluators ?? {}];
+  const changedEvaluators = Object.keys(definedAfter)
+    .filter(
+      (name) => Object.hasOwn(definedBefore, name) && definedBefore[name] !== definedAfter[name]
+    )
+    .sort();
+  const outcomesBefore = new Map(before.runs.map((run) => [run.example, run]));
+  const outcomesAfter = new Map(after.runs.map((run) => [run.example, run]));
+  const changedExamples = new Set<string>();
+  for (const [name, now] of outcomesAfter) {
+    const then = outcomesBefore.get(name);
+    if (then && contentDiffers(then, now)) changedExamples.add(unprefixed(name));
+  }
   for (const row of scores.rows) {
     const entry = exampleOf(row.example);
+    const key = rowKey(row.example, row.evaluator);
+    if (!changedEvaluators.includes(row.evaluator) && !changedExamples.has(entry.example))
+      entry.fields.push(
+        ...fieldChanges(row.evaluator, detailsBefore.get(key), detailsAfter.get(key))
+      );
     entry.evaluators.push({
       name: row.evaluator,
       before: row.scoreA,
       after: row.scoreB,
       delta: row.delta,
     });
-    if (row.status === 'regression') worse.add(entry.example);
-    if (row.status === 'improvement') better.add(entry.example);
+    if (row.delta !== null)
+      moves.set(entry.example, [
+        ...(moves.get(entry.example) ?? []),
+        { delta: row.delta, judge: row.judge === true },
+      ]);
     const bucket = byEvaluator.get(row.evaluator) ?? { before: [], after: [] };
     if (row.scoreA !== null) bucket.before.push(row.scoreA);
     if (row.scoreB !== null) bucket.after.push(row.scoreB);
@@ -541,17 +656,12 @@ export function compareExperiments(args: {
   }
   // Which examples each side ran comes from its runs, not its evaluator rows: an errored example
   // has no rows, yet it ran, and passed -> errored is worse, never "only in" the other side.
-  const outcomesBefore = new Map(before.runs.map((run) => [run.example, run]));
-  const outcomesAfter = new Map(after.runs.map((run) => [run.example, run]));
   const ran = (side: Map<string, unknown>, names: string[]) =>
     [...new Set(names.map((name) => unprefixed(name)))].filter((name) => !side.has(name));
   for (const [name, now] of outcomesAfter) {
     const then = outcomesBefore.get(name);
     if (!then) continue;
     const entry = exampleOf(name);
-    const change = outcomeChange(then.outcome, now.outcome);
-    if (change === 'worse') worse.add(entry.example);
-    if (change === 'better') better.add(entry.example);
     if (now.outcome !== then.outcome)
       entry.outcome = { before: then.outcome, after: now.outcome, error: now.error };
   }
@@ -591,14 +701,24 @@ export function compareExperiments(args: {
       before: [...new Set([...onlyIn.before, ...diff.summary.onlyInA.map((n) => unprefixed(n))])],
     };
   }
-  for (const entry of examples.values())
-    entry.status = worse.has(entry.example)
-      ? 'worse'
-      : better.has(entry.example)
-        ? 'better'
-        : changed.has(entry.example)
-          ? 'changed'
-          : 'same';
+  for (const entry of examples.values()) {
+    const verdict = exampleVerdict(
+      entry.outcome ?? null,
+      moves.get(entry.example) ?? [],
+      threshold
+    );
+    entry.status =
+      verdict ?? (changed.has(entry.example) || entry.fields.length > 0 ? 'changed' : 'same');
+    if (!verdict) continue;
+    for (const evaluator of entry.evaluators) {
+      const key = rowKey(entry.example, evaluator.name);
+      const reasons = {
+        before: reasonsBefore.get(key) ?? null,
+        after: reasonsAfter.get(key) ?? null,
+      };
+      if (reasons.before || reasons.after) evaluator.reasons = reasons;
+    }
+  }
   const mean = (xs: number[]) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
   const evaluators = [...byEvaluator]
     .sort(([x], [y]) => x.localeCompare(y))
@@ -609,6 +729,12 @@ export function compareExperiments(args: {
     });
   for (const entry of examples.values())
     entry.evaluators.sort((x, y) => x.name.localeCompare(y.name));
+  for (const entry of examples.values())
+    entry.fields.sort(
+      (x, y) =>
+        x.change.localeCompare(y.change) ||
+        x.path.localeCompare(y.path, undefined, { numeric: true })
+    );
   const list = [...examples.values()].sort((x, y) => x.example.localeCompare(y.example));
   return {
     after: after.id,
@@ -616,11 +742,37 @@ export function compareExperiments(args: {
     compared: list.length,
     same: list.length > 0 && list.every((e) => e.status === 'same'),
     evaluators,
+    changedEvaluators,
+    changedExamples: [...changedExamples].sort(),
+    fields: summarizeFields(list),
     examples: list,
     worse: list.filter((e) => e.status === 'worse').map((e) => e.example),
     better: list.filter((e) => e.status === 'better').map((e) => e.example),
     onlyIn,
   };
+}
+
+const rowKey = (example: string, evaluator: string) => `${example}\x00${evaluator}`;
+
+function reasonsByRow(rows: readonly CompareInputRow[]): Map<string, string> {
+  const reasons = new Map<string, string>();
+  for (const row of rows) {
+    const key = rowKey(exampleLabelOf(row), row.evaluatorName);
+    const reason = row.error ?? (isObject(row.details) ? row.details.rationale : null);
+    if (typeof reason === 'string' && reason.trim() && !reasons.has(key))
+      reasons.set(key, reason.trim());
+  }
+  return reasons;
+}
+
+function detailsByRow(rows: readonly CompareInputRow[]): Map<string, unknown> {
+  const details = new Map<string, unknown>();
+  for (const row of rows) {
+    const key = rowKey(exampleLabelOf(row), row.evaluatorName);
+    // The first row of a duplicate counts, as for its score.
+    if (!details.has(key)) details.set(key, row.details);
+  }
+  return details;
 }
 
 /** An example's dataset name without a draft's content prefix. */

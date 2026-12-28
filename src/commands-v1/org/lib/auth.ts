@@ -84,7 +84,7 @@ export async function login(ctx: HandlerContext): Promise<void> {
     .catch((err: unknown) => {
       if ((err as { status?: number }).status === 401)
         throw new CliError('key_rejected', `The server at ${baseUrl} refused this API key.`, {
-          hint: `Check that you copied all of it and that it was created on ${baseUrl}.`,
+          hint: `The key is not complete, has expired or was revoked, or it is for another server: a self-hosted EigenPal needs \`--base-url <server>\`. The keys and their dates are in Studio under Developers > API keys; create a new one there when it is not in the list.`,
         });
       throw err;
     })) as AuthCheck;

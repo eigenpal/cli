@@ -263,11 +263,16 @@ const taskView = (rc: ResolvedContext, task: VerificationTask) => ({
 });
 
 /** A task answers only to who submitted it, so "not found" says that too. */
-async function ofTask<T>(id: string, read: () => Promise<T>): Promise<T> {
+async function ofTask<T>(id: string, read: () => Promise<T>, part?: string): Promise<T> {
   try {
     return await read();
   } catch (error) {
     if (!(error instanceof ApiError && error.status === 404)) throw error;
+    if (part)
+      throw new CliError('not_found', `Task ${id} has no ${part}, or you did not submit it.`, {
+        hint: `See the task and its status with \`eigenpal verification get ${id}\`. A task has a result once a person has decided it.`,
+        next: [`eigenpal verification get ${id}`],
+      });
     throw new CliError('not_found', `There is no verification task ${id} you submitted.`, {
       hint: 'Pull a task with the API key of the account that submitted it. Tasks waiting for you to review are in `eigenpal reviews list` and in Studio.',
       next: ['eigenpal verification queues list'],
@@ -314,10 +319,15 @@ export async function getTask(ctx: HandlerContext): Promise<void> {
   });
 }
 
-async function download(ctx: HandlerContext, suffix: string, fileName: string): Promise<void> {
+async function download(
+  ctx: HandlerContext,
+  suffix: string,
+  fileName: string,
+  what: string
+): Promise<void> {
   const rc = await resolveContext(ctx, { preferProject: true });
   const id = String(ctx.args.task);
-  const response = await ofTask(id, () => rc.client.getStream(taskPath(id, suffix)));
+  const response = await ofTask(id, () => rc.client.getStream(taskPath(id, suffix)), what);
   const bytes = Buffer.from(await response.arrayBuffer());
   const out = typeof ctx.flags.out === 'string' ? ctx.flags.out : undefined;
   const name = attachmentName(response.headers.get('content-disposition')) ?? fileName;
@@ -344,7 +354,8 @@ export const downloadTaskFile = (ctx: HandlerContext) =>
   download(
     ctx,
     `/files/${encodeURIComponent(String(ctx.args.file))}/content`,
-    String(ctx.args.file)
+    String(ctx.args.file),
+    `file ${ctx.args.file}`
   );
 
 export async function downloadEvidence(ctx: HandlerContext): Promise<void> {
@@ -353,5 +364,5 @@ export async function downloadEvidence(ctx: HandlerContext): Promise<void> {
     throw new CliError('invalid_value', `"${kind}" is neither source nor result.`, {
       hint: 'source is the evidence as it was submitted, result the evidence with the reviewer’s decisions.',
     });
-  await download(ctx, `/evidence/${kind}`, `${kind}.json`);
+  await download(ctx, `/evidence/${kind}`, `${kind}.json`, `${kind} evidence`);
 }

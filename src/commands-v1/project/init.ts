@@ -31,10 +31,10 @@ import { git } from '../../lib/git';
 import { remoteRepositoryPath } from '../../lib/link';
 import { projectIdFromOrigin, readProjectConnection } from '../../lib/project';
 import { studioUrl } from '../../lib/studio-url';
-import { configureGitSignIn, gitLfsInstalled } from './lib/git-setup';
+import { configureGitSignIn, gitInstalled, gitLfsInstalled, lfsBesideCheck } from './lib/git-setup';
 import {
   createProjectRemote,
-  eigenpalGitUnavailable,
+  initRefusal,
   originOf,
   projectNameProblem,
   projectSlug,
@@ -220,7 +220,8 @@ async function runInit(ctx: HandlerContext): Promise<void> {
       return;
     }
     const resolved = await signIn(ctx);
-    await assertEigenpalGit(resolved, name);
+    await assertMayInit(resolved, null);
+    assertGit();
     progress(`${shown} is already scaffolded; creating its repository.`);
     await writeLockfile(target);
     const created = await finishRemote(target, name, shown, resolved);
@@ -236,7 +237,7 @@ async function runInit(ctx: HandlerContext): Promise<void> {
   let resolved: ResolvedContext | null = null;
   if (remote) {
     resolved = await signIn(ctx);
-    await assertEigenpalGit(resolved, name);
+    await assertMayInit(resolved, filesOnlyCommand(ctx, name));
     const problem = await projectNameProblem(resolved.config, name);
     if (problem)
       throw new CliError(
@@ -244,6 +245,8 @@ async function runInit(ctx: HandlerContext): Promise<void> {
         problem
       );
   }
+
+  if (remote) assertGit();
 
   // EigenPal Git serves Git LFS: dataset files go there when git-lfs is set up on this machine.
   scaffold(starter, join(resolveStartersRoot(), starter), target, name, {
@@ -300,7 +303,7 @@ function lfsOnInClone(target: string): boolean {
   if (lfsReady(target)) return true;
   if (!gitLfsInstalled()) return false;
   const install = git(target, ['lfs', 'install', '--local']);
-  if (install.ok && lfsReady(target)) {
+  if ((install.ok || lfsBesideCheck(target, install.stderr)) && lfsReady(target)) {
     progress(
       'Turned on Git LFS for this clone (git lfs install --local): dataset files go to LFS.'
     );
@@ -535,6 +538,15 @@ function safeLink(root: string) {
   }
 }
 
+/** Without Git the first commit cannot be pushed: said before a project is made that would stay empty. */
+function assertGit(): void {
+  if (!gitInstalled())
+    throw new CliError('server_error', 'Git is not installed, so nothing was created or written.', {
+      hint: 'Install Git (https://git-scm.com/downloads), then run the command again.',
+      next: [],
+    });
+}
+
 async function signIn(ctx: HandlerContext): Promise<ResolvedContext> {
   try {
     return await resolveContext(ctx);
@@ -548,18 +560,58 @@ async function signIn(ctx: HandlerContext): Promise<ResolvedContext> {
   }
 }
 
+/** This `init` again with `--no-remote`: the same folder and starter. */
+function filesOnlyCommand(ctx: HandlerContext, name: string): string {
+  const quote = (value: string) =>
+    /^[\w./@-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+  // Without a name `init` is about the current folder.
+  const dir = (ctx.flags.dir as string | undefined) ?? (ctx.args.name ? undefined : '.');
+  const starter = ctx.flags.starter as string | undefined;
+  return [
+    `eigenpal init ${name} --no-remote`,
+    ...(dir ? [`--dir ${quote(dir)}`] : []),
+    ...(starter ? [`--starter ${starter}`] : []),
+  ].join(' ');
+}
+
+const ASK_TO_DEPLOY =
+  'Ask an organization owner or admin to run this command, or to change Settings > Release rules.';
+
 /**
- * Before a file is written: a server without EigenPal Git (a single-tenant install) cannot take
- * the project, so say so and show the supported path, a GitHub or GitLab repository.
+ * Before a file is written or a project created. A server without EigenPal Git (a single-tenant
+ * install) cannot take the project: show the supported path, a GitHub or GitLab repository. Somebody
+ * the release rules do not let deploy cannot make the first push: say who can.
  */
-async function assertEigenpalGit(resolved: ResolvedContext, name: string): Promise<void> {
-  const reason = await eigenpalGitUnavailable(resolved.config);
-  if (!reason) return;
+async function assertMayInit(
+  resolved: ResolvedContext,
+  /** The same command writing only the files; null when they are there already. */
+  filesOnly: string | null
+): Promise<void> {
+  const refusal = await initRefusal(resolved.config);
+  if (!refusal) return;
+  const next = filesOnly ? [filesOnly] : [];
+  if (refusal.why === 'may_not_deploy')
+    throw new CliError(
+      'forbidden',
+      `The organization's release rules do not let you deploy, and the first push of a new project goes live. Nothing was created${filesOnly ? ' or written' : ''}.`,
+      {
+        hint: `${ASK_TO_DEPLOY}${filesOnly ? ' With --no-remote init writes only the files, and they can run init in that folder later.' : ''}`,
+        next,
+      }
+    );
   const importPage = `${studioOrigin(resolved.baseUrl)}/projects/new?source=github`;
-  throw new CliError('conflict', `${reason} Nothing was written.`, {
+  throw new CliError('conflict', `${refusal.reason} Nothing was written.`, {
     hint: `Projects on ${resolved.baseUrl} live in a GitHub or GitLab repository. Clone your repository, run \`eigenpal init\` inside it, commit, then run \`eigenpal projects create\` there: it pushes the files to the production branch and creates the project (or import the repository in Studio: ${importPage}).`,
-    next: [`eigenpal init ${name} --no-remote`],
+    next,
   });
+}
+
+/** Git in the folder is not signed in to EigenPal: say it, and that `link` sets it up. */
+function warnGitSignIn(shown: string, reason: string): void {
+  warning(
+    'git_sign_in_not_set_up',
+    `\`git pull\` and \`git push\` in ${folderName(shown)} cannot sign in to EigenPal yet: ${reason.trim().replace(/\.$/, '')}. Run \`eigenpal link\` in the folder to set it up.`
+  );
 }
 
 /** Create the repository and push; a failure after the scaffold is an error that says how to finish. */
@@ -571,23 +623,43 @@ async function finishRemote(
 ): Promise<ProjectRemoteResult & { ok: true }> {
   const result = await createProjectRemote({ root: target, name, config: resolved.config });
   if (result.ok) {
-    // `createProjectRemote` writes the old helper name; the 1.0 helper replaces it.
+    // `createProjectRemote` writes the old helper name; the 1.0 helper replaces it. The project is
+    // pushed by now, so a clone Git cannot be set up in is a warning.
     await configureGitSignIn({
       gitRoot: target,
       remoteUrl: result.remoteUrl,
       profile: resolved.profile?.name ?? null,
       config: resolved.config,
-    });
+    }).catch((error: Error) => warnGitSignIn(shown, error.message));
     return result;
   }
   const rerun = `cd ${shown} && eigenpal init ${name} --dir .`;
+  if (result.gitSignInError) warnGitSignIn(shown, result.gitSignInError);
+  if (result.project && result.mayNotDeploy)
+    throw new CliError(
+      'forbidden',
+      `Project ${result.project.slug} exists and is empty: the organization's release rules do not let you deploy, and its first push goes live.`,
+      {
+        hint: `The files are in ${folderName(shown)}. Ask an organization owner or admin to make the first push, or to change Settings > Release rules.`,
+        next: [],
+        data: { project: result.project },
+      }
+    );
   if (result.project && result.stage === 'git' && originOf(target))
     throw new CliError(
       'network',
       `Project ${result.project.slug} exists, but the push failed: ${result.reason}`,
       {
-        hint: 'The files are scaffolded and the origin is set. Push them, or run init again in the folder.',
-        next: [`cd ${shown} && git push -u origin HEAD:main`, rerun],
+        // `init` signs in by itself; without the clone's sign-in a plain `git push` cannot.
+        ...(result.gitSignInError
+          ? {
+              hint: 'The files are scaffolded and the origin is set. Run init again in the folder to push them.',
+              next: [rerun],
+            }
+          : {
+              hint: 'The files are scaffolded and the origin is set. Push them, or run init again in the folder.',
+              next: [`cd ${shown} && git push -u origin HEAD:main`, rerun],
+            }),
       }
     );
   const code = !result.attempted

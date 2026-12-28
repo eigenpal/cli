@@ -66,7 +66,8 @@ Every option: `eigenpal docs read reference/evaluators`.
 
 ## What eval reports
 
-- Each example is `passed`, `failed` or `ungraded`. `failed` lists the fields that differ and exits 1.
+- Each example is `passed`, `failed`, `errored` (its run ended in an error) or `ungraded`. `failed` lists the
+  fields that differ. A failed or errored example exits 1, and so does a cancelled evaluation.
 - `ungraded` means the example ran and nothing compared it: the automation has no evaluator. When every example is
   ungraded nothing was checked: eval exits 4 with the error `not_checked` (never a pass), its message (the first
   line) is "Nothing was checked: <automation> has no evaluator", `next[0]` is the exact edit (the two calls,

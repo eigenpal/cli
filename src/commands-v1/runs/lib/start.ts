@@ -22,6 +22,7 @@ import {
   pipedNowLine,
   progress,
   setExitCode,
+  toCliError,
   waitFor,
   withPipedWait,
   withWarnings,
@@ -31,7 +32,7 @@ import {
 import { isAutomationId } from '../../../lib/automation-id';
 import { fieldsFromJsonSchema, type InputField } from '../../../lib/automation-inputs';
 import { buildFailureHint } from '../../../lib/build-failure';
-import { ApiError, type ApiClient } from '../../../lib/client';
+import { ApiError, LINKED_PROJECT_UNSEEN, type ApiClient } from '../../../lib/client';
 import type { CliConfig } from '../../../lib/config';
 import { guessMimeType } from '../../../lib/fs-helpers';
 import { git, gitText, gitTopLevel } from '../../../lib/git';
@@ -197,7 +198,8 @@ async function getAutomation(
   try {
     return (await client.get(`/v1/automations/${encodeURIComponent(name)}${query}`)) as Obj;
   } catch (err) {
-    if (err instanceof ApiError && err.status === 404) throw notLive(name, project);
+    if (err instanceof ApiError && err.status === 404)
+      throw (await unknownProject(client, project)) ?? notLive(name, project);
     throw err;
   }
 }
@@ -213,11 +215,15 @@ async function getPreview(
   try {
     return (await client.get(`/v1/automations/${encodeURIComponent(name)}?${query}`)) as Obj;
   } catch (err) {
-    if (err instanceof ApiError && err.status === 404) {
+    // A branch without a preview is answered as a version that does not exist (400), with that code.
+    const code = err instanceof ApiError ? toCliError(err).code : null;
+    if (code === 'not_found' || (code === 'validation_failed' && looksLikeBranch(err))) {
+      const unknown = await unknownProject(client, project);
+      if (unknown) throw unknown;
       const pending = await pendingPreview(client, project, ref);
       if (pending) throw pending;
       throw new CliError(
-        'not_found',
+        code,
         `No preview of ${name} at ${ref}${project ? ` in project ${project}` : ''}.`,
         {
           hint: 'A preview is the newest build of a pushed branch other than the production branch that changes this project. A branch pushed a moment ago shows up in `eigenpal status` (previews[]) within a minute, first as building. Name one by its branch or the commit of its newest build.',
@@ -229,12 +235,40 @@ async function getPreview(
   }
 }
 
+/** `"<ref>" is not a version ...`, the server's answer for a branch it has no preview of. */
+function looksLikeBranch(err: unknown): boolean {
+  return err instanceof Error && err.message.includes('is not a version');
+}
+
+/** The error for a project that does not exist (or that this key cannot see); null when it is there. */
+async function unknownProject(client: ApiClient, project: string | null): Promise<CliError | null> {
+  if (!project) return null;
+  try {
+    await client.get(`/v1/projects/${encodeURIComponent(project)}`);
+    return null;
+  } catch (err) {
+    // Only the server's own answer about the project counts, not a 404 of anything else.
+    const { code, message, hint } = toCliError(err);
+    if (code !== 'not_found' || !/^Project .*not found/.test(message)) return null;
+    return new CliError('not_found', `Project ${project} not found.`, {
+      hint: hint === LINKED_PROJECT_UNSEEN ? hint : PROJECTS_HINT,
+      next: ['eigenpal projects list'],
+      cause: err,
+    });
+  }
+}
+
 /** A branch preview as `GET /v1/projects/{id}/status` lists it (the fields the CLI reads). */
 export interface PreviewStatus {
   branch: string;
   headCommit: string;
-  /** `failureCause`: whose problem a failed build is; an older server does not say. */
-  build: { status?: string; commitSha?: string; failureCause?: string | null } | null;
+  /** The newest build asked for. `failureCause`: whose problem a failed build is; an older server does not say. */
+  build: {
+    status?: string;
+    commitSha?: string;
+    failureCause?: string | null;
+    warnings?: string[];
+  } | null;
   previewed: boolean;
   waitingForSlot: boolean;
   problem: string | null;
@@ -249,10 +283,9 @@ export function previewState(
   if (preview.build?.status === 'failed' || (preview.problem && !preview.previewed))
     return 'failed';
   if (preview.waitingForSlot) return 'waiting_for_slot';
-  // A newer push builds while the previous build is still previewed.
-  const current =
-    preview.build?.commitSha === undefined || preview.build.commitSha === preview.headCommit;
-  return preview.previewed && current ? 'ready' : 'building';
+  // `previewed` is about the newest build. It may be of an older commit than the head: a commit that
+  // changes no project file builds nothing.
+  return preview.previewed ? 'ready' : 'building';
 }
 
 /** How `eval` and `run` wait for the preview a branch name means (`awaitBranchPreview`). */
@@ -351,7 +384,7 @@ function liveCommitHolding(
 }
 
 /**
- * Wait until the preview a branch name means is the build of the branch's newest commit (dogfood R8:
+ * Wait until the preview a branch name means is the branch's newest build (dogfood R8:
  * `eval invoice@<branch>` 7 s after a push scored the previous commit and said nothing; a push a
  * moment old answered exit 5 "No preview", then exit 6 "still building", although the command takes
  * --timeout). The newest commit is the one this clone pushed (`origin/<branch>`) when EigenPal has not
@@ -508,6 +541,8 @@ async function pendingPreview(
   );
 }
 
+const PROJECTS_HINT = 'See the projects you can open with `eigenpal projects list`.';
+
 function notLive(name: string, project: string | null): CliError {
   return new CliError(
     'not_found',
@@ -629,6 +664,23 @@ export function layoutError(err: unknown, project: string | null): CliError | nu
   });
 }
 
+/**
+ * What starts the draft `<id>@<version>`: `0.0.<ms>` of a workflow, by its name; the draft commit of an
+ * agent, by its id, because its name means the workflow while one of that name is live.
+ */
+export function draftAddress(
+  automation: Pick<DiscoveredAutomation, 'kind' | 'name'>,
+  target: string,
+  project?: string
+): RunAddress {
+  const at = target.lastIndexOf('@');
+  return {
+    ...(project ? { project } : {}),
+    automation: automation.kind === 'agent' ? target.slice(0, at) : automation.name,
+    version: target.slice(at + 1),
+  };
+}
+
 /** Upload the local source as a draft; the address that runs it. */
 export async function prepareDraft(
   resolved: ResolvedContext,
@@ -668,14 +720,9 @@ export async function prepareDraft(
     );
     for (const note of plan.notes) progress(`  ${note}`);
     const label = resolved.project?.slug ?? resolved.project?.ref;
-    // The draft is its version: `0.0.<ms>` of a workflow, the draft commit of an agent.
     return {
       target: plan.target,
-      address: {
-        ...(label ? { project: label } : {}),
-        automation: target.automation.name,
-        version: plan.target.slice(plan.target.lastIndexOf('@') + 1),
-      },
+      address: draftAddress(target.automation, plan.target, label),
       buildWaitMs: plan.buildWaitMs,
     };
   } catch (err) {
@@ -688,6 +735,37 @@ export async function prepareDraft(
 
 /** POST /v1/runs with the input and files; the start body. */
 export async function startRun(
+  client: ApiClient,
+  address: RunAddress,
+  input: { input: Record<string, unknown>; files: string[] },
+  tags: string[]
+): Promise<Obj> {
+  try {
+    return await postRun(client, address, input, tags);
+  } catch (err) {
+    if (
+      !(err instanceof ApiError) ||
+      !address.version ||
+      !err.message.startsWith('Version not found')
+    )
+      throw err;
+    const { code } = toCliError(err);
+    const list = `eigenpal releases list${address.project ? ` --project ${address.project}` : ''}`;
+    // `@live`: without a version, a name in a project folder means its local source.
+    const live = `${address.project ? `${address.project}/` : ''}${address.automation}@live`;
+    throw new CliError(
+      code,
+      `${address.automation} has no version ${address.version}${address.project ? ` in project ${address.project}` : ''}.`,
+      {
+        hint: `See the releases with \`${list}\`, or run what is live: \`eigenpal run ${live}\`.`,
+        next: [list],
+        cause: err,
+      }
+    );
+  }
+}
+
+async function postRun(
   client: ApiClient,
   address: RunAddress,
   input: { input: Record<string, unknown>; files: string[] },
@@ -821,8 +899,8 @@ export async function followRun(
     const { value, timedOut } = await waitFor<Obj>({
       poll: async () => {
         const run = await getRun(client, id);
-        await tail?.poll();
         settled = await runFollowedEnough(client, run);
+        await tail?.poll(settled);
         return run;
       },
       done: () => settled,

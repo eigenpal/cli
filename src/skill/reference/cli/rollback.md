@@ -28,6 +28,7 @@ eigenpal rollback --keep-release --yes
 | Flag                   | Meaning                                                                  |
 | ---------------------- | ------------------------------------------------------------------------ |
 | `--keep-release`       | Do not withdraw the release it leaves                                    |
+| `--plan <id>`          | Only do the plan with this id, as --dry-run printed it                   |
 | `--dry-run`            | Show the plan, change nothing, exit 0                                    |
 | `--no-wait`            | Return as soon as it is started (--no-wait)                              |
 | `--timeout <duration>` | How long to wait, with its unit: 90s, 10m, 2h (default 30m), then exit 3 |
@@ -37,18 +38,18 @@ eigenpal rollback --keep-release --yes
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ project, environment, from{release,commit,buildId}, to{release,commit,buildId}, status, changed, withdrawn[], url, next[] }
+{ project, environment, from{release,commit,buildId}, to{release,commit,buildId}, status, changed, withdrawn[], restored[], goesLiveNext{commit,buildId}, url, next[] }
 ```
 
 ## Exit codes
 
-| Code | Meaning                                                                           |
-| ---- | --------------------------------------------------------------------------------- |
-| 0    | rolled back, or that release is live already (or the plan, with --dry-run)        |
-| 2    | needs --yes without a terminal, or an environment given as the version: use --env |
-| 4    | not allowed by the release rules: ask an organization admin                       |
-| 5    | no such release: eigenpal releases list                                           |
-| 6    | nothing earlier to go back to                                                     |
+| Code | Meaning                                                                                                  |
+| ---- | -------------------------------------------------------------------------------------------------------- |
+| 0    | rolled back, or that release is live already (or the plan, with --dry-run)                               |
+| 2    | needs --yes without a terminal, or an environment given as the version: use --env                        |
+| 4    | not allowed by the release rules: ask an organization admin                                              |
+| 5    | no such release: eigenpal releases list                                                                  |
+| 6    | nothing earlier to go back to, or what is live changed after the plan was shown: nothing was rolled back |
 
 Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
 

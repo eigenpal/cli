@@ -20,9 +20,9 @@ import { HumanReviewEvaluationFixtureSchema } from '../human-review-evaluation';
  * Canonical automation dataset archive layout:
  *
  *   examples/<name>/input.json                REQUIRED, full run input object
- *   examples/<name>/input/<file>              OPTIONAL, files referenced from input.json
- *   examples/<name>/expected.json             OPTIONAL, expected output object
- *   examples/<name>/expected/<file>           OPTIONAL, files referenced from expected.json
+ *   examples/<name>/input/<file>              OPTIONAL, files, named from input.json
+ *   examples/<name>/expected.json             OPTIONAL, expected output, any JSON
+ *   examples/<name>/expected/<file>           OPTIONAL, files, named from expected.json
  *   examples/<name>/meta.json                 OPTIONAL, see DatasetMetaSchema
  *
  * The folder structure itself is the manifest. Importers reject any archive
@@ -180,7 +180,7 @@ export type EvalResultExportRow = z.infer<typeof EvalResultExportRowSchema>;
 
 /**
  * `?format=json` response body. CSV format is documented separately
- * (header row matches the field order of `EvalResultExportRowSchema`).
+ * (header row matches the field order of `EvalResultExportRowSchema`, then `warnings`).
  */
 export const EvalResultsExportJsonSchema = z.object({
   automationId: z.string().min(1),

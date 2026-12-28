@@ -189,6 +189,22 @@ export const CompiledAgentDataSchema = z
 export type CompiledAgentData = z.infer<typeof CompiledAgentDataSchema>;
 
 /**
+ * What is wrong with an agent that has nothing to follow, or null. Every run of such an agent fails before its
+ * first model call. An agent with `.withFilesystem()` may leave instructions out: it runs from its input, files
+ * and skills. `entry` is its `agent.ts`, as the reader knows it.
+ */
+export function agentInstructionsProblem(
+  definition: Pick<CompiledAgentData, 'instructions'> & {
+    manifest: Pick<CompiledAgentData['manifest'], 'filesystem' | 'instructions'>;
+  },
+  entry: string
+): string | null {
+  if (definition.manifest.filesystem) return null;
+  if ((definition.manifest.instructions ?? definition.instructions)?.trim()) return null;
+  return `The agent in ${entry} has no instructions, so every run of it fails. Write what it should do in \`instructions\` of createAgent, or in ${entry.replace(/agent\.ts$/, 'AGENT.md')}.`;
+}
+
+/**
  * A compiled agent: its definition and the hash of the source it came from.
  * Nothing about the platform that compiled it (its Bun, SDK or Zod versions):
  * a build's `agent.json` is this snapshot, and the build digest covers it, so

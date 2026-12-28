@@ -84,9 +84,10 @@ export function publicRunError(
 
 /** The codes of a run a `fail` step rejected, for a webhook: never its message or details. Null for any other run. */
 export function rejectionCodes(
-  error: string | null | undefined
+  error: string | null | undefined,
+  failure?: InternalExecutionFailure | null
 ): Pick<RunError, 'code' | 'statusCode' | 'reason' | 'step'> | null {
-  const run = publicRunError(error);
+  const run = publicRunError(error, failure);
   if (run?.statusCode === undefined) return null;
   const { code, statusCode, reason, step } = run;
   return { code, statusCode, ...(reason ? { reason } : {}), ...(step ? { step } : {}) };

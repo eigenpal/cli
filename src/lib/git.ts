@@ -156,20 +156,42 @@ export function gitBranch(root: string): string | null {
   return branch && branch !== 'HEAD' ? branch : null;
 }
 
+export type ChangedFile = { path: string; untracked: boolean };
+
 /**
- * `git status --porcelain` entries under `root` (untracked files included),
- * leaving out `exclude`; null when git cannot say.
+ * The uncommitted files under `root` (changed, staged, deleted or untracked), leaving out `exclude`; `ok` is
+ * false, with git's own `stderr`, when git cannot say. Read with `-z`: without it Git quotes a name with a
+ * space or an accent (`"n\303\241klady.ts"`). A path is from the top of the repository.
  */
-export function gitStatus(root: string, exclude: string[] = []): string[] | null {
-  const result = git(root, [
+export function gitStatus(
+  root: string,
+  exclude: string[] = []
+): { ok: boolean; stderr: string; files: ChangedFile[] } {
+  const { ok, stdout, stderr } = git(root, [
     'status',
-    '--porcelain',
+    '--porcelain=v1',
+    '-z',
     '--untracked-files=all',
     '--',
     '.',
     ...exclude.map((path) => `:!${path}`),
   ]);
-  return result.ok ? result.stdout.split('\n').filter(Boolean) : null;
+  const files: ChangedFile[] = [];
+  // "XY path\0", and for renames and copies "XY new\0old\0".
+  const fields = ok ? stdout.split('\0') : [];
+  for (let i = 0; i < fields.length; i++) {
+    const entry = fields[i]!;
+    if (entry.length < 4) continue;
+    const status = entry.slice(0, 2);
+    files.push({ path: entry.slice(3), untracked: status === '??' });
+    if (/[RC]/.test(status)) i++;
+  }
+  return { ok, stderr, files };
+}
+
+/** File names for a message, as they are, except control characters: a name must not steer the terminal. */
+export function shownPaths(paths: readonly string[]): string[] {
+  return paths.map((path) => path.replace(/\p{Cc}/gu, '?'));
 }
 
 /** The paths (relative to `root`) that `.gitignore` and the other exclude files ignore. */

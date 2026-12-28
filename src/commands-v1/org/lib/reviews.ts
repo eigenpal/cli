@@ -29,6 +29,7 @@ import type { ApiClient } from '../../../lib/client';
 import { parseReviewScalarValue } from '../../../lib/reviews-cli';
 import { studioUrl } from '../../../lib/studio-url';
 import { newIdempotencyKey } from '../../../lib/upload-reusable-file';
+import { localAutomationName } from '../../runs/lib/records';
 import { automationIdByName, readTextFile, stripNewline, writeDownload } from './common';
 
 type Scalar = string | number | boolean | null;
@@ -277,8 +278,16 @@ export async function listReviews(ctx: HandlerContext): Promise<void> {
   const project = rc.project?.ref ?? null;
   const params: Record<string, string> = {};
   if (project) params.project = project;
-  if (typeof ctx.flags.automation === 'string')
-    params.automation = await automationIdByName(rc.client, ctx.flags.automation, project);
+  if (typeof ctx.flags.automation === 'string') {
+    // An automation of this clone that was never released has only draft runs: the server knows them by its name.
+    const local = await localAutomationName(rc, ctx.flags.automation);
+    params.automation = await automationIdByName(rc.client, ctx.flags.automation, project).catch(
+      (err: unknown) => {
+        if (local && err instanceof CliError && err.code === 'not_found') return local;
+        throw err;
+      }
+    );
+  }
   const status = typeof ctx.flags.status === 'string' ? ctx.flags.status : 'pending';
   if (status !== 'pending') params.status = status;
   if (typeof ctx.flags.waitingSince === 'number')

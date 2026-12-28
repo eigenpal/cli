@@ -4,6 +4,7 @@ import {
   compileQueues,
   declarationLine,
   importedProjectFiles,
+  invokeTargets,
   locksTypescript,
   NEEDS_TYPESCRIPT,
   projectFileEntries,
@@ -13,9 +14,11 @@ import {
   unloadableSchemas,
   unresolvedInvokes,
   workflowSkillProblems,
+  WorkflowSourceError,
   type LocalAgent,
 } from '@eigenpal/project-compiler';
 import {
+  agentInstructionsProblem,
   definitionModules,
   isAgentIdRef,
   MODULES,
@@ -28,7 +31,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { getProcessEnv } from '../env';
 import { agentErrorText, buildLocalAgents } from './agent-build';
@@ -40,16 +43,6 @@ import { loadRootConfig } from './repo';
 import { typecheckProject } from './typecheck';
 import type { OutlineNode, WorkflowManifest } from './workflow-build';
 import { bundleOptions, installIfOutdated } from './workflow-source';
-
-type InvokeTarget = { step: string; target: string };
-
-/** Every `.invoke` of an outline with a target named by text, in every nested block. */
-function invokeTargets(nodes: readonly OutlineNode[]): InvokeTarget[] {
-  return nodes.flatMap((node) => [
-    ...(node.kind === 'invoke' && node.target ? [{ step: node.id, target: node.target }] : []),
-    ...(node.groups ?? []).flatMap((group) => invokeTargets(group.nodes)),
-  ]);
-}
 
 /** The step or invoke with the longest timeout of its own, in every nested block. */
 function longestStep(nodes: readonly OutlineNode[]): { id: string; timeout: number } | undefined {
@@ -431,7 +424,19 @@ async function checkWorkflows(repo: RepoContext): Promise<WorkflowsPart> {
     );
     part.checks.push({ name: 'bundle', status: 'passed' });
   } catch (e) {
-    fail(part, 'EP_BUNDLE', e);
+    // The compiler's own places where it knows them, so each problem names its file and automation.
+    if (e instanceof WorkflowSourceError && e.diagnostics.length)
+      for (const { file, line, column, message } of e.diagnostics) {
+        const path = file && relative(repo.root, resolve(repo.root, file)).split(sep).join('/');
+        part.diagnostics.push({
+          code: 'EP_BUNDLE',
+          severity: 'error',
+          message,
+          // The generated entry is no file of the project.
+          ...(path && !path.startsWith('.eigenpal/') ? { file: path, line, column } : {}),
+        });
+      }
+    else fail(part, 'EP_BUNDLE', e);
     part.checks.push({ name: 'bundle', status: 'failed' });
   } finally {
     await rm(out, { recursive: true, force: true });
@@ -504,12 +509,24 @@ async function checkAgents(repo: RepoContext): Promise<AgentsPart> {
         line: declarationLine(readFileSync(join(repo.root, agent.entry), 'utf8'), reviewQueue),
         automation: agent.name,
       });
+    const noInstructions = agent.ok
+      ? agentInstructionsProblem(agent.definition, agent.entry)
+      : null;
+    if (noInstructions)
+      part.diagnostics.push({
+        code: 'EP_AGENT_NO_INSTRUCTIONS',
+        severity: 'error',
+        message: noInstructions,
+        file: agent.entry,
+        automation: agent.name,
+      });
+    const error = agent.ok ? noInstructions : agentErrorText(agent);
     part.automations.push({
       name: agent.name,
       kind: 'agent',
-      ok: agent.ok,
-      status: agent.ok ? 'passed' : 'failed',
-      ...(agent.ok ? {} : { error: agentErrorText(agent) }),
+      ok: !error,
+      status: error ? 'failed' : 'passed',
+      ...(error ? { error } : {}),
     });
     if (agent.ok) part.sources.push(agent.projectFiles);
     else
@@ -575,7 +592,7 @@ function checkImportedFiles(
   return part;
 }
 
-type RemoteInvoke = InvokeTarget & { entry: string };
+type RemoteInvoke = { step: string; target: string; entry: string };
 
 /**
  * What a workflow invokes outside this repository: another project's workflow, a workflow or an agent
@@ -612,14 +629,17 @@ function checkWorkflowDependencies(
         field: step,
         message,
       });
-    for (const invoke of invokeTargets(manifest.outline ?? [])) {
+    for (const invoke of invokeTargets(manifest)) {
       const { step, target } = invoke;
       if (nameless.some((n) => n.step === step)) continue;
-      // A workflow of another project ('billing/post', pinned or not) is like calling another API: the project
-      // is an isolation boundary, so nothing about it is looked up here. Whether it exists, whether the caller
-      // may run it and which release a pin picks are decided when the child run starts.
-      if (target.includes('/')) continue;
       if (target.startsWith('(')) continue;
+      // A workflow of another project ('billing/post', pinned or not) is like calling another API: who may run
+      // it and which release a pin picks are decided when the child run starts. The instance is asked only
+      // whether the caller could run it today, for a warning.
+      if (target.includes('/')) {
+        if (opts.connected && config) remote.push({ ...invoke, entry: automation.entry });
+        continue;
+      }
       if (repo.automations.some((a) => a.name === target.split('@')[0])) continue;
       if (opts.connected && config) {
         remote.push({ ...invoke, entry: automation.entry });
@@ -705,6 +725,56 @@ function agentIdProblem(
   return `${step} runs the agent ${target}, and this project has no agent.ts in a folder named ${found.name}. ${agents.length ? `Its agents are: ${agents.join(', ')}.` : 'It has no agents.'}`;
 }
 
+/**
+ * A target the caller could not run, as a warning: others may, and access is decided when the run starts. One
+ * message for a target that is missing, closed to the caller or only open to look at.
+ */
+function notRunnable({ entry, step, target }: RemoteInvoke): Diagnostic {
+  return {
+    code: 'EP_INVOKE_TARGET_NOT_RUNNABLE',
+    severity: 'warning',
+    file: entry,
+    field: step,
+    message: `${step} invokes ${target}, which does not exist or which you may not run. A run you start fails at this step.`,
+  };
+}
+
+/** The warning about a workflow of another project ('billing/post'), or null. Nothing here fails the check. */
+async function otherProjectWarning(
+  client: ApiClient,
+  invoke: RemoteInvoke
+): Promise<Diagnostic | null> {
+  const ref = invoke.target.split('@')[0]!;
+  const slash = ref.indexOf('/');
+  try {
+    const found = (await client.get(`/v1/automations/${encodeURIComponent(ref.slice(slash + 1))}`, {
+      project: ref.slice(0, slash),
+    })) as FoundAutomation;
+    return found.myAccess === 'viewer' || found.kind === 'agent' || found.status === 'archived'
+      ? notRunnable(invoke)
+      : null;
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 403))
+      return notRunnable(invoke);
+    return {
+      code: 'EP_INVOKE_TARGET_UNCHECKED',
+      severity: 'warning',
+      file: invoke.entry,
+      field: invoke.step,
+      message: `${invoke.step} invokes ${invoke.target}, which could not be checked: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/** What the check reads of an automation. `myAccess` is null or absent for who opens it by their role, and on older servers. */
+type FoundAutomation = {
+  name?: string;
+  kind?: string;
+  status?: string;
+  myAccess?: string | null;
+  project?: { id: string; slug: string };
+};
+
 /** With `--connected`: every invoked target that is not in this repository exists on the instance. */
 async function checkInstance(
   config: CliConfig | undefined,
@@ -727,9 +797,21 @@ async function checkInstance(
     const { entry, step, target } = invoke;
     const id = target.split('@')[0]!;
     try {
-      const found = await client.get(`/v1/automations/${encodeURIComponent(id)}`);
-      const message = isAgentIdRef(id) && agentIdProblem(repo, project, invoke, found as never);
-      if (!message) continue;
+      if (target.includes('/')) {
+        const warning = await otherProjectWarning(client, invoke);
+        if (warning) part.diagnostics.push(warning);
+        continue;
+      }
+      const found = (await client.get(
+        `/v1/automations/${encodeURIComponent(id)}`
+      )) as FoundAutomation;
+      const message = isAgentIdRef(id) && agentIdProblem(repo, project, invoke, found);
+      if (!message) {
+        // An archived agent whose folder is in the repository comes back with the build.
+        const gone = found.status === 'archived' && !isAgentIdRef(id);
+        if (found.myAccess === 'viewer' || gone) part.diagnostics.push(notRunnable(invoke));
+        continue;
+      }
       passed = false;
       part.diagnostics.push({
         code: 'EP_INVOKE_TARGET_NOT_FOUND',

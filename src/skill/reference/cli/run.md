@@ -12,7 +12,7 @@ eigenpal run [<project>/]<automation>[@<version|range|live|branch|commit>] [file
 
 ```bash
 eigenpal run invoice-extraction ./samples/inv-001.pdf
-eigenpal run payment-review --input amount=7200
+eigenpal run payment-review --input amount=7200 --input approved=true --input beneficiary="Example supplier"
 eigenpal run payment-review --input @case.json
 eigenpal run payment-review --example over-limit-eur
 eigenpal run invoice-extraction@feature/new-vendor ./samples/inv-001.pdf
@@ -41,19 +41,19 @@ eigenpal run invoice-extraction@feature/new-vendor ./samples/inv-001.pdf
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),reason (the business reason code the fail step gave; null when it gave none),details (the data it gave beside it; may hold document data),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
+{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),reason (the business reason code the fail step gave; null when it gave none),details (the data it gave beside it; may hold document data),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started; attempts, when over 1, says how often the step was tried), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
 ```
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                                     |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | succeeded, or stopped for a person (a review step): status waiting, waitingFor names the review, and the run carries on once it is done (next[0] opens the review, next[1] follows the run) |
-| 1    | the run failed; every step's output: eigenpal runs get <run> --full                                                                                                                         |
-| 2    | bad input: eigenpal automations get <automation>                                                                                                                                            |
-| 3    | still running: eigenpal runs get <run> --wait                                                                                                                                               |
-| 4    | not signed in: eigenpal auth login                                                                                                                                                          |
-| 5    | no such automation: eigenpal automations list; or @<branch> has no preview because its commit is already live (not_found): next[0] runs <automation>@live                                   |
+| Code | Meaning                                                                                                                                                                                                                                           |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | succeeded, or stopped for a person (a review step): status waiting, waitingFor names the review, or says that this key cannot open it, and the run carries on once it is done (next opens the review when it can be opened, then follows the run) |
+| 1    | the run failed; every step's output: eigenpal runs get <run> --full                                                                                                                                                                               |
+| 2    | bad input: eigenpal automations get <automation>                                                                                                                                                                                                  |
+| 3    | still running: eigenpal runs get <run> --wait                                                                                                                                                                                                     |
+| 4    | not signed in: eigenpal auth login                                                                                                                                                                                                                |
+| 5    | no such automation: eigenpal automations list; or @<branch> has no preview because its commit is already live (not_found): next[0] runs <automation>@live                                                                                         |
 
 Changes nothing that cannot be undone; never asks.
 

@@ -3,7 +3,12 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { draftName, snapshotWorkingTree, snapshotWorkingTreeWithTree } from './agent-draft';
+import {
+  draftName,
+  snapshotWorkingTree,
+  snapshotWorkingTreeWithTree,
+  uploadAgentDraft,
+} from './agent-draft';
 
 const identity = { name: 'Dev', email: 'dev.person@example.com' };
 const env = {
@@ -130,6 +135,52 @@ describe('agent drafts', () => {
     expect(() => snapshotWorkingTree(root, identity)).toThrow(/\.env looks like credentials/);
     writeFileSync(join(root, '.gitignore'), '.env\n');
     expect(snapshotWorkingTree(root, identity)).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  test('without EigenPal Git (a Helm install) it says so, and how to try a change', async () => {
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => Response.json({ remoteUrl: 'https://gitlab.example.com/acme/automations' }),
+    });
+    try {
+      const error = await uploadAgentDraft(tmpdir(), {
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        apiKey: 'test',
+      } as Parameters<typeof uploadAgentDraft>[1]).catch((e) => e);
+      expect(error).toMatchObject({ code: 'conflict' });
+      expect(error.message).toContain('no EigenPal Git');
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test('never sends the API key to a Git host, not even to a group named projects', async () => {
+    let repository = '';
+    const requests: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: (request) => {
+        const { origin, pathname } = new URL(request.url);
+        requests.push(pathname);
+        return Response.json({ remoteUrl: `${origin}/acme/projects/${repository}` });
+      },
+    });
+    try {
+      for (repository of ['foo.git', 'foo', 'prj_loans']) {
+        const error = await uploadAgentDraft(tmpdir(), {
+          baseUrl: `http://127.0.0.1:${server.port}`,
+          apiKey: 'test',
+        } as Parameters<typeof uploadAgentDraft>[1]).catch((e) => e);
+        expect(error).toMatchObject({ code: 'conflict' });
+      }
+      expect(
+        requests.filter((path) => path.includes('/projects/') || path.includes('/init/'))
+      ).toEqual([]);
+    } finally {
+      server.stop(true);
+    }
   });
 
   test('each developer gets one draft name', () => {

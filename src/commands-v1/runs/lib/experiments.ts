@@ -1,5 +1,5 @@
 /** Experiments on the server: resolve by id, follow, list, compare, baseline. */
-import { isDevDraftVersion, outcomeChange } from '@eigenpal/types';
+import { exampleVerdict, isDevDraftVersion } from '@eigenpal/types';
 import { CliError, waitFor, type PipedClock } from '../../../kernel';
 import { isAutomationId } from '../../../lib/automation-id';
 import { ApiError, type ApiClient } from '../../../lib/client';
@@ -104,6 +104,9 @@ export async function loadExperiment(
       automation: name,
       kind: typeof automation?.kind === 'string' ? automation.kind : null,
       hasPage: registered !== null,
+      // Not live: what is live under its name can be the workflow it replaces.
+      pageId:
+        automation?.kind === 'agent' && automation.status === 'archived' ? automationId : null,
     },
   };
 }
@@ -212,7 +215,7 @@ export async function findBaseline(
   client: ApiClient,
   automationId: string,
   current: string,
-  /** An experiment id, or null for the newest succeeded experiment of a released version. */
+  /** An experiment id, or null for the newest succeeded experiment of what was live. */
   baseline: string | null
 ): Promise<string | null> {
   if (baseline !== null) return baseline;
@@ -223,19 +226,17 @@ export async function findBaseline(
     (e) =>
       e.id !== current &&
       // A draft's list holds its automation's live experiments too: the baseline is a live one.
-      (e.source == null || e.source === 'live') &&
+      // Its version is null when the project goes live on a push and never made a release.
+      (e.source === 'live' || (e.source == null && typeof e.version === 'string')) &&
       experimentState(e) === 'succeeded' &&
-      typeof e.version === 'string' &&
-      !isDevDraftVersion(e.version)
+      !(typeof e.version === 'string' && isDevDraftVersion(e.version))
   );
   return match ? String(match.id) : null;
 }
 
 /**
  * Which examples got worse or better against a baseline experiment view, by the rule of
- * `eigenpal experiments compare`: an example is worse when its outcome dropped (passed, ungraded,
- * failed, errored) or an evaluator's score fell, better when neither happened and its outcome rose
- * or a score went up. (Only pass flips were counted here, so a score that fell under a still-passing
+ * `eigenpal experiments compare` (`exampleVerdict`). (Only pass flips were counted here, so a score that fell under a still-passing
  * pass rule showed nothing worse while `compare` listed it.)
  */
 export function baselineSummary(now: Obj, before: Obj): Obj {
@@ -265,23 +266,15 @@ export function baselineSummary(now: Obj, before: Obj): Obj {
 
 /** Whether one example got worse or better between two experiment views (see `baselineSummary`). */
 export function exampleChange(before: Obj, after: Obj): 'worse' | 'better' | null {
-  const scores = (example: Obj) =>
-    new Map(
-      ((example.evaluators as Obj[]) ?? []).flatMap((ev) =>
-        typeof ev.name === 'string' && typeof ev.score === 'number' ? [[ev.name, ev.score]] : []
-      ) as Array<[string, number]>
-    );
-  const then = scores(before);
-  let fell = false;
-  let rose = false;
-  for (const [name, score] of scores(after)) {
-    const old = then.get(name);
-    if (old === undefined) continue;
-    if (score < old) fell = true;
-    if (score > old) rose = true;
-  }
-  const outcome = outcomeChange(String(before.outcome), String(after.outcome));
-  if (outcome === 'worse' || fell) return 'worse';
-  if (outcome === 'better' || rose) return 'better';
-  return null;
+  const evaluators = (example: Obj) => (example.evaluators as Obj[]) ?? [];
+  const then = new Map(evaluators(before).map((ev) => [ev.name, ev]));
+  return exampleVerdict(
+    { before: String(before.outcome), after: String(after.outcome) },
+    evaluators(after).flatMap((ev) => {
+      const old = then.get(ev.name);
+      return typeof ev.score === 'number' && typeof old?.score === 'number'
+        ? [{ delta: ev.score - old.score, judge: ev.judge === true || old.judge === true }]
+        : [];
+    })
+  );
 }

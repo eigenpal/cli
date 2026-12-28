@@ -4,6 +4,7 @@
  * `code`, never on `message`. Rendered into the docs by `renderErrorCatalog`.
  */
 import { CommanderError } from 'commander';
+import { getProcessEnv } from '../env';
 import { ApiError, HtmlResponseError } from '../lib/client';
 import { isConnectionFailure, UnreachableError } from '../lib/format-error';
 import type { ExitCode, Lane } from './types';
@@ -222,6 +223,11 @@ export const ERROR_CATALOG = {
     hint: 'Ask a reviewer to approve the request at its URL, then run the command again.',
     when: 'A person must approve first (a protected branch or a promotion request).',
   },
+  sign_in_required: {
+    exitCode: 6,
+    hint: 'Whoever asked for it first signs in to EigenPal again, or somebody else runs the command.',
+    when: 'A release or promotion waits: with single sign-on, whoever asked for it has to sign in again.',
+  },
   environment_read_only: {
     exitCode: 6,
     hint: 'Edit in the first environment of the project, then promote.',
@@ -272,6 +278,11 @@ export const ERROR_CATALOG = {
     exitCode: 1,
     hint: 'Fix the fields listed in issues, then retry.',
     when: 'The server refused the request as invalid (HTTP 400 or 422).',
+  },
+  insufficient_credits: {
+    exitCode: 1,
+    hint: 'Nothing was started. An owner or admin can see the plan and its credits in Settings > Billing.',
+    when: 'The organization has no credits left (HTTP 402).',
   },
   server_error: {
     exitCode: 1,
@@ -419,6 +430,7 @@ function issuesOf(body: Record<string, unknown>): Issue[] {
 /** The catalog code for an HTTP status (CLI_SPEC 4.5). */
 export function codeForStatus(status: number): ErrorCode {
   if (status === 401) return 'key_rejected';
+  if (status === 402) return 'insufficient_credits';
   if (status === 403) return 'forbidden';
   if (status === 404) return 'not_found';
   if (status === 409) return 'conflict';
@@ -440,15 +452,26 @@ export function fromApiError(err: ApiError): CliError {
   if (serverCode === 'ambiguous_project') return ambiguousFromServer(body, err);
   const code = isCatalogCode(serverCode) ? serverCode : codeForStatus(err.status);
   const issues = issuesOf(body);
-  const message =
+  let message =
     (typeof body.message === 'string' && body.message) ||
     issues[0]?.message ||
     (typeof err.body === 'string' && err.body.length < 300 && err.body) ||
     `The server answered HTTP ${err.status}.`;
   const requestId = typeof body.requestId === 'string' ? body.requestId : null;
   let hint = typeof body.hint === 'string' && body.hint ? body.hint : undefined;
-  if (!hint && code === 'rate_limited' && err.retryAfterSeconds !== undefined)
+  // The server's general words for these two are for an HTTP client: a header to read, a header to send.
+  // A full storage quota is a 429 too, without a time to wait: its own hint stays.
+  if (err.retryAfterSeconds !== undefined && code === 'rate_limited')
     hint = `Wait ${err.retryAfterSeconds}s, then retry.`;
+  else if (code === 'rate_limited' && hint?.includes('Retry-After header')) hint = undefined;
+  if (code === 'key_rejected') {
+    message = 'The server refused the API key.';
+    const signIn =
+      'Run `eigenpal auth login` to save a new one (with `--base-url <server>` for a self-hosted EigenPal).';
+    hint = getProcessEnv().EIGENPAL_API_KEY
+      ? `${signIn} EIGENPAL_API_KEY is set, and its key is used unless you pass --profile: put a valid key there, or unset it.`
+      : signIn;
+  }
   // Fields a route adds at the top level (`request` on approval_required, `build` on build_failed).
   // `error` and `details` come only from routes outside the public contract: never copied on.
   const known = new Set([
@@ -520,7 +543,7 @@ export function toCliError(err: unknown): CliError {
     if (err.status === 404)
       return new CliError('not_found', err.message, {
         status: 404,
-        hint: 'Check the path in the API reference (`eigenpal docs search api`). The OpenAPI document is GET /api/openapi.json.',
+        hint: 'Either this address is not an EigenPal server (check --base-url, EIGENPAL_BASE_URL or the saved sign-in), or the path is wrong: see the API reference (`eigenpal docs search api`). The OpenAPI document is GET /api/openapi.json.',
         cause: err,
       });
     return new CliError('network', err.message, {

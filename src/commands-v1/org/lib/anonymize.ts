@@ -10,6 +10,7 @@
 import {
   anonymizedDownloadName,
   ANONYMIZER_DISABLED_CODE,
+  ANONYMIZER_FORMAT_BY_EXTENSION,
   ANONYMIZER_LIMITS,
   ANONYMIZER_PENDING_STATUSES,
   AnonymizerBatchIdSchema,
@@ -59,38 +60,6 @@ export function batchUrl(baseUrl: string, batchId: string): string {
 // Local files
 // ---------------------------------------------------------------------------
 
-/**
- * Which files the anonymizer reads, by extension. Mirrors
- * `detectAnonymizeFormat` in `@eigenpal/anonymize` (the CLI cannot bundle the
- * engine); the server decides in the end.
- */
-const FORMAT_BY_EXTENSION: Record<string, AnonymizerFormat> = {
-  pdf: 'pdf',
-  docx: 'docx',
-  pptx: 'pptx',
-  xlsx: 'xlsx',
-  ...Object.fromEntries(
-    [
-      'txt',
-      'text',
-      'csv',
-      'tsv',
-      'md',
-      'markdown',
-      'json',
-      'jsonl',
-      'ndjson',
-      'html',
-      'htm',
-      'xml',
-      'yaml',
-      'yml',
-      'log',
-      'eml',
-    ].map((ext) => [ext, 'text' as const])
-  ),
-};
-
 const CONTENT_TYPES: Record<AnonymizerFormat, string> = {
   pdf: 'application/pdf',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -99,8 +68,9 @@ const CONTENT_TYPES: Record<AnonymizerFormat, string> = {
   text: 'text/plain',
 };
 
+/** The format a file is read as, by its extension; the server decides in the end. */
 export function formatOf(filename: string): AnonymizerFormat | null {
-  return FORMAT_BY_EXTENSION[extname(filename).slice(1).toLowerCase()] ?? null;
+  return ANONYMIZER_FORMAT_BY_EXTENSION.get(extname(filename).slice(1).toLowerCase()) ?? null;
 }
 
 export interface LocalDocument {

@@ -9,7 +9,7 @@
  * something else than the branch checked out here.
  */
 import { CliError } from '../../../kernel';
-import { git } from '../../../lib/git';
+import { git, gitStatus } from '../../../lib/git';
 
 export interface LocalGitState {
   /** The checked-out branch; null on a detached HEAD. */
@@ -63,9 +63,9 @@ export function localGitState(root: string): LocalGitState | null {
   if (inside.stdout.trim() !== 'true') return null;
   const branch = lookup(root, ['symbolic-ref', '-q', '--short', 'HEAD']);
   const head = lookup(root, ['rev-parse', '--verify', '-q', 'HEAD']);
-  const uncommitted = read(root, ['status', '--porcelain', '--untracked-files=all', '--', '.'])
-    .split('\n')
-    .filter(Boolean);
+  const status = gitStatus(root);
+  if (!status.ok) throw gitFailed(['status'], status.stderr);
+  const uncommitted = status.files.map((file) => file.path);
   let upstream: string | null = null;
   if (branch) {
     // The configured upstream, when its remote-tracking ref exists.

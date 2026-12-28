@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { draftAddress } from '../commands-v1/runs/lib/start';
 import { ApiError } from './client';
 import type { CliConfig } from './config';
 import {
@@ -166,6 +167,41 @@ describe('ensureAgentDraftRunnable', () => {
     const { client, posts } = fake();
     expect(await ensureAgentDraftRunnable(client, 'vendor-risk', source)).toBe('agent_risk');
     expect(posts).toEqual([]);
+  });
+
+  test('a live workflow of that name is not taken for the agent the source turns it into', async () => {
+    const posts: string[] = [];
+    const client = (answer: object) =>
+      ({
+        get: async () => ({ id: 'wf_risk', kind: 'workflow' }),
+        post: async (path: string) => {
+          posts.push(path);
+          return answer;
+        },
+      }) as unknown as Parameters<typeof ensureAgentDraftRunnable>[0];
+    const turned = client({ agentIds: { 'vendor-risk': 'agent_risk' } });
+    expect(await ensureAgentDraftRunnable(turned, 'vendor-risk', source)).toBe('agent_risk');
+    expect(posts).toEqual(['/api/agent-drafts']);
+    // An older server does not say: refused, never the workflow at a commit it has no version of.
+    await expect(ensureAgentDraftRunnable(client({}), 'vendor-risk', source)).rejects.toThrow(
+      'vendor-risk is a live workflow'
+    );
+    // This server says that it registered no such agent.
+    await expect(
+      ensureAgentDraftRunnable(client({ agentIds: {} }), 'vendor-risk', source)
+    ).rejects.toThrow('did not register it');
+  });
+
+  test('its run names the agent by id, a workflow draft by name', () => {
+    expect(draftAddress({ kind: 'agent', name: 'risk' }, 'agent_1@abc', 'loans')).toEqual({
+      project: 'loans',
+      automation: 'agent_1',
+      version: 'abc',
+    });
+    expect(draftAddress({ kind: 'workflow', name: 'risk' }, 'wf_1@0.0.5')).toEqual({
+      automation: 'risk',
+      version: '0.0.5',
+    });
   });
 
   test('a failure other than not found is not taken for a new agent', async () => {

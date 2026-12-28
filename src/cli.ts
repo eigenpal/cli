@@ -8,7 +8,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { allCommands } from './commands-v1';
 import { buildCommanderProgram } from './kernel/commander-tree';
-import { takeInterruptNote } from './kernel/output';
+import { clearWaitingLine, takeInterruptHandler, takeInterruptNote } from './kernel/output';
 import { runCli, setDefaultCommands } from './kernel/run';
 
 const __filename = path.resolve(fileURLToPath(import.meta.url));
@@ -47,12 +47,15 @@ function exitQuietlyOnClosedPipe(stream: NodeJS.WriteStream): void {
 if (isEntryPoint()) {
   // Stopped (Ctrl-C, or an agent's shell at its timeout): say what keeps running on the server first.
   const stop = (code: number) => {
+    const close = takeInterruptHandler();
+    if (close) return close();
+    clearWaitingLine();
     const note = takeInterruptNote();
     if (note) process.stderr.write(`\n${note}\n`);
     process.exit(code);
   };
-  process.once('SIGINT', () => stop(130));
-  process.once('SIGTERM', () => stop(143));
+  process.on('SIGINT', () => stop(130));
+  process.on('SIGTERM', () => stop(143));
   exitQuietlyOnClosedPipe(process.stdout);
   exitQuietlyOnClosedPipe(process.stderr);
   const code = await runCli(process.argv.slice(2));

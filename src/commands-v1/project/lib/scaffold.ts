@@ -234,14 +234,21 @@ function runNpm(
       cwd,
       stdio: ['ignore', 'ignore', 'pipe'],
       shell: process.platform === 'win32',
-      timeout: 120_000,
     });
+    // Not spawn's own `timeout`: without npm that timer is never cleared and holds the command for two minutes.
+    const timer = setTimeout(() => child.kill(), 120_000);
     let stderr = '';
     child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
       stderr += chunk;
     });
-    child.on('error', (error) => resolvePromise({ status: null, stderr, error }));
-    child.on('close', (status) => resolvePromise({ status, stderr }));
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolvePromise({ status: null, stderr, error });
+    });
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolvePromise({ status, stderr });
+    });
   });
 }
 

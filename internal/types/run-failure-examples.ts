@@ -22,6 +22,15 @@ export const STANDARD_RUN_FAILURE_EXAMPLES: ReadonlyArray<{
     ['llm_model_not_found', 'The model provider does not recognize the requested model.'],
     ['run_timeout', "The run took longer than its workflow's `timeout`."],
     ['agent_limit_reached', 'The agent reached its execution limit.'],
+    ['insufficient_credits', 'The organization has no credits left.'],
+    ['agent_instructions_missing', 'The agent has no instructions.'],
+    ['worker_stopped', 'The worker that ran the agent stopped, and the run was not repeated.'],
+    [
+      'code_bundle_missing',
+      'The built code of this version is no longer in storage. Build the project again.',
+    ],
+    ['agent_tool_failed', "A tool of the agent failed. The run's log shows the reason."],
+    ['agent_context_too_long', "The agent's conversation got too long."],
     ['unknown_error', 'A failure without a classified code was recorded.'],
   ].map(([code, message]) => ({
     error: { code, message, retryable: false },

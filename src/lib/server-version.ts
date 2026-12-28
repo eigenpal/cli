@@ -68,6 +68,17 @@ export function versionWarning(cli: string, server: string, url: string): string
   return `This CLI is ${cli} and the server at ${url} runs ${server}. Install the matching CLI: ${upgradeCommand(server)}`;
 }
 
+/** The Node.js major version this CLI is made for (`engines` in package.json). */
+const NEEDS_NODE = 22;
+
+/** The warning when this CLI runs on an older Node.js: what fails there names something else as the reason. */
+export function nodeWarning(node = process.versions.node): string | null {
+  const major = Number.parseInt(node, 10);
+  return major < NEEDS_NODE
+    ? `This is Node.js ${node}, and the CLI needs Node.js ${NEEDS_NODE} or later: errors below may come from that. Install a newer Node.js first (https://nodejs.org).`
+    : null;
+}
+
 function stateFile(): string {
   return join(configDir(), 'version-check.json');
 }

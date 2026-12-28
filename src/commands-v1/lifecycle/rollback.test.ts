@@ -21,6 +21,8 @@ const answer = (status: 'planned' | 'rolled_back', over: Record<string, unknown>
   to: { id: r170.buildId, commit: r170.commit, digest: null },
   changed: ['payment-review'],
   note: 'A rollback archives workflows and agents added after the target build.',
+  archived: [],
+  undo: false,
   release: '1.7.0',
   withdrawn: ['1.8.0'],
   refusal: null,
@@ -65,6 +67,7 @@ describe('eigenpal rollback', () => {
       to: { release: '1.7.0', commit: r170.commit, buildId: r170.buildId },
       status: 'live',
       withdrawn: ['1.8.0'],
+      restored: [],
       url: `${staging.url}/finance-ops/settings?org=org_1#releases`,
       changed: true,
       next: [
@@ -75,7 +78,10 @@ describe('eigenpal rollback', () => {
     });
     expect(staging.callsTo('POST', ROLLBACK).map((c) => c.body)).toEqual([
       { environment: 'staging', dryRun: true },
-      { environment: 'staging' },
+      {
+        environment: 'staging',
+        planned: { from: r180.buildId, to: r170.buildId, withdrawn: ['1.8.0'], restored: [] },
+      },
     ]);
     expect(dev.callsTo('POST', ROLLBACK)).toHaveLength(0);
   });
@@ -94,8 +100,13 @@ describe('eigenpal rollback', () => {
         to: { release: '1.7.0', commit: r170.commit, buildId: r170.buildId },
         queueChanges,
         withdrawn: ['1.8.0'],
+        restored: [],
         note: 'A rollback archives workflows and agents added after the target build.',
-        next: ['eigenpal rollback 1.7.0 --keep-release --yes --env staging --project finance-ops'],
+        next: [
+          expect.stringMatching(
+            /^eigenpal rollback 1\.7\.0 --keep-release --plan [0-9a-f]{12} --yes --env staging --project finance-ops$/
+          ),
+        ],
       },
       applied: false,
       warnings: [],
@@ -103,6 +114,145 @@ describe('eigenpal rollback', () => {
     expect(staging.callsTo('POST', ROLLBACK).map((c) => c.body)).toEqual([
       { environment: 'staging', to: '1.7.0', keepRelease: true, dryRun: true },
     ]);
+  });
+
+  test('an undo names the releases it restores, planned and done', async () => {
+    staging.routes[`POST ${ROLLBACK}`] = (call) =>
+      answer(call.body?.dryRun ? 'planned' : 'rolled_back', { withdrawn: [], restored: ['1.7.0'] });
+    expect((await run(['--dry-run'])).json()).toMatchObject({ plan: { restored: ['1.7.0'] } });
+    expect((await run(['--yes'])).json()).toMatchObject({ withdrawn: [], restored: ['1.7.0'] });
+  });
+
+  test('an undo names the push that goes live next, and does only that plan', async () => {
+    const waiting = { id: 'pbld_9', commit: 'c'.repeat(40), digest: null };
+    const next = (goesLiveNext: typeof waiting | null) => {
+      staging.routes[`POST ${ROLLBACK}`] = (call) =>
+        answer(call.body?.dryRun ? 'planned' : 'rolled_back', { undo: true, goesLiveNext });
+    };
+    next(waiting);
+    const shown = { commit: waiting.commit, buildId: waiting.id };
+    const planned = (await run(['--dry-run'])).json() as { plan: { next: string[] } };
+    expect(planned).toMatchObject({ plan: { goesLiveNext: shown } });
+    const id = /--plan (\S+)/.exec(planned.plan.next[0]!)![1]!;
+    expect((await run(['--plan', id, '--yes'])).json()).toMatchObject({ goesLiveNext: shown });
+    expect(realCalls().map((call) => call.body)).toMatchObject([
+      { planned: { goesLiveNext: waiting.id } },
+    ]);
+    // Another push by then: not the plan that was shown.
+    next({ ...waiting, id: 'pbld_10' });
+    expect((await run(['--plan', id, '--yes'])).exitCode).toBe(6);
+    next(null);
+    expect((await run(['--plan', id, '--yes'])).exitCode).toBe(6);
+    expect(realCalls()).toHaveLength(1);
+  });
+
+  test('something else went live after the plan: conflict, exit 6, nothing else is tried', async () => {
+    staging.routes[`POST ${ROLLBACK}`] = (call) =>
+      call.body?.dryRun
+        ? answer('planned')
+        : refusal(409, 'plan_changed', 'What is live changed since you looked.');
+    const r = await run(['--yes']);
+    expect(r.exitCode).toBe(6);
+    expect(r.json()).toMatchObject({
+      error: {
+        code: 'conflict',
+        next: [
+          'eigenpal rollback --dry-run --env staging --project finance-ops',
+          'eigenpal status --env staging --project finance-ops',
+        ],
+      },
+    });
+    expect(realCalls()).toHaveLength(1);
+  });
+
+  test('the command a plan suggests does that plan, or nothing once somebody else rolled back', async () => {
+    const asked = (await run([])).json() as { error: { next: string[] } };
+    const planned = (await run(['--dry-run'])).json() as { plan: { next: string[] } };
+    expect(asked.error.next).toEqual(planned.plan.next);
+    const id = /--plan (\S+)/.exec(planned.plan.next[0]!)![1]!;
+
+    // A colleague rolled back: "the previous build" is now the one they left.
+    staging.routes[`POST ${ROLLBACK}`] = (call) =>
+      answer(call.body?.dryRun ? 'planned' : 'rolled_back', {
+        from: { id: r170.buildId, commit: r170.commit, digest: null },
+        to: { id: r180.buildId, commit: r180.commit, digest: null },
+        undo: true,
+        withdrawn: [],
+        restored: ['1.8.0'],
+      });
+    const late = await run(['--plan', id, '--yes']);
+    expect(late.exitCode).toBe(6);
+    expect(late.json()).toMatchObject({
+      error: {
+        code: 'conflict',
+        next: [
+          'eigenpal rollback --dry-run --env staging --project finance-ops',
+          'eigenpal status --env staging --project finance-ops',
+        ],
+      },
+    });
+    expect(realCalls()).toHaveLength(0);
+
+    staging.routes[`POST ${ROLLBACK}`] = (call) =>
+      answer(call.body?.dryRun ? 'planned' : 'rolled_back');
+    expect((await run(['--plan', id, '--yes'])).exitCode).toBe(0);
+    expect(realCalls()).toHaveLength(1);
+  });
+
+  test('somebody else made the named release live after the plan: changed false, exit 0', async () => {
+    staging.routes[`POST ${ROLLBACK}`] = (call) =>
+      call.body?.dryRun
+        ? answer('planned')
+        : refusal(409, 'already_live', 'Release 1.7.0 is what is live already.');
+    const r = await run(['1.7.0', '--yes']);
+    expect(r.exitCode).toBe(0);
+    expect(r.json()).toMatchObject({ changed: false, to: { release: '1.7.0' } });
+  });
+
+  test('an older server, which refuses the plan field, still rolls back', async () => {
+    staging.routes[`POST ${ROLLBACK}`] = (call) =>
+      answer(call.body?.dryRun ? 'planned' : 'rolled_back', {
+        archived: undefined,
+        undo: undefined,
+      });
+    expect((await run(['--yes'])).exitCode).toBe(0);
+    expect(realCalls().map((call) => call.body)).toEqual([{ environment: 'staging' }]);
+  });
+
+  test('the plan and the result say that something the person cannot open changes too', async () => {
+    const say = (automationsHidden: boolean | undefined) => {
+      staging.routes[`POST ${ROLLBACK}`] = (call) =>
+        answer(call.body?.dryRun ? 'planned' : 'rolled_back', { archived: [], automationsHidden });
+    };
+    // In the plan, and as a warning, which a person who passes --yes sees too.
+    const told = async (...args: string[]) => {
+      const answered = (await run(args)).json() as {
+        automationsHidden?: boolean;
+        plan?: { automationsHidden?: boolean };
+        warnings?: { code: string }[];
+      };
+      return [
+        (answered.plan ?? answered).automationsHidden,
+        answered.warnings?.some(({ code }) => code === 'rollback_covers_hidden_items') ?? false,
+      ];
+    };
+    say(true);
+    expect(await told('--dry-run')).toEqual([true, true]);
+    expect(await told('--yes')).toEqual([true, true]);
+    say(undefined);
+    expect(await told('--dry-run')).toEqual([undefined, false]);
+    expect(await told('--yes')).toEqual([undefined, false]);
+  });
+
+  test('the plan names what is archived and says when it takes back a rollback', async () => {
+    staging.routes[`POST ${ROLLBACK}`] = () =>
+      answer('planned', { undo: true, archived: ['payments'] });
+    expect((await run(['--dry-run'])).json()).toMatchObject({
+      plan: {
+        summary: 'Undo the rollback of finance-ops in Staging: from 1.8.0 back to 1.7.0',
+        archived: ['payments'],
+      },
+    });
   });
 
   test('without a terminal and without --yes: confirmation_required, exit 2', async () => {
@@ -119,7 +269,9 @@ describe('eigenpal rollback', () => {
       refusal(409, 'already_live', 'Release 1.7.0 is what is live already.');
     const r = await run(['1.7.0', '--yes']);
     expect(r.exitCode).toBe(0);
-    expect(r.json()).toMatchObject({ changed: false, status: 'live', to: { release: '1.7.0' } });
+    const to = { release: '1.7.0', commit: r170.commit, buildId: r170.buildId };
+    expect(r.json()).toMatchObject({ changed: false, status: 'live', to });
+    expect((await run(['1.7.0', '--dry-run'])).json()).toMatchObject({ changed: false, to });
   });
 
   test.each([

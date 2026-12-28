@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 
-import { ApiClient, ApiError, HtmlResponseError, resetEnvKeyProjectCache } from './client';
+import {
+  ApiClient,
+  ApiError,
+  HtmlResponseError,
+  LINKED_PROJECT_UNSEEN,
+  resetEnvKeyProjectCache,
+} from './client';
 import { UnreachableError } from './format-error';
 
 const HTML_BODY =
@@ -53,6 +59,29 @@ describe('ApiClient HTML detection', () => {
         expect(e.message.length).toBeLessThan(150);
         expect(e.message).not.toContain('<!DOCTYPE');
       }
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  test('an address the server has no route for is told apart from a missing record', async () => {
+    const origFetch = global.fetch;
+    let code = 'unknown_address';
+    global.fetch = (async () =>
+      jsonResponse({ code, message: 'No.' }, 404)) as unknown as typeof fetch;
+    try {
+      const client = new ApiClient({ baseUrl: 'http://localhost:9999', apiKey: 'k' });
+      const calls = [
+        () => client.post('/v1/zz', {}),
+        () => client.getStream('/v1/zz'),
+        () => client.postStream('/v1/zz', {}),
+      ];
+      for (const call of calls)
+        await expect(call()).rejects.toThrow('No API route at http://localhost:9999/v1/zz');
+      code = 'not_found';
+      await expect(client.get('/v1/zz')).rejects.toBeInstanceOf(ApiError);
+      // The caller of a stream reads the answer itself: its body is still there.
+      expect(await (await client.postStream('/v1/zz', {})).json()).toMatchObject({ code });
     } finally {
       global.fetch = origFetch;
     }
@@ -449,4 +478,29 @@ describe('ApiError message', () => {
     expect(new ApiError(500, { issues: [] }).message).toBe('HTTP 500');
     expect(new ApiError(502, null).message).toBe('HTTP 502');
   });
+});
+
+test('a missing project gets the hint about the link only when it is the linked one', async () => {
+  const origFetch = global.fetch;
+  const answer = (message: string) => {
+    global.fetch = (async () =>
+      jsonResponse({ code: 'not_found', message, hint: 'server' }, 404)) as unknown as typeof fetch;
+  };
+  const client = new ApiClient({
+    baseUrl: 'http://localhost:9999',
+    apiKey: 'k',
+    project: 'prj_1',
+    linkedProject: 'finance-ops',
+  });
+  const hint = async (path: string) =>
+    (await client.get(path).catch((err) => err as ApiError)) as ApiError;
+  try {
+    answer('Project not found.');
+    expect((await hint('/v1/projects/prj_1')).body).toMatchObject({ hint: LINKED_PROJECT_UNSEEN });
+    expect((await hint('/v1/projects/typo')).body).toMatchObject({ hint: 'server' });
+    answer('Project typo not found.');
+    expect((await hint('/v1/models')).body).toMatchObject({ hint: 'server' });
+  } finally {
+    global.fetch = origFetch;
+  }
 });

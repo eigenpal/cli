@@ -557,7 +557,7 @@ export function check(source: string, file = 'workflow.ts', options: CheckOption
       return add(
         node,
         'template',
-        `"${id}" names "${value}", a template of the old templates table. It still runs until 1.3.0, but that table is deprecated: put the file in the project (versioned with it), then ${FILE_TEMPLATE_HOW}.`,
+        `"${id}" names "${value}", a template of the old templates table. It still runs, but that table is deprecated and a later release will remove it: put the file in the project (versioned with it), then ${FILE_TEMPLATE_HOW}.`,
         'warning'
       );
     add(

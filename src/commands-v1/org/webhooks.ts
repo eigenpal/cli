@@ -46,7 +46,7 @@ export const webhooksGet = defineCommand({
   lane: 'O',
   group: 'records',
   summary:
-    'Which credentials the webhook of a workflow or agent has and who its runs act as. Values are never shown.',
+    'Which credentials the webhook of a workflow or agent has and who last set one (`ownerId`). Values are never shown.',
   args: [AUTOMATION_ARG],
   examples: [
     'eigenpal webhooks get slack-events',
@@ -68,7 +68,7 @@ export const webhooksRotate = defineCommand({
   summary:
     'Create the secret URL or bearer secret of a webhook, or replace it. The new value is printed once.',
   description:
-    'Replacing one stops the old value at once. Runs then act as you (the owner of the API key). A project API key cannot do this; use an organization key.',
+    "Replacing one stops the old value at once. Runs then act as you (the owner of the API key), or as the project's webhook service account when the live trigger names a signingSecret variable. A project API key cannot do this; use an organization key.",
   args: [AUTOMATION_ARG],
   flags: [{ ...KIND, default: 'url', summary: `${KIND.summary} (default url)` }, DRY_RUN],
   examples: [
@@ -92,7 +92,7 @@ export const webhooksRotate = defineCommand({
     2: 'replacing one needs --yes without a terminal',
     4: 'not allowed: you need Manager on the automation and a key that is not a project key',
     5: NOT_MANAGED,
-    6: 'the live trigger does not accept this kind of credential, or it verifies Twilio signatures and the installation has no public base URL',
+    6: 'the live version has no webhook trigger or does not accept this kind of credential, or it verifies Twilio signatures and the installation has no public base URL',
   },
   confirm: 'consequential',
   seeAlso: ['eigenpal webhooks revoke <automation>'],
@@ -134,7 +134,7 @@ export const webhooksSigningSecretSet = defineCommand({
   summary:
     "Store the sender's signing secret (from @file or stdin, never the command line). It is never shown again.",
   description:
-    'The replaced secret keeps verifying for --grace seconds (default 86400) so the sender can switch without gaps. Runs then act as you.',
+    "The replaced secret keeps verifying for --grace seconds (default 86400) so the sender can switch without gaps. Runs then act as you. When the live trigger names a signingSecret variable, this secret is ignored and runs act as the project's webhook service account.",
   usage: '<automation> [@file|-]',
   args: [AUTOMATION_ARG, VALUE_ARG],
   flags: [

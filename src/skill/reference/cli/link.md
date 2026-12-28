@@ -39,6 +39,7 @@ JSON with `--json`, automatic when stdout is not a terminal:
 | Code | Meaning                                                                        |
 | ---- | ------------------------------------------------------------------------------ |
 | 0    | linked                                                                         |
+| 1    | the folder is not in a Git repository: eigenpal clone <project>                |
 | 2    | --force needs --yes without a terminal                                         |
 | 4    | not signed in: eigenpal auth login                                             |
 | 5    | not in a project folder, or no project for this origin: eigenpal projects list |

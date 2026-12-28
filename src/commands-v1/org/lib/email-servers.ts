@@ -3,6 +3,7 @@
  * `set` takes one JSON document (secrets included) from a file or stdin, so
  * no secret is ever a flag; nothing printed carries a secret.
  */
+import { keptSmtpConnection } from '@eigenpal/sdk/shared/smtp';
 import {
   CreateEmailServerRequestSchema,
   EMAIL_SERVER_ID_PATTERN,
@@ -108,8 +109,8 @@ export async function lookupServer(client: ApiClient, ref: string): Promise<Emai
     try {
       return (await client.get(`${PATH}/${encodeURIComponent(ref)}`)) as EmailServer;
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) return null;
-      throw err;
+      // An older server can still have a name that looks like an id: look for that name below.
+      if (!(err instanceof ApiError && err.status === 404)) throw err;
     }
   }
   const matches = (await allServers(client)).filter((s) => s.name === ref);
@@ -221,7 +222,12 @@ export async function setServer(ctx: HandlerContext): Promise<void> {
     saved = (await rc.client.post(PATH, parsed.data)) as EmailServer;
     changed = true;
   } else {
-    const parsed = UpdateEmailServerRequestSchema.safeParse(config);
+    const { kept, problem: mismatch } = keptSmtpConnection(existing, config);
+    if (mismatch)
+      throw refused(mismatch, [
+        { field: 'security', message: mismatch, code: 'invalid_value' } as Issue,
+      ]);
+    const parsed = UpdateEmailServerRequestSchema.safeParse({ ...config, ...kept });
     if (!parsed.success)
       throw refused(
         `The settings for email server ${existing.name} are not valid.`,

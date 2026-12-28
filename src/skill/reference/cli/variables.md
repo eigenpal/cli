@@ -39,7 +39,7 @@ eigenpal variables list --env prod
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ items[]{name,scope,project,secret,value,description,inEffect,overriddenIn,updatedAt,url}, nextCursor }
+{ items[]{id,name,scope,project,secret,availableToDrafts,type,value,description,inEffect,overriddenIn,updatedAt,url}, nextCursor }
 ```
 
 ### Exit codes
@@ -95,7 +95,7 @@ eigenpal variables set LIMIT_EUR 7500 --type number --no-secret --scope organiza
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ name, scope, project, secret, availableToDrafts, type, description, overrides, overriddenBy, changed, updatedAt }
+{ id, name, scope, project, secret, availableToDrafts, type, value (null for a secret), description, created, overrides, overriddenBy, changed, updatedAt, url }
 ```
 
 ### Exit codes
@@ -103,7 +103,8 @@ JSON with `--json`, automatic when stdout is not a terminal:
 | Code | Meaning                                                                                                                                    |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | 0    | set (changed false when it was already so)                                                                                                 |
-| 2    | a secret value given as an argument, no value, or a value that is not of its --type                                                        |
+| 1    | the server refused it: a name with other characters than A-Z, 0-9 and \_, or a value that is not of its --type                             |
+| 2    | a secret value given as an argument, or no value                                                                                           |
 | 4    | not allowed: organization variables need an organization-wide key of an owner or admin, project variables the right to release the project |
 
 Changes nothing that cannot be undone; never asks.

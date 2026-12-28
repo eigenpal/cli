@@ -9,8 +9,10 @@ The folder `extract-invoice` gives the workflow its name. In Studio it appears u
 ```sh
 npm install
 npx eigenpal auth login
-npx eigenpal check              # the workflow rules, the type check and the bundle
-npx eigenpal automations get extract-invoice   # inputs, output and an example run command
+# The workflow rules, the type check and the bundle
+npx eigenpal check
+# Inputs, output and an example run command
+npx eigenpal automations get extract-invoice
 npx eigenpal run extract-invoice ./invoice.pdf
 ```
 

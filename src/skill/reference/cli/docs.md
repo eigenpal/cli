@@ -26,9 +26,9 @@ eigenpal docs list steps
 
 ### Arguments
 
-| Argument | Meaning                                         |
-| -------- | ----------------------------------------------- |
-| `prefix` | Only topics under this prefix (cli, sdk, steps) |
+| Argument | Meaning                                          |
+| -------- | ------------------------------------------------ |
+| `prefix` | Only topics under this prefix (cli, sdks, steps) |
 
 ### Flags
 
@@ -114,7 +114,7 @@ eigenpal docs read <topic>
 
 ```bash
 eigenpal docs read cli/run
-eigenpal docs read sdk/workflow
+eigenpal docs read sdks/automations
 eigenpal docs read cli/errors
 ```
 

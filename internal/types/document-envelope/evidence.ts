@@ -6,7 +6,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { z } from 'zod';
-import { buildS3PathSuffix, stepArtifactIdFromStepExecutionId } from '../storage/s3-paths';
+import { buildS3PathSuffix } from '../storage/s3-paths';
 
 export const EvidenceRefSchema = z.strictObject({
   artifactId: z.string().min(1).max(2_048),
@@ -34,12 +34,12 @@ const SEGMENT = /^[A-Za-z0-9_-]+$/;
 
 export function runEvidenceArtifactId(input: {
   runId: string;
-  stepExecutionId: string;
+  stepArtifactId: string;
   artifact: EvidenceArtifact;
 }): string {
   if (!SEGMENT.test(input.runId))
     throw new Error('The run id cannot be part of an evidence reference');
-  return `run/${input.runId}/${stepArtifactIdFromStepExecutionId(input.stepExecutionId)}/${input.artifact}`;
+  return `run/${input.runId}/${input.stepArtifactId}/${input.artifact}`;
 }
 
 /** The parts of an artifact id, or undefined when the platform did not make it. */

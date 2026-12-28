@@ -76,9 +76,12 @@ export function createDevRunFollower(
             );
         }
         for (const [id, tail] of followed) {
-          await tail.poll();
-          const run = rows.get(id) ?? ((await client.get(`/v1/runs/${id}`)) as RunRow);
-          if (!run.state || !ENDED.has(run.state)) continue;
+          const run =
+            rows.get(id) ??
+            ((await client.get(`/v1/runs/${id}`).catch(() => null)) as RunRow | null);
+          const ended = !!run?.state && ENDED.has(run.state);
+          await tail.poll(ended);
+          if (!ended) continue;
           followed.delete(id);
           done.add(id);
           if (run.state === 'succeeded') success(`Run ${id} ${run.state}`);

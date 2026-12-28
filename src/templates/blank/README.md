@@ -9,8 +9,10 @@ The folder `pass-through` gives the workflow its name.
 ```sh
 npm install
 npx eigenpal auth login
-npx eigenpal check              # the workflow rules, the type check and the bundle
-npx eigenpal automations get pass-through   # inputs, output and an example run command
+# The workflow rules, the type check and the bundle
+npx eigenpal check
+# Inputs, output and an example run command
+npx eigenpal automations get pass-through
 npx eigenpal run pass-through --input text="Hello, EigenPal."
 ```
 

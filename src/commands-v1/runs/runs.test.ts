@@ -2,14 +2,18 @@
  * Lane R: run, runs *, eval and experiments * against an in-process fake of
  * the 1.0 server shapes (lane S: `state`, `reviewTaskId`, the error envelope).
  */
+import { EXAMPLE_WITHOUT_CREDITS } from '@eigenpal/types';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fakeServer, type FakeServer } from '../../kernel/testing';
+import type { ApiClient } from '../../lib/client';
 import { startedExperimentIn } from './lib/eval';
-import { exampleChange } from './lib/experiments';
+import { csvOfExamples, renderExperiment } from './lib/experiment-handlers';
+import { baselineSummary, exampleChange, findBaseline } from './lib/experiments';
 import {
+  experimentView,
   renderRun,
   runListItem,
   runNext,
@@ -421,6 +425,16 @@ describe('run', () => {
     expect(
       runView(run('succeeded', { source: 'preview' }), { ...ctx, source: 'release' })
     ).toMatchObject({ source: 'preview', version: null });
+    // `run x@<commit>` of a build that went live without a release number.
+    const pinned = { ...ctx, source: 'release' as const };
+    expect(runView(run('succeeded', { source: 'live', version: null }), pinned)).toMatchObject({
+      source: 'live',
+      version: null,
+    });
+    expect(runView(run('succeeded', { source: 'live' }), pinned)).toMatchObject({
+      source: 'release',
+      version: '1.7.0',
+    });
     expect(runView(run('succeeded', { source: 'live' }), ctx)).toMatchObject({
       source: 'live',
       version: '1.7.0',
@@ -615,6 +629,60 @@ describe('run', () => {
     });
   });
 
+  test('a branch without a preview, answered as a wrong version (400), says the same with its code', async () => {
+    on('GET', '/v1/automations/payment-review', {
+      status: 400,
+      body: { code: 'validation_failed', message: '"gone" is not a version. Use live, ...' },
+    });
+    const r = await cli(['run', 'payment-review@gone', '--input', 'amount=3']);
+    expect(r.exitCode).toBe(1);
+    expect(r.json()).toMatchObject({
+      error: {
+        code: 'validation_failed',
+        message: 'No preview of payment-review at gone in project finance-ops.',
+        next: ['eigenpal status'],
+      },
+    });
+  });
+
+  test('a project that does not exist is what the error names, not the automation', async () => {
+    on('GET', '/v1/automations/payment-review', {
+      status: 404,
+      body: { code: 'not_found', message: 'Automation not found' },
+    });
+    on('GET', '/v1/projects/finance-ops', {
+      status: 404,
+      body: { code: 'not_found', message: 'Project finance-ops not found.' },
+    });
+    const r = await cli(['run', 'payment-review@live', '--input', 'amount=3']);
+    expect(r.exitCode).toBe(5);
+    expect(r.json()).toMatchObject({
+      error: {
+        code: 'not_found',
+        message: 'Project finance-ops not found.',
+        next: ['eigenpal projects list'],
+      },
+    });
+  });
+
+  test('a release that does not exist names the release and where the releases are', async () => {
+    on('GET', '/v1/automations/payment-review', automation);
+    on('POST', '/v1/runs', {
+      status: 404,
+      body: { code: 'not_found', message: 'Version not found' },
+    });
+    const r = await cli(['run', 'payment-review@9.9.9', '--input', 'amount=3']);
+    expect(r.exitCode).toBe(5);
+    expect(r.json()).toMatchObject({
+      error: {
+        code: 'not_found',
+        message: 'payment-review has no version 9.9.9 in project finance-ops.',
+        hint: expect.stringContaining('eigenpal run finance-ops/payment-review@live'),
+        next: ['eigenpal releases list --project finance-ops'],
+      },
+    });
+  });
+
   test('a branch pushed a moment ago: run waits for its preview, and a wait that runs out exits 3 (not missing)', async () => {
     on('GET', '/v1/automations/payment-review', {
       status: 404,
@@ -650,6 +718,35 @@ describe('run', () => {
       },
     });
     expect(calls().some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  test('a branch whose newest commit changes no project file runs its preview at once', async () => {
+    on('GET', '/v1/projects/finance-ops/status', {
+      previews: [
+        {
+          branch: 'feature/new-vendor',
+          headCommit: 'b'.repeat(40),
+          build: { id: 'bld_1', status: 'succeeded', commitSha: 'a'.repeat(40) },
+          previewed: true,
+          waitingForSlot: false,
+          problem: null,
+        },
+      ],
+    });
+    on('GET', '/v1/automations/payment-review', automation);
+    on('POST', '/v1/runs', { id: 'exec_1' });
+    on('GET', '/v1/runs/exec_1', run('succeeded'));
+    on('GET', /events/, { data: [], nextCursor: null });
+    const r = await cli([
+      'run',
+      'payment-review@feature/new-vendor',
+      '--input',
+      'amount=3',
+      '--timeout',
+      '2s',
+    ]);
+    expect(r.exitCode).toBe(0);
+    expect(calls().filter((c) => c.method === 'POST')).toHaveLength(1);
   });
 
   test("a preview whose build failed on EigenPal's side is not the branch's to fix", async () => {
@@ -905,6 +1002,58 @@ describe('run', () => {
     expect(human.stdout).toContain('reviewed: approved by Ana Novak at 2026-11-28T10:00:05.000Z');
   });
 
+  test('a run waiting for a review that the key cannot open says so', async () => {
+    const step = (name: string, reviewTaskId: string | null) => ({
+      id: `st_${name}`,
+      name,
+      state: 'waiting',
+      error: null,
+      waitingOn: { kind: 'review', reviewTaskId },
+    });
+    let current: Obj = run('waiting', { steps: [step('check', null)] });
+    on('GET', '/v1/runs/exec_1', () => ({ body: current }));
+    on('GET', /events/, { data: [], nextCursor: null });
+    const closed = await cli(['runs', 'get', 'exec_1']);
+    expect(closed.json()).toMatchObject({
+      waitingFor:
+        'a person: a review that this key cannot open holds it (a reviewer decides it in Studio)',
+      review: null,
+      next: ['eigenpal runs get exec_1 --wait --project finance-ops'],
+    });
+
+    current = run('waiting', {
+      reviewTaskId: 'hrt_9',
+      steps: [step('check', null), step('sign', 'hrt_9')],
+    });
+    const both = await cli(['runs', 'get', 'exec_1']);
+    expect(both.json<{ waitingFor: string }>().waitingFor).toBe(
+      'a person: review hrt_9 holds it, and so does a review that this key cannot open'
+    );
+
+    // The server names the newest review only: here the closed one, so the open one is on its step.
+    current = run('waiting', { steps: [step('sign', 'hrt_9'), step('check', null)] });
+    const older = await cli(['runs', 'get', 'exec_1']);
+    expect(older.json()).toMatchObject({
+      waitingFor: 'a person: review hrt_9 holds it, and so does a review that this key cannot open',
+      review: { id: 'hrt_9', status: 'pending' },
+      next: [
+        'eigenpal reviews get hrt_9 --project finance-ops',
+        'eigenpal runs get exec_1 --wait --project finance-ops',
+      ],
+    });
+
+    // An agent's run has no steps: it says only since when it waits for a review.
+    const agent = run('waiting', { kind: 'agent' });
+    current = {
+      ...agent,
+      timing: { ...(agent.timing as Obj), reviewWaitSince: '2026-11-28T10:00:00.000Z' },
+    };
+    const agentRun = await cli(['runs', 'get', 'exec_1']);
+    expect(agentRun.json<{ waitingFor: string }>().waitingFor).toBe(
+      'a person: a review that this key cannot open holds it (a reviewer decides it in Studio)'
+    );
+  });
+
   test('a run waiting on the agent it started says so, not that a person holds it', async () => {
     const parent = run('waiting', {
       steps: [{ id: 'st_1', name: 'readReceipts', state: 'waiting', error: 'child_invoke:aex_7' }],
@@ -1065,6 +1214,46 @@ describe('run', () => {
     on('GET', '/v1/runs/exec_1', run('failed'));
     expect((await cli(['runs', 'get', 'exec_1'])).json<{ error: Obj }>().error.upstream).toBeNull();
   });
+
+  test('runs logs --follow gives each event of a step that runs again, and what was stored late', async () => {
+    const event = (id: string, type: string, second: string, message?: string) => ({
+      id,
+      type,
+      timestamp: `2026-11-28T10:00:${second}.000Z`,
+      message,
+      metadata: { step: 'score' },
+    });
+    const started = (second: string) => event('step:1:started', 'step.started', second);
+    // What is stored each time the run's state was read; the last read finds it ended.
+    const stored = [
+      [started('02')],
+      [started('30'), event('step:1:failure', 'step.failure', '04', 'Timed out')],
+      [
+        started('50'),
+        event('step:1:success', 'step.success', '51'),
+        event('out:1:1:0', 'step.output', '03', 'late line'),
+      ],
+    ];
+    let reads = 0;
+    on('GET', '/v1/runs/exec_1', () => run(++reads < stored.length ? 'running' : 'succeeded'));
+    on('GET', '/v1/runs/exec_1/events', (call) => ({
+      data: stored[reads - 1]!.filter((e) => e.timestamp > (call.query.cursor ?? '')).sort((a, b) =>
+        a.timestamp.localeCompare(b.timestamp)
+      ),
+      nextCursor: null,
+    }));
+    const r = await cli(['runs', 'logs', 'exec_1', '--follow']);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout.trimEnd().split('\n')).toEqual([
+      '10:00:02Z ▸ score',
+      '10:00:04Z ✗ score',
+      '    Timed out',
+      '10:00:30Z ▸ score',
+      '10:00:03Z   │ late line',
+      '10:00:50Z ▸ score',
+      '10:00:51Z ✓ score',
+    ]);
+  }, 15_000);
 
   test('--jsonl prints events, then the run last', async () => {
     liveAutomation();
@@ -1318,6 +1507,16 @@ describe('runs list of a local automation that was never released', () => {
       });
       expect(r.exitCode, r.stderr).toBe(0);
       expect(r.json<{ items: Obj[] }>().items.map((i) => i.id)).toEqual(['exec_draft']);
+      // `reviews list` finds the reviews those runs wait for the same way.
+      on('GET', '/v1/reviews', { data: [], nextCursor: null });
+      const reviews = await server.run(['reviews', 'list', '--automation', 'invoice-total-check'], {
+        env: { NO_COLOR: '1' },
+      });
+      expect(reviews.exitCode, reviews.stdout).toBe(0);
+      expect(calls().find((c) => c.path === '/v1/reviews')!.query).toMatchObject({
+        automation: 'invoice-total-check',
+        project: 'prj_1',
+      });
       // A name that is neither on the server nor in this clone names the project by slug.
       const missing = await server.run(['runs', 'list', '--automation', 'nope'], {
         env: { NO_COLOR: '1' },
@@ -1668,10 +1867,11 @@ describe('runs', () => {
 
   test('cancel needs --yes without a terminal, shows the plan with --dry-run, cancels with --yes', async () => {
     let cancelled = false;
+    let left = 0;
     on('GET', '/v1/runs/exec_1', () => ({ body: run(cancelled ? 'cancelled' : 'running') }));
     on('POST', '/v1/runs/exec_1/cancel', () => {
       cancelled = true;
-      return { body: { id: 'exec_1' } };
+      return { body: { id: 'exec_1', cancellation: { stoppedRuns: left } } };
     });
     const refused = await cli(['runs', 'cancel', 'exec_1']);
     expect(refused.exitCode).toBe(2);
@@ -1690,6 +1890,16 @@ describe('runs', () => {
     expect(done.json()).toMatchObject({ id: 'exec_1', status: 'cancelled', changed: true });
     const again = await cli(['runs', 'cancel', 'exec_1', '--yes']);
     expect(again.json()).toMatchObject({ changed: false });
+    // An interrupted cancel left a run open below it: asked again, it says that it stopped it.
+    left = 1;
+    const posts = () => calls().filter((c) => c.method === 'POST').length;
+    const before = posts();
+    expect((await cli(['runs', 'cancel', 'exec_1', '--dry-run'])).json()).toMatchObject({
+      applied: false,
+    });
+    expect(posts()).toBe(before);
+    const rest = await cli(['runs', 'cancel', 'exec_1', '--yes']);
+    expect(rest.json()).toMatchObject({ status: 'cancelled', changed: true });
   });
 
   test('rerun starts a new run and says which it reruns', async () => {
@@ -1816,6 +2026,55 @@ describe('runs', () => {
       differences: [{ path: 'output.approved', before: false, after: true }],
       warnings: [],
     });
+  });
+
+  test('an output that cannot be read is said to be, and is not compared', async () => {
+    on('GET', '/v1/runs/exec_1', run('succeeded'));
+    on(
+      'GET',
+      '/v1/runs/exec_2',
+      run('succeeded', { id: 'exec_2', output: null, outputUnavailable: true })
+    );
+    expect((await cli(['runs', 'get', 'exec_2'])).json().outputUnavailable).toBe(true);
+    expect((await cli(['runs', 'get', 'exec_2', '--no-json'])).stdout).toContain(
+      'output: cannot be read at the moment'
+    );
+    const r = await cli(['runs', 'compare', 'exec_1', 'exec_2']);
+    expect(r.exitCode).toBe(1);
+    expect(r.json()).toMatchObject({
+      error: { message: 'The output of run exec_2 cannot be read at the moment.' },
+    });
+  });
+
+  test('a step that was retried says how often it was tried', async () => {
+    const retried = { id: 'se_1', name: 'read', type: 'code', state: 'succeeded', durationMs: 40 };
+    const steps = [
+      { ...retried, attempt: 2 },
+      { ...retried, id: 'se_2', name: 'score', attempt: 0 },
+    ];
+    on('GET', '/v1/runs/exec_1', run('succeeded', { steps }));
+    on('GET', '/v1/runs/exec_1/steps/se_1', { ...steps[0], input: {}, output: {}, models: [] });
+    const shown = (await cli(['runs', 'get', 'exec_1'])).json<{ steps: Array<unknown> }>().steps;
+    expect(shown[0]).toMatchObject({ name: 'read', attempts: 3 });
+    expect(shown[1]).not.toHaveProperty('attempts');
+    const human = await cli(['runs', 'get', 'exec_1', '--no-json']);
+    expect(human.stdout).toContain('✓ read  40ms  tried 3 times\n');
+    expect(human.stdout).toContain('✓ score  40ms\n');
+    const one = await cli(['runs', 'get', 'exec_1', '--step', 'read', '--no-json']);
+    expect(one.stdout).toContain('step read  succeeded  40ms  tried 3 times\n');
+
+    const event = (type: string, attempt: number) => ({
+      id: `${type}${attempt}`,
+      type,
+      timestamp: '2026-11-28T10:00:03Z',
+      metadata: { step: 'read', durationMs: 40, attempt },
+    });
+    on('GET', '/v1/runs/exec_1/events', {
+      data: [event('step.success', 3), event('step.failure', 2), event('step.success', 1)],
+    });
+    expect((await cli(['runs', 'logs', 'exec_1'])).stdout).toBe(
+      '10:00:03Z ✓ read 40ms, tried 3 times\n10:00:03Z ✗ read 40ms, tried 2 times\n10:00:03Z ✓ read 40ms\n'
+    );
   });
 
   test('logs prints the events as text', async () => {
@@ -2020,14 +2279,89 @@ describe('experiments of a draft', () => {
 });
 
 describe('experiments', () => {
+  test("compare: a judge's small move fails the gate only with --threshold 0", async () => {
+    for (const [id, score] of [
+      ['exp_41', 0.87],
+      ['exp_40', 0.9],
+    ] as const) {
+      on('GET', `/v1/experiments/${id}`, { id, automationId: 'aut_1' });
+      on('GET', `/v1/automations/aut_1/experiments/${id}/export`, {
+        results: [
+          {
+            example: 'a',
+            evaluatorName: 'tone',
+            evaluatorType: 'llm_judge',
+            score,
+            details: { rationale: `Reason of\n${id}.` },
+          },
+        ],
+      });
+      on('GET', `/v1/automations/aut_1/experiments/${id}`, {
+        runs: [{ id: `exec_${id}`, example: 'a', outcome: 'passed' }],
+      });
+    }
+    const gate = ['experiments', 'compare', 'exp_41', 'exp_40', '--exit-code'];
+    expect((await cli(gate)).exitCode).toBe(0);
+    expect((await cli([...gate, '--threshold', '0'])).exitCode).toBe(1);
+
+    // Worse for a person: the judge's reason then and now.
+    const shown = await cli([...gate, '--threshold', '0'], { tty: true });
+    expect(shown.stdout).toContain(
+      '      tone before: Reason of exp_40.\n      tone after: Reason of exp_41.\n'
+    );
+    expect((await cli(gate, { tty: true })).stdout).not.toContain('Reason of');
+  });
+
+  test('compare: a judge that failed this time shows its last reason and the error', async () => {
+    const tone = { example: 'a', evaluatorName: 'tone', evaluatorType: 'llm_judge' };
+    for (const [id, outcome, graded] of [
+      ['exp_41', 'failed', { score: null, error: 'No answer.' }],
+      ['exp_40', 'passed', { score: 0.9, details: { rationale: 'Polite.' } }],
+    ] as const) {
+      on('GET', `/v1/experiments/${id}`, { id, automationId: 'aut_1' });
+      on('GET', `/v1/automations/aut_1/experiments/${id}/export`, {
+        results: [{ ...tone, ...graded }],
+      });
+      on('GET', `/v1/automations/aut_1/experiments/${id}`, {
+        runs: [{ id: `exec_${id}`, example: 'a', outcome }],
+      });
+    }
+    const shown = await cli(['experiments', 'compare', 'exp_41', 'exp_40'], { tty: true });
+    expect(shown.stdout).toContain(
+      'a worse: passed -> failed, tone 0.90 -> -\n      tone before: Polite.\n      tone after: No answer.\n'
+    );
+  });
+
+  test('get: an evaluator below the pass line failed nothing in an example that passed', async () => {
+    on('GET', '/v1/automations/aut_1/experiments/exp_41', {
+      ...experiment,
+      runs: [
+        { id: 'exec_a', state: 'succeeded', example: 'ok', outcome: 'passed', evalPassed: true },
+        { id: 'exec_b', state: 'succeeded', example: 'low', outcome: 'failed', evalPassed: false },
+      ],
+      resultsByRun: {
+        exec_a: [{ evaluatorName: 'tone', score: 0.85, passed: null }],
+        exec_b: [{ evaluatorName: 'tone', score: 0.85, passed: null }],
+      },
+    });
+    experimentRoutes();
+    const doc = (await cli(['experiments', 'get', 'exp_41'])).json<Obj>();
+    expect((doc.examples as Obj[]).map((e) => [e.name, e.failedBy])).toEqual([
+      ['low', ['tone']],
+      ['ok', []],
+    ]);
+  });
+
   test('compare: the same keys with and without --outputs; before is the other experiment', async () => {
     const scores = (rows: Array<[string, number]>) => ({
       results: rows.map(([example, score]) => ({
         example,
         evaluatorName: 'exact',
         score,
+        details: { mismatches: score === 1 ? [] : [{ path: 'total', expected: 1, actual: 2 }] },
       })),
     });
+    const broken = { path: 'total', evaluator: 'exact', change: 'broke', expected: 1, actual: 2 };
     on('GET', '/v1/experiments/exp_41', { id: 'exp_41', automationId: 'aut_1' });
     on('GET', '/v1/experiments/exp_40', { id: 'exp_40', automationId: 'aut_1' });
     on(
@@ -2046,25 +2380,26 @@ describe('experiments', () => {
         ['b', 1],
       ])
     );
-    on('GET', '/v1/automations/aut_1/experiments/exp_41', {
-      runs: [
-        { id: 'exec_a41', example: 'a' },
-        { id: 'exec_b41', example: 'b' },
-      ],
-    });
-    on('GET', '/v1/automations/aut_1/experiments/exp_40', {
-      runs: [
-        { id: 'exec_a40', example: 'a' },
-        { id: 'exec_b40', example: 'b' },
-      ],
-    });
+    let digests = { exp_41: 'same', exp_40: 'same' };
+    let expected = { exp_41: 'same', exp_40: 'same' };
+    for (const id of ['exp_41', 'exp_40'] as const)
+      on('GET', `/v1/automations/aut_1/experiments/${id}`, () => ({
+        runs: ['a', 'b'].map((example) => ({ id: `exec_${example}${id.slice(-2)}`, example })),
+        executions: [{ id: `exec_a${id.slice(-2)}`, gradedAgainst: { expected: expected[id] } }],
+        evaluatorDigests: { evaluators: { exact: digests[id] } },
+      }));
+    let unreadId = '';
     for (const [id, total] of [
       ['exec_a41', 2],
       ['exec_b41', 3],
       ['exec_a40', 1],
       ['exec_b40', 3],
     ] as const)
-      on('GET', `/v1/runs/${id}`, { id, state: 'succeeded', output: { total } });
+      on('GET', `/v1/runs/${id}`, () => ({
+        id,
+        state: 'succeeded',
+        ...(id === unreadId ? { output: null, outputUnavailable: true } : { output: { total } }),
+      }));
 
     const plain = await cli(['experiments', 'compare', 'exp_41', 'exp_40', '--exit-code']);
     expect(plain.exitCode).toBe(1);
@@ -2082,6 +2417,7 @@ describe('experiments', () => {
       example: 'a',
       status: 'worse',
       evaluators: [{ name: 'exact', before: 1, after: 0, delta: -1 }],
+      fields: [broken],
       differences: null,
     });
 
@@ -2093,6 +2429,7 @@ describe('experiments', () => {
       example: 'a',
       status: 'worse',
       evaluators: [{ name: 'exact', before: 1, after: 0, delta: -1 }],
+      fields: [broken],
       differences: [{ path: '$.total', before: 1, after: 2 }],
     });
 
@@ -2102,7 +2439,42 @@ describe('experiments', () => {
     expect(lines[0]).toBe(
       'exp_41 (after) against exp_40 (before): 1 worse, 0 better, 1 unchanged of 2 examples both ran'
     );
-    expect(human.stdout).toContain('  ✗ a worse: exact 1.00 -> 0.00');
+    expect(human.stdout).toContain('  fields wrong now, right before\n    total (exact)    1: a\n');
+    expect(human.stdout).toContain(
+      '  ✗ a worse: exact 1.00 -> 0.00\n      total: expected 1, got 2\n'
+    );
+
+    // A change that is neither worse nor better is not counted as unchanged.
+    const near = await cli([
+      'experiments',
+      'compare',
+      'exp_41',
+      'exp_40',
+      '--threshold',
+      '1',
+      '--no-json',
+    ]);
+    expect(near.stdout).toContain(': 0 worse, 0 better, 1 changed, 1 unchanged of 2 examples');
+
+    // An example that was changed names no fields: its expected output may have others now.
+    expected = { exp_41: 'new', exp_40: 'old' };
+    const moved = await cli(['experiments', 'compare', 'exp_41', 'exp_40', '--no-json']);
+    expect(moved.stdout).toContain(
+      '  examples that changed in between: a. Their scores may differ'
+    );
+    expect(moved.stdout).not.toContain('fields wrong now');
+    expected = { exp_41: 'same', exp_40: 'same' };
+
+    // An evaluator that was changed names no fields: they may be others, or judged by other rules.
+    digests = { exp_41: 'new', exp_40: 'old' };
+    const edited = await cli(['experiments', 'compare', 'exp_41', 'exp_40']);
+    expect(edited.json()).toMatchObject({ changedEvaluators: ['exact'], fields: [], worse: ['a'] });
+
+    unreadId = 'exec_b40';
+    const unread = await cli(['experiments', 'compare', 'exp_41', 'exp_40', '--outputs']);
+    expect(unread.json()).toMatchObject({
+      error: { message: 'The output of run exec_b40 cannot be read at the moment.' },
+    });
   });
 
   test('compare: a draft and a live experiment match by example name; an errored example is worse, not missing', async () => {
@@ -2413,6 +2785,27 @@ describe('experiments', () => {
     expect(r.stdout).toContain('over-limit,failed,0,exact,decision,0,,,,exec_b,succeeded,');
   });
 
+  test('the CSV keeps the columns of the example beside an evaluator of the same name', () => {
+    const csv = csvOfExamples([
+      {
+        name: 'over-limit',
+        outcome: 'failed',
+        score: 0.5,
+        failedBy: ['fields'],
+        fields: ['total', 'vendor'],
+        evaluators: [
+          { name: 'fields', score: 0, rationale: 'first\rsecond' },
+          { name: 'name', score: 1 },
+        ],
+        runId: 'exec_a',
+      },
+    ]);
+    expect(csv).toBe(
+      'name,outcome,score,failedBy,fields,fields,fields.reason,name,name.reason,runId,runStatus,runUrl\n' +
+        'over-limit,failed,0.5,fields,total;vendor,0,"first\rsecond",1,,exec_a,,\n'
+    );
+  });
+
   // Dogfood, 4 Dec (a-sonnet, b-sonnet, b-haiku, c-sonnet): examples came out in finishing order,
   // --failed recomputed the evaluator percentages over the failed rows under the same header, the CSV
   // had no evaluator columns, a judge line did not name its example and an exact comparison listed
@@ -2445,7 +2838,12 @@ describe('experiments', () => {
             evaluatorName: 'email',
             score: 0.5,
             passed: false,
-            details: { rationale: 'Too short.' },
+            details: {
+              rationale: 'Too short.',
+              warnings: [
+                'The judge read only the first 100 of the 200 characters of the run input.',
+              ],
+            },
           },
         ],
         exec_b: [
@@ -2466,7 +2864,12 @@ describe('experiments', () => {
               ],
             },
           },
-          { evaluatorName: 'email', score: 1, passed: null },
+          {
+            evaluatorName: 'email',
+            score: 1,
+            passed: true,
+            details: { rationale: 'Good.', warnings: ['The judge did not see "a.png".'] },
+          },
         ],
       },
     });
@@ -2490,7 +2893,7 @@ describe('experiments', () => {
       failedBy: ['terms'],
       fields: ['issues[3]'],
       evaluators: [
-        { name: 'email', score: 1 },
+        { name: 'email', score: 1, warnings: ['The judge did not see "a.png".'] },
         {
           name: 'terms',
           differences: [
@@ -2503,20 +2906,24 @@ describe('experiments', () => {
     const human = await cli(['experiments', 'get', 'exp_41', '--failed', '--no-json']);
     expect(human.stdout).toContain('evaluators (all examples): email 50%, terms 83%');
     expect(human.stdout).toContain('showing the 2 failed examples of 3');
-    expect(human.stdout).toContain('ctr-10-png-scan terms: score 0.5');
+    expect(human.stdout).toContain('ctr-10-png-scan terms: score 50%');
     expect(human.stdout).toContain('issues[3]: expected (no extra item), got {"rule":"cap"}');
-    expect(human.stdout).toContain('ctr-9-letter email: score 0');
+    expect(human.stdout).toContain('ctr-9-letter email: score 0%');
     expect(human.stdout).toContain('reason: Wrong tone.');
+    // Also for a judge that passed: its score can miss what it did not see.
+    expect(human.stdout).toContain(
+      'ctr-10-png-scan email: warning: The judge did not see "a.png".'
+    );
     const every = await cli(['experiments', 'get', 'exp_41', '--no-json']);
     // A judge that fell short under a passed example names the example it belongs to.
     expect(every.stdout).toContain(
-      'ctr-02-low-cap email: score 0.5 (the pass rule still passed the example)'
+      'ctr-02-low-cap email: score 50% (the pass rule still passed the example)'
     );
 
     const csvOut = await cli(['experiments', 'get', 'exp_41', '--format', 'csv', '--out', '-']);
     expect(csvOut.stdout).toContain('ctr-9-letter,failed,0.67,email,,0,Wrong tone.,1,,exec_b');
     expect(csvOut.stdout).toContain(
-      'ctr-10-png-scan,failed,0.5,terms,issues[3],1,,0.5,"issues[3]: expected (no extra item), got {""rule"":""cap""}",exec_c'
+      'ctr-10-png-scan,failed,0.5,terms,issues[3],1,"Good.\nWarning: The judge did not see ""a.png"".",0.5,"issues[3]: expected (no extra item), got {""rule"":""cap""}",exec_c'
     );
   });
 
@@ -2586,6 +2993,34 @@ describe('experiments', () => {
     });
   });
 
+  test('experiments cancel answers with how the experiment ended, not while it still runs', async () => {
+    const at = (state: string, outcome: string) => ({
+      ...experiment,
+      state,
+      cancelledCount: state === 'cancelled' ? 1 : 0,
+      passedCount: 1,
+      failedCount: 0,
+      runs: experiment.runs.map((run, i) =>
+        i === 0 ? run : { ...run, status: state, state, outcome }
+      ),
+    });
+    on('GET', '/v1/experiments/exp_41', { id: 'exp_41', automationId: 'aut_1' });
+    on('GET', '/v1/automations/aut_1', automation);
+    let readsAfter = -1;
+    on('POST', '/v1/automations/aut_1/experiments/exp_41/cancel', () => {
+      readsAfter = 0;
+      return { body: at('running', 'pending') };
+    });
+    on('GET', '/v1/automations/aut_1/experiments/exp_41', () => ({
+      body:
+        readsAfter >= 0 && readsAfter++ > 0
+          ? at('cancelled', 'cancelled')
+          : at('running', 'pending'),
+    }));
+    const r = await cli(['experiments', 'cancel', 'exp_41', '--yes']);
+    expect(r.json<Obj>()).toMatchObject({ status: 'cancelled', changed: true, cancelled: 1 });
+  });
+
   test('an experiment cut off by a release reads not finished, never 12 errored or failed', async () => {
     // Dogfood R4 #4: "0 passed, 12 failed (12 errored, not scored)" for a pull request eval a release
     // stopped. An older server answers `errored` for a cancelled run: the CLI reads the run's state.
@@ -2622,6 +3057,39 @@ describe('experiments', () => {
     expect((doc.examples as Obj[]).map((e) => e.outcome)).toEqual(['cancelled', 'cancelled']);
   });
 
+  test('an experiment stopped without credits says so, and which examples never started', async () => {
+    const error = EXAMPLE_WITHOUT_CREDITS;
+    on('GET', '/v1/experiments/exp_41', { id: 'exp_41', automationId: 'aut_1' });
+    on('GET', '/v1/automations/aut_1', automation);
+    on('GET', '/v1/automations/aut_1/experiments/exp_41', {
+      ...experiment,
+      source: 'live',
+      state: 'cancelled',
+      runs: experiment.runs.map((run, i) =>
+        i === 0
+          ? run
+          : {
+              ...run,
+              status: 'cancelled',
+              state: 'cancelled',
+              outcome: 'cancelled',
+              evalScore: null,
+              evalPassed: null,
+              error,
+            }
+      ),
+    });
+    const doc = (await cli(['experiments', 'get', 'exp_41'])).json<Obj>();
+    expect(doc).toMatchObject({ status: 'cancelled', cancelled: 1 });
+    expect(doc.summary).toContain(`1 example cancelled before it finished (${error})`);
+    const examples = doc.examples as Obj[];
+    expect(examples.map((e) => e.error)).toEqual([null, error]);
+    // Only those that never started, not the whole dataset again.
+    expect(doc.next).toEqual([
+      `eigenpal eval payment-review@live --example ${String(examples[1]!.name)} --project finance-ops`,
+    ]);
+  });
+
   // Dogfood R7 #4: a judge that could not read the PNG receipts left every example "not scored", and
   // the examples passed; nothing at the top said the criterion was never measured.
   test('the summary says how many examples a judge did not score', async () => {
@@ -2650,6 +3118,71 @@ describe('experiments', () => {
     expect(doc.summary).toBe(
       '1 passed, 1 failed; summary not scored on 2 of 2 examples (could not read input/a.png: it is an image)'
     );
+  });
+
+  test('get says when a field is wrong the same way in most examples, only once all are graded', async () => {
+    const amounts = [12.5, 80, 133.4, 7.25, 940, 61];
+    const detail = {
+      ...experiment,
+      runs: amounts.map((_, i) => ({
+        ...experiment.runs[0],
+        id: `exec_${i}`,
+        example: `inv-${i + 1}`,
+        outcome: i === 0 ? 'passed' : 'failed',
+        evalPassed: i === 0,
+      })),
+      resultsByRun: Object.fromEntries(
+        amounts.map((amount, i) => [
+          `exec_${i}`,
+          [
+            {
+              evaluatorName: 'fields',
+              score: i === 0 ? 1 : 0,
+              passed: i === 0,
+              details: {
+                mismatches: i ? [{ path: 'total', expected: amount, actual: amount * 1000 }] : [],
+              },
+            },
+          ],
+        ])
+      ),
+    };
+    on('GET', '/v1/experiments/exp_41', { id: 'exp_41', automationId: 'aut_1' });
+    on('GET', '/v1/automations/aut_1', automation);
+    on('GET', '/v1/automations/aut_1/experiments/exp_41', detail);
+    const says =
+      'In 5 of 6 examples `total` is 1,000 times the expected value. Check the expected values first.';
+    // `--failed` narrows the examples, not what the suspicion is over.
+    const doc = (await cli(['experiments', 'get', 'exp_41', '--failed'])).json<Obj>();
+    expect(doc.suspicions).toEqual([
+      {
+        field: 'total',
+        evaluator: 'fields',
+        examples: 5,
+        of: 6,
+        says,
+        pattern: { kind: 'factor', factor: 1000, output: 'larger', exact: true },
+        samples: [1, 2, 3].map((i) => ({
+          example: `inv-${i + 1}`,
+          runId: `exec_${i}`,
+          path: 'total',
+          expected: amounts[i],
+          actual: amounts[i]! * 1000,
+        })),
+      },
+    ]);
+    const text = renderExperiment(doc);
+    expect(text).toContain(`  ! ${says}\n      inv-2 total: expected 80, got 80000\n`);
+    expect(text).toContain('If they are right, the automation makes this mistake each time.');
+    expect(text).not.toContain('like this');
+    const seven = { ...doc, suspicions: Array(7).fill((doc.suspicions as Obj[])[0]) };
+    expect(renderExperiment(seven)).toContain(
+      'and 2 more fields like this (eigenpal experiments get exp_41 --json)'
+    );
+
+    // The same answer while one example is still graded.
+    Object.assign(detail.runs[0]!, { outcome: 'pending', evalPassed: null });
+    expect((await cli(['experiments', 'get', 'exp_41'])).json<Obj>().suspicions).toEqual([]);
   });
 
   test('cancel of a finished experiment changes nothing', async () => {
@@ -2686,8 +3219,38 @@ describe('eval', () => {
       status: 'succeeded',
       failed: 1,
       baseline: { id: 'exp_40', worse: ['over-limit'], better: [] },
-      next: ['eigenpal experiments get exp_41 --failed --project finance-ops'],
+      next: [
+        'eigenpal experiments get exp_41 --failed --project finance-ops',
+        'eigenpal experiments compare exp_41 exp_40 --project finance-ops',
+      ],
     });
+  });
+
+  test('the baseline is the newest experiment of what was live, released or not', async () => {
+    const listed = (rows: Obj[]) => ({ get: async () => ({ data: rows }) }) as unknown as ApiClient;
+    const row = (
+      id: string,
+      source: string | null,
+      version: string | null,
+      state = 'succeeded'
+    ) => ({
+      id,
+      source,
+      version,
+      state,
+    });
+    const baseline = (...rows: Obj[]) => findBaseline(listed(rows), 'aut_1', 'exp_now', null);
+    const others = [
+      row('exp_now', 'live', null),
+      row('exp_draft', 'draft', 'draft'),
+      row('exp_preview', 'preview', null),
+      row('exp_stopped', 'live', null, 'cancelled'),
+      row('exp_unknown', null, null),
+    ];
+    // A project that goes live on a push makes no release: its live experiments have no version.
+    expect(await baseline(...others, row('exp_pushed', 'live', null))).toBe('exp_pushed');
+    expect(await baseline(...others, row('exp_release', 'live', '1.2.0'))).toBe('exp_release');
+    expect(await baseline(...others)).toBeNull();
   });
 
   test('an id evaluates the automation it names, as its name does', async () => {
@@ -2852,6 +3415,17 @@ describe('eval', () => {
     );
   });
 
+  test("the page of a branch's agent is named by its id: its name can be a live workflow's", async () => {
+    const agent = { ...automation, id: 'agent_previewxxxxxxxxxxx', kind: 'agent' };
+    on('GET', '/v1/automations/payment-review', agent);
+    on('POST', `/v1/automations/${agent.id}/experiments`, { id: 'exp_41', automationId: agent.id });
+    const r = await cli(['eval', 'payment-review@feature/new-vendor', '--no-wait']);
+    expect(r.json()).toMatchObject({
+      automation: 'payment-review',
+      url: `${server.url}/finance-ops/automations/${agent.id}/evals/experiments/exp_41`,
+    });
+  });
+
   // Dogfood R8: `eval invoice@<branch>` 7 s after a push scored the previous commit's preview and said
   // nothing; another push answered exit 5, then exit 6 "still building", although eval takes --timeout.
   test('@<branch> right after a push waits for the new commit to be previewed, then evaluates it', async () => {
@@ -2859,11 +3433,8 @@ describe('eval', () => {
       branch: 'feature/new-vendor',
       headCommit: 'b'.repeat(40),
       // Stale: the branch still previews its previous commit while the new one builds.
-      build: {
-        status: state === 'ready' ? 'succeeded' : 'running',
-        commitSha: (state === 'ready' ? 'b' : 'a').repeat(40),
-      },
-      previewed: true,
+      build: { status: state === 'ready' ? 'succeeded' : 'running', commitSha: 'b'.repeat(40) },
+      previewed: state === 'ready',
       waitingForSlot: false,
       problem: null,
     });
@@ -3385,6 +3956,62 @@ describe('eval', () => {
     }
   });
 
+  // An EIGENPAL_PROJECT in a clone nobody linked: every eval of a change tested live and said only "(live)".
+  test('an eval that tests live although nobody asked for it says so before it starts, and how to test the files', async () => {
+    const cleanup = cloneWith('payment-review');
+    try {
+      liveAutomation();
+      on('POST', '/v1/automations/aut_1/experiments', { id: 'exp_41', automationId: 'aut_1' });
+      on('GET', '/v1/automations/aut_1/experiments/exp_41', experiment);
+      on('GET', '/v1/automations/aut_1/experiments', { data: [experiment], total: 1 });
+      on('GET', '/v1/automations/aut_1', automation);
+      on('GET', /\/v1\/runs\/exec_/, run('succeeded'));
+      rmSync(join(dir, '.eigenpal'), { recursive: true });
+      const env = { NO_COLOR: '1', EIGENPAL_PROJECT: 'finance-ops' };
+      const asked = await server.run(['eval', 'payment-review@live'], { env });
+      const quiet = await server.run(['eval', 'payment-review', '-q'], { env });
+      const r = await server.run(['eval', 'payment-review'], { env });
+      const one = await server.run(['eval', 'payment-review', '--example', 'eur-ok'], { env });
+      expect(one.stderr).toMatch(
+        /`eigenpal eval payment-review@live --example eur-ok[^`]*` says so/
+      );
+
+      expect(asked.stderr).not.toContain('not your local files');
+      expect(r.stderr.indexOf('warning: This tests the live version of payment-review')).toBe(0);
+      expect(r.stderr).toContain('this folder is not linked to a project');
+      expect(r.stderr).toContain('`eigenpal link finance-ops`');
+      expect(quiet.stderr).toBe('');
+      // Only the entry in `warnings` is new.
+      expect(r.exitCode).toBe(asked.exitCode);
+      const { warnings, ...result } = r.json<Obj>();
+      const { warnings: none, ...before } = asked.json<Obj>();
+      expect(result).toEqual(before);
+      expect(none).toEqual([]);
+      expect(warnings).toMatchObject([{ code: 'evaluates_live' }]);
+      const starts = calls().filter((c) => c.method === 'POST');
+      expect(starts.slice(0, 3).map((c) => c.body)).toEqual([
+        starts[0]!.body,
+        starts[0]!.body,
+        starts[0]!.body,
+      ]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('a linked clone without the automation says that it tests live, a person sees it once', async () => {
+    const cleanup = cloneWith('other-automation');
+    try {
+      liveAutomation();
+      on('POST', '/v1/automations/aut_1/experiments', { id: 'exp_41', automationId: 'aut_1' });
+      const r = await cli(['eval', 'payment-review', '--no-wait', '--no-json']);
+      expect(r.stderr.split('not your local files')).toHaveLength(2);
+      expect(r.stderr).toContain('this project folder has no automation payment-review');
+    } finally {
+      cleanup();
+    }
+  });
+
   test('eval of local source outside a project folder: no such automation', async () => {
     writeFileSync(join(dir, 'README.md'), 'not a project');
     const r = await cli(['eval', 'payment-review']);
@@ -3406,6 +4033,40 @@ describe('eval baseline', () => {
     expect(exampleChange(example('failed', 0), example('passed', 1))).toBe('better');
     expect(exampleChange(example('passed', 1), example('passed', 1))).toBeNull();
   });
+
+  // An agent's experiment names the judge `llm_judge`, a workflow's `llm-judge`.
+  test.each(['llm_judge', 'llm-judge'])(
+    "a judge's (%s) small move is no change",
+    (evaluatorType) => {
+      const judged = (outcome: string, score: number) =>
+        experimentView(
+          {
+            ...experiment,
+            runs: [{ ...experiment.runs[0], outcome }],
+            resultsByRun: {
+              exec_a: [{ evaluatorName: 'tone', evaluatorType, score, passed: null }],
+            },
+          },
+          { baseUrl: 'https://studio.test', project: 'finance-ops', automation: 'payment-review' }
+        );
+      const change = (before: Obj, after: Obj) => {
+        const { worse, better } = baselineSummary(after, before);
+        return { worse, better };
+      };
+      expect(change(judged('passed', 0.9), judged('passed', 0.86))).toEqual({
+        worse: [],
+        better: [],
+      });
+      expect(change(judged('passed', 0.9), judged('passed', 0.8))).toEqual({
+        worse: ['eur-ok'],
+        better: [],
+      });
+      expect(change(judged('failed', 0.9), judged('passed', 0.6))).toEqual({
+        worse: [],
+        better: ['eur-ok'],
+      });
+    }
+  );
 });
 
 describe('runs logs of a run that failed', () => {

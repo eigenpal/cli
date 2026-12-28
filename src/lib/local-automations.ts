@@ -11,6 +11,7 @@ import type {
   DiscoveryResult,
   PublicAutomationKind,
 } from '@eigenpal/types';
+import { automationFamily } from '@eigenpal/types';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -90,10 +91,10 @@ function hasTrackedRef(root: string): boolean {
 /** Repository-relative paths that differ from the tracked branch (edited, staged or untracked). */
 function changedPaths(root: string, paths: readonly string[]): string[] {
   if (paths.length === 0) return [];
-  const diff = git(root, ['diff', '--name-only', localBaselineRef(root), '--', ...paths]);
-  const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '--', ...paths]);
+  const diff = git(root, ['diff', '--name-only', '-z', localBaselineRef(root), '--', ...paths]);
+  const untracked = git(root, ['ls-files', '-z', '--others', '--exclude-standard', '--', ...paths]);
   return [
-    ...new Set([...diff.stdout.split('\n'), ...untracked.stdout.split('\n')].filter(Boolean)),
+    ...new Set([...diff.stdout.split('\0'), ...untracked.stdout.split('\0')].filter(Boolean)),
   ];
 }
 
@@ -250,28 +251,47 @@ type DevRunPlan = {
   buildWaitMs: number;
 };
 
+/** One agent of the source cannot run as a draft; the others can. */
+export class AgentNotRunnableError extends Error {}
+
 /**
  * Make agent `name` of this repository runnable at a draft commit. An agent the project has a row for (live,
  * or registered by a preview or an earlier draft) runs at any commit of its repository. One it has never had
  * is registered, not live, from the server's build of the draft commit (`POST /api/agent-drafts`): nothing
- * goes live, and the agent runs at that commit before it has ever been live. Returns the agent's id.
+ * goes live, and the agent runs at that commit before it has ever been live. The same holds when what is live
+ * under the name is a workflow. Returns the agent's id.
  */
 export async function ensureAgentDraftRunnable(
   client: Pick<ApiClient, 'get' | 'post'>,
   name: string,
   source: { commit: string; branch: string }
 ): Promise<string> {
-  const id = async () =>
-    ((await client.get(`/v1/automations/${encodeURIComponent(name)}`)) as { id: string }).id;
+  // The id of the agent of that name, or null: the name of a live workflow this source turns into an
+  // agent still means the workflow.
+  const agentId = async (): Promise<string | null> => {
+    const found = (await client.get(`/v1/automations/${encodeURIComponent(name)}`)) as {
+      id: string;
+      kind?: PublicAutomationKind;
+    };
+    return !found.kind || automationFamily(found.kind) === 'agent' ? found.id : null;
+  };
   try {
-    return await id();
+    const known = await agentId();
+    if (known) return known;
   } catch (error) {
     if (!(error instanceof ApiError && error.status === 404)) throw error;
   }
-  await client.post('/api/agent-drafts', {
+  const { agentIds } = (await client.post('/api/agent-drafts', {
     source: { commit: source.commit, branch: source.branch },
-  });
-  return id();
+  })) as { agentIds?: Record<string, string> };
+  const registered = agentIds ? agentIds[name] : await agentId();
+  if (!registered)
+    throw new AgentNotRunnableError(
+      agentIds
+        ? `${name} cannot run as a draft: the server did not register it as an agent you can open. Run \`eigenpal check\`, or ask an admin whether you may open the agent ${name}.`
+        : `${name} is a live workflow, and this EigenPal server cannot run local source that turns it into an agent. Rename the agent to try it, or update the server.`
+    );
+  return registered;
 }
 
 /** The agents of this repository a workflow invokes by name. */

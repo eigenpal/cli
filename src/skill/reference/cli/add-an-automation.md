@@ -53,6 +53,11 @@ means the server did not provide a usable list. Project settings and access are 
 ## Rules for the source
 
 ```ts
+import { createWorkflow, file } from '@eigenpal/automations';
+import { z } from 'zod';
+
+const Invoice = z.object({ vendor: z.string(), total: z.number() });
+
 export default createWorkflow({ inputSchema: z.object({ file: file() }) })
   .step({ id: 'parse', type: 'ai.parse', input: ({ input }) => ({ file: input.file }) })
   .step({

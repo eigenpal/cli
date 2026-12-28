@@ -47,7 +47,9 @@ export const ClassifyConfigSchema = z.object({
     .number()
     .int()
     .optional()
-    .describe('Max input tokens. Truncates input text when exceeded. Omit for no limit.'),
+    .describe(
+      'Max input tokens. A longer text is cut at this limit, and the step keeps a warning that says how much of it the model read. Omit for no limit.'
+    ),
 });
 
 export const ClassifyOutputSchema = z.object({

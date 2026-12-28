@@ -40,6 +40,9 @@
       "@eigenpal/sdk/upload": [
         "./internal/sdk/upload.ts"
       ],
+      "@eigenpal/sdk/shared/*": [
+        "./internal/sdk/shared/*"
+      ],
       "@eigenpal/project-compiler": [
         "./internal/project-compiler/index.ts"
       ]

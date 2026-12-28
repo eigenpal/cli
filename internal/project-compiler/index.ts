@@ -33,6 +33,7 @@ export {
   bundleQueues,
   hasWorkflows,
   importedProjectFiles,
+  invokeTargets,
   skillFolderFiles,
   unloadableSchemas,
   unresolvedInvokes,

@@ -15,6 +15,7 @@ import { sha256 as sha256Bytes } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { DATASET_EXAMPLE_FOLDER_PATTERN, DatasetMetaSchema } from '../eval/dataset-archive';
 import { datasetExampleFilePath } from '../storage/s3-paths';
+import { DATASET_CONCURRENCY, mapInOrder } from './pool';
 
 /** The folder under an automation's folder that holds its dataset. */
 export const DATASET_DIR = 'dataset';
@@ -88,6 +89,20 @@ export interface DatasetProblem {
   path?: string;
   message: string;
   severity: 'error' | 'warning';
+}
+
+/**
+ * Whether an example with this problem is still an example: a file nobody names, or a file that only
+ * `expected.json` names and that is gone. An example without a file of its input cannot run.
+ */
+export function problemKeepsExample(
+  problem: Pick<DatasetProblem, 'example' | 'path'> & { code: string }
+): boolean {
+  return (
+    problem.code === 'dataset_file_unreferenced' ||
+    (problem.code === 'dataset_file_ref_missing' &&
+      !!problem.path?.startsWith(`${problem.example}/expected/`))
+  );
 }
 
 /** One entry of a Git tree under the dataset folder, path relative to it. */
@@ -249,15 +264,23 @@ function exampleHash(list: readonly DatasetTreeEntry[]): string {
   );
 }
 
-/** Each example folder (a top-level folder with `input.json`) with its hash, without reading blobs. */
-export function datasetExampleHashes(entries: readonly DatasetTreeEntry[]): Map<string, string> {
+/** The entries of each top-level folder; `.gitattributes` or `README.md` at the top are in none. */
+function entriesByExample(entries: readonly DatasetTreeEntry[]): Map<string, DatasetTreeEntry[]> {
   const byExample = new Map<string, DatasetTreeEntry[]>();
   for (const entry of entries) {
     const slash = entry.path.indexOf('/');
     if (slash <= 0) continue;
     const name = entry.path.slice(0, slash);
-    byExample.set(name, [...(byExample.get(name) ?? []), entry]);
+    const list = byExample.get(name);
+    if (list) list.push(entry);
+    else byExample.set(name, [entry]);
   }
+  return byExample;
+}
+
+/** Each example folder (a top-level folder with `input.json`) with its hash, without reading blobs. */
+export function datasetExampleHashes(entries: readonly DatasetTreeEntry[]): Map<string, string> {
+  const byExample = entriesByExample(entries);
   const out = new Map<string, string>();
   for (const name of [...byExample.keys()].sort()) {
     const list = byExample.get(name)!;
@@ -278,27 +301,21 @@ export function datasetTreeDigest(entries: readonly DatasetTreeEntry[]): string 
  * The examples of a dataset folder and what is wrong with it. `entries` are the blobs under the folder
  * (paths relative to it); `read` returns a blob's bytes, and a failure of it is thrown (one with status
  * 413, a file too large for the host to serve, is a problem of that example). A problem never
- * throws: it is reported, and an example with an error is left out of `examples`.
+ * throws: it is reported, and an example with an error is left out of `examples`. A few examples are
+ * read at once (each blob can be a request to the Git host).
  */
 export async function readDatasetTree(
   entries: readonly DatasetTreeEntry[],
   read: (blob: string) => Promise<Uint8Array>
 ): Promise<{ examples: DatasetExampleTree[]; problems: DatasetProblem[]; digest: string }> {
   const problems: DatasetProblem[] = [];
-  const byExample = new Map<string, DatasetTreeEntry[]>();
-  for (const entry of entries) {
-    const slash = entry.path.indexOf('/');
-    if (slash <= 0) continue; // `.gitattributes`, `README.md` at the top
-    const name = entry.path.slice(0, slash);
-    byExample.set(name, [...(byExample.get(name) ?? []), entry]);
-  }
+  const byExample = entriesByExample(entries);
+  // A folder without `input.json` is not an example (people keep fixtures there).
+  const names = [...byExample.keys()]
+    .sort()
+    .filter((name) => byExample.get(name)!.some((e) => e.path === `${name}/${DATASET_INPUT_JSON}`));
   const examples: DatasetExampleTree[] = [];
-  const names = [...byExample.keys()].sort();
-  for (const name of names) {
-    const list = byExample.get(name)!;
-    const at = (rel: string) => list.find((e) => e.path === `${name}/${rel}`);
-    // A folder without `input.json` is not an example (people keep fixtures there).
-    if (!at(DATASET_INPUT_JSON)) continue;
+  for (let at = 0; at < names.length;) {
     if (examples.length >= DATASET_MAX_EXAMPLES) {
       problems.push({
         code: 'dataset_too_large',
@@ -307,8 +324,17 @@ export async function readDatasetTree(
       });
       break;
     }
-    const example = await readExample(name, list, read, problems);
-    if (example) examples.push(example);
+    // No more than still fit; one that cannot be used leaves its place to a later one.
+    const some = names.slice(at, at + DATASET_MAX_EXAMPLES - examples.length);
+    at += some.length;
+    const done = await mapInOrder(some, DATASET_CONCURRENCY, async (name) => {
+      const found: DatasetProblem[] = [];
+      return { example: await readExample(name, byExample.get(name)!, read, found), found };
+    });
+    for (const { example, found } of done) {
+      problems.push(...found);
+      if (example) examples.push(example);
+    }
   }
   const digest = datasetTreeDigest(entries);
   return { examples, problems, digest };
@@ -320,7 +346,6 @@ async function readExample(
   read: (blob: string) => Promise<Uint8Array>,
   problems: DatasetProblem[]
 ): Promise<DatasetExampleTree | null> {
-  const before = problems.length;
   const fail = (code: DatasetProblemCode, message: string, path?: string) =>
     problems.push({ code, example: name, ...(path ? { path } : {}), message, severity: 'error' });
   if (!DATASET_EXAMPLE_FOLDER_PATTERN.test(name) || name.length > 128) {
@@ -439,7 +464,7 @@ async function readExample(
           severity: 'warning',
         });
   }
-  if (problems.slice(before).some((p) => p.severity === 'error')) return null;
+  if (problems.some((p) => p.severity === 'error' && !problemKeepsExample(p))) return null;
   const hash = exampleHash(list);
   return {
     name,

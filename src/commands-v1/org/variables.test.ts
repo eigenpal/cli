@@ -239,7 +239,14 @@ describe('variables set', () => {
     expect(doc.warnings.map((w) => w.code)).toEqual(['secret_choice_missing']);
     // Named like a credential: the stronger text, pointing at --secret.
     expect(doc.warnings[0]!.message).toContain('looks like a credential');
-    expect(doc.warnings[0]!.message).toContain('eigenpal variables set ERP_TOKEN --secret');
+    // The command it names works as written without a terminal, where a missing value is an error.
+    const command = /`eigenpal (variables set [^`]*--secret)`/.exec(doc.warnings[0]!.message)![1]!;
+    const encrypt = await server.run(command.replace('<path>', file).split(' '), { env: PROJECT });
+    expect(encrypt.exitCode, encrypt.stdout).toBe(0);
+    expect(server.calls.findLast((call) => call.method === 'PUT')!.body).toMatchObject({
+      value: SECRET,
+      secret: true,
+    });
     const plain = await server.run(['variables', 'set', 'API_URL', 'https://x.test'], {
       env: PROJECT,
     });
@@ -306,6 +313,21 @@ describe('variables set', () => {
     expect(await warned('SANCTIONS_API_KEY', SECRET)).toEqual(['secret_value_in_history']);
     // Named like a secret, saved as a plain variable.
     expect(await warned('ERP_PASSWORD', SECRET)).toEqual(['secret_value_in_history']);
+    // The command it names carries the scope and works without a terminal.
+    const typed = await server.run(
+      ['variables', 'set', 'ERP_PASSWORD', SECRET, '--scope', 'organization'],
+      { env: PROJECT }
+    );
+    expect(typed.json<{ warnings: Array<{ message: string }> }>().warnings[0]!.message).toContain(
+      '`eigenpal variables set ERP_PASSWORD @<path> --scope organization --secret`'
+    );
+    const other = await server.run(
+      ['variables', 'set', 'ERP_PASSWORD', SECRET, '--project', 'finance-ops'],
+      { env: PROJECT }
+    );
+    expect(other.json<{ warnings: Array<{ message: string }> }>().warnings[0]!.message).toContain(
+      '`eigenpal variables set ERP_PASSWORD @<path> --project finance-ops --secret`'
+    );
     expect(await warned('ERP_PASSWORD', SECRET, '--no-secret')).toEqual([]);
     const file = join(server.cwd, 'key.txt');
     writeFileSync(file, `${SECRET}\n`);
@@ -442,6 +464,45 @@ describe('variables set', () => {
     });
     expect(r.exitCode).toBe(2);
     expect(r.stdout + r.stderr).toContain('@<path> --secret');
+    expect(r.stdout + r.stderr).not.toContain(SECRET);
+    expect(server.calls).toHaveLength(0);
+  });
+
+  test('the command a refusal suggests sets the same variable: project, scope and settings stay', async () => {
+    server = fakeServer({});
+    const refused = async (...args: string[]) => {
+      const r = await server.run(['variables', 'set', 'API_KEY', ...args]);
+      expect(r.exitCode).toBe(2);
+      expect(r.stdout + r.stderr).not.toContain(SECRET);
+      return r.json<{ error: { hint: string; next: string[] } }>().error;
+    };
+    const project = await refused(SECRET, '--secret', '--drafts', '--project', 'finance-ops');
+    const same = 'eigenpal variables set API_KEY @<path> --secret --drafts --project finance-ops';
+    expect(project.next).toEqual([same]);
+    expect(project.hint).toContain(`\`${same}\``);
+
+    const organization = await refused(
+      ...[SECRET, '--secret', '--scope', 'organization', '--description', 'Key of the bank']
+    );
+    expect(organization.next).toEqual([
+      "eigenpal variables set API_KEY @<path> --secret --description 'Key of the bank' --scope organization",
+    ]);
+
+    // What a shell would read as more than text is quoted; a secret is text, whatever --type said.
+    const quoted = await refused(SECRET, '--secret', '--type', 'number', '--description', 'a<b>c');
+    expect(quoted.next).toEqual([
+      "eigenpal variables set API_KEY @<path> --secret --description 'a<b>c'",
+    ]);
+
+    // Without a value, and with an empty one.
+    expect((await refused('--scope', 'organization')).hint).toContain(
+      '`eigenpal variables set API_KEY <value> --scope organization`'
+    );
+    const empty = join(server.cwd, 'empty.txt');
+    writeFileSync(empty, '');
+    expect((await refused(`@${empty}`, '--secret', '--project', 'finance-ops')).hint).toContain(
+      '`eigenpal variables set API_KEY @<path> --secret --project finance-ops`'
+    );
     expect(server.calls).toHaveLength(0);
   });
 

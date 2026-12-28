@@ -635,15 +635,20 @@ export function resolveWorkflowPassThreshold(config: {
  * experiments, CLI): null without a score (not scored), false when it errored, false when an exact
  * comparison found a field that differs (its score is partial credit; the pass rule still decides the
  * example), else whether the score reaches the workflow's pass threshold.
+ *
+ * That threshold is for the example's weighted score. In an example that passed (`examplePassed`), a
+ * score below it failed nothing: null, never a failure.
  */
 export function evaluatorResultPassed(
   result: { score: number | null; error?: string | null; details?: unknown },
-  threshold: number
+  threshold: number,
+  examplePassed: boolean | null | undefined
 ): boolean | null {
   if (result.score === null) return null;
   if (result.error != null || !Number.isFinite(result.score)) return false;
   if (hasFieldDifferences(result.details)) return false;
-  return result.score >= threshold;
+  if (result.score >= threshold) return true;
+  return examplePassed ? null : false;
 }
 
 /** An exact comparison's details that list at least one field that differs. */

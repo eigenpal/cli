@@ -6,6 +6,7 @@ import {
 } from '@eigenpal/types';
 import { join } from 'node:path';
 import pc from 'picocolors';
+import { getProcessEnv } from '../../env';
 import {
   CliError,
   defineCommand,
@@ -36,7 +37,7 @@ import {
 } from '../../lib/local-automations';
 import { automationUrl } from '../../lib/studio-url';
 import { buildLocalWorkflows, invokedNames, type WorkflowManifest } from '../../lib/workflow-build';
-import { nameOfAutomationRef } from '../runs/lib/start';
+import { nameOfAutomationRef, projectPrefix } from '../runs/lib/start';
 import { datasetExamples } from './lib/local';
 
 /** State against what is live (the tracked branch): CLI_SPEC 2.2. */
@@ -308,11 +309,12 @@ export const automationsGet = defineCommand({
   summary: 'An automation: inputs, output schema, variables, dataset and a ready run command.',
   description:
     'An automation is a folder, so there is no create or delete: add or remove the folder and commit.',
-  usage: '<automation>[@live]',
+  usage: '[<project>/]<automation>[@live]',
   args: [
     {
       name: 'automation',
-      summary: 'Name, path or id of the automation; @live for what is live, not the local source',
+      summary:
+        'Name, path or id; <project>/<automation> for another project. @live for what is live, not the local source',
       required: true,
     },
   ],
@@ -320,6 +322,7 @@ export const automationsGet = defineCommand({
     'eigenpal automations get payment-review',
     'eigenpal automations get finance/payment-review',
     'eigenpal automations get invoice-extraction@live',
+    'eigenpal automations get lending/loan-review',
   ],
   result: [
     'name',
@@ -370,9 +373,30 @@ export const automationsGet = defineCommand({
       );
     const live = version === 'live';
     const repo = await localRepo(ctx, live);
-    const record = repo
-      ? { ...(await getLocal(ctx, repo, name)), note: null }
-      : await getLive(ctx, name, live);
+    const other = await otherProject(ctx, repo, name);
+    const here = async () =>
+      repo
+        ? { ...(await getLocal(ctx, repo, name)), note: null }
+        : // A name that points at a project was looked up there first: here it is a path, not only its last part.
+          await getLive(ctx, name, { live, ...(other ? { path: name } : {}) });
+    const record = other
+      ? await getInProject(ctx, name, other, live).catch(async (error) => {
+          if (!notInProject(error)) throw error;
+          // The name may be a folder path of the project in use. In a clone that has no such path, say both.
+          return here().catch((elsewhere) => {
+            if (!repo || !(elsewhere instanceof CliError)) throw error;
+            const there =
+              error instanceof CliError && error.code === 'not_found'
+                ? `none is live in a project ${other}`
+                : `the API key in use cannot read a project ${other}`;
+            throw new CliError(
+              'not_found',
+              `No automation named ${name} in this project, and ${there}.`,
+              { hint: elsewhere.hint, next: elsewhere.next }
+            );
+          });
+        })
+      : await here();
     emit(record, () => renderAutomation(record));
   },
 });
@@ -563,6 +587,43 @@ async function variableUses(ctx: HandlerContext, names: string[]): Promise<Varia
   });
 }
 
+/**
+ * The project a `<project>/<automation>` name points at, or null: as in `run`, a path of this folder wins.
+ * With --project or EIGENPAL_PROJECT the project is said already, so the name is a path in it.
+ */
+async function otherProject(
+  ctx: HandlerContext,
+  repo: RepoContext | undefined,
+  name: string
+): Promise<string | null> {
+  const project = projectPrefix(name);
+  if (!project || ctx.global.project || getProcessEnv().EIGENPAL_PROJECT) return null;
+  const clone = repo ?? (await loadRepo());
+  return clone && resolveLocalAutomation(clone, name) ? null : project;
+}
+
+/** What is live as `<project>/<automation>`. */
+async function getInProject(
+  ctx: HandlerContext,
+  name: string,
+  project: string,
+  live: boolean
+): Promise<Record<string, unknown>> {
+  const there: HandlerContext = { ...ctx, global: { ...ctx.global, project } };
+  // This folder's own project by its name: what is live there, not the source in this folder.
+  const own = (await localRepo(there, false)) !== undefined;
+  return getLive(there, name.slice(project.length + 1), { live: live || own, project });
+}
+
+/** Whether a read in a named project failed because it holds no such automation for this key. */
+function notInProject(error: unknown): boolean {
+  if (error instanceof ApiError) return error.code === 'project_key_out_of_scope';
+  return (
+    error instanceof CliError &&
+    (error.code === 'not_found' || error.code === 'key_for_other_project')
+  );
+}
+
 async function getLocal(
   ctx: HandlerContext,
   repo: RepoContext,
@@ -646,12 +707,23 @@ type LiveAutomation = {
   /** The variables its steps read (servers from CLI 1.0 on). */
   variables?: string[];
   status?: string;
+  settings?: { file?: string } | null;
 };
 
 async function getLive(
   ctx: HandlerContext,
   name: string,
-  live: boolean
+  {
+    live,
+    project,
+    path,
+  }: {
+    live: boolean;
+    /** The project the name was given with: the run command and the errors name it too. */
+    project?: string;
+    /** The automation's folder path (`finance/payment-review`): one of the same name elsewhere is not it. */
+    path?: string;
+  }
 ): Promise<Record<string, unknown>> {
   const slug = name.split('@')[0]!.split('/').pop()!;
   // An id says its project.
@@ -660,24 +732,33 @@ async function getLive(
     ctx,
     byId ? { preferProject: true } : { needProject: true }
   );
-  const row = await fetchLive(resolved.client, slug, byId ? undefined : resolved.project!.ref);
+  const row = await fetchLive(
+    resolved.client,
+    slug,
+    project ?? (byId ? undefined : resolved.project!.ref)
+  );
+  const list = `eigenpal automations list --live${project ? ` --project ${project}` : ''}`;
   const home =
     resolved.project?.slug ??
     resolved.project?.ref ??
     (row as { project?: { slug?: string } } | null)?.project?.slug ??
     '<project>';
+  // Without a folder (an older server or build, or one this key may not know) the name decides.
+  const file = row?.settings?.file ?? '';
+  const elsewhere = path && file.includes('/') ? !`/${file}`.includes(`/${path}/`) : false;
   // An archived automation keeps its row, but the live build no longer contains it.
-  if (!row || row.status === 'archived')
+  if (!row || row.status === 'archived' || elsewhere)
     throw new CliError(
       'not_found',
-      `No live automation named ${slug}${byId ? '' : ' in this project'}.`,
+      `No live automation named ${slug}${project ? ` in project ${project}` : byId ? '' : ' in this project'}.`,
       {
-        hint: 'See the live automations with `eigenpal automations list --live`.',
-        next: ['eigenpal automations list --live'],
+        hint: `See the live automations with \`${list}\`.`,
+        next: [list],
       }
     );
   const kind = liveKind(row.kind);
   const shown = row.name ?? slug;
+  const target = `${project ? `${project}/` : ''}${shown}@live`;
   // @live from a clone of this project: its examples are counted there (b-sonnet R8 #12 said "- examples"
   // and asked to run it in a clone, from inside one). What is live may hold other examples.
   const clone = live ? await localRepo(ctx, false).catch(() => undefined) : undefined;
@@ -710,8 +791,8 @@ async function getLive(
       ? { examples: cloneExamples.length, names: cloneExamples, counted: 'clone' }
       : { examples: null, names: null },
     evaluator: await liveEvaluator(resolved.client, row.id),
-    example: exampleRun(`${row.name ?? slug}@live`, row.inputSchema),
-    exampleJson: exampleRunJson(`${row.name ?? slug}@live`, row.inputSchema),
+    example: exampleRun(target, row.inputSchema),
+    exampleJson: exampleRunJson(target, row.inputSchema),
     url: liveUrl(resolved, row),
     note,
   };

@@ -144,7 +144,13 @@ export const runsLogs = defineCommand({
 
 export const runsDownload = defineCommand({
   path: 'runs download',
-  sdk: { op: 'runs.artifacts.list', custom: true, also: ['runs.get', 'runs.artifacts.get'] },
+  sdk: {
+    op: 'runs.artifacts.list',
+    custom: true,
+    also: ['runs.get', 'runs.artifacts.get'],
+    summary:
+      'Download the files of a run: its output files (`output/...`), the files it was started with (`input/...`), the files of its review (`expected/...`) and, for an agent, the records of its work such as `trace.jsonl`. `paths` takes files or folders of them: `["output"]` for the output files only.',
+  },
   lane: 'R',
   group: 'records',
   summary:
@@ -212,7 +218,7 @@ export const runsCancel = defineCommand({
   sdk: { op: 'runs.cancel', also: ['runs.get'] },
   lane: 'R',
   group: 'records',
-  summary: 'Cancel a queued, running or waiting run.',
+  summary: 'Cancel a queued, running or waiting run and the runs it started.',
   args: [RUN_ARG],
   flags: [DRY_RUN],
   examples: [
@@ -222,7 +228,7 @@ export const runsCancel = defineCommand({
   ],
   result: ['id', 'status', 'changed', 'url'],
   exitCodes: {
-    0: 'cancelled (changed false when it had ended)',
+    0: 'cancelled (changed false when it had ended and nothing below it was open)',
     2: 'needs --yes without a terminal',
     5: 'no such run: eigenpal runs list',
   },

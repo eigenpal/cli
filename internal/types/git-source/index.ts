@@ -45,8 +45,10 @@ export {
 export { deriveGitTenantToken, parseGitTenantToken, verifyGitTenantToken } from './operator-token';
 
 export {
+  AgentFolderSchema,
   SourceLockPackageSchema,
   SourceLockfileSchema,
+  agentFolderOf,
   parseSourcePackageRef,
   sourceLockfileInputHash,
   type SourceLockPackage,
@@ -67,6 +69,7 @@ export {
   CompiledAgentEvaluationSchema,
   CompiledAgentSnapshotSchema,
   CompiledEvaluationSchema,
+  agentInstructionsProblem,
   apiEvaluatorType,
   evaluatorTypeOfKind,
   type CompiledAgentData,

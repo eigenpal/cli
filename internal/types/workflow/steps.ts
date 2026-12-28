@@ -455,3 +455,15 @@ export function isStepCategory(
 ): boolean {
   return type.startsWith(`${category}.`);
 }
+
+/**
+ * The setting of each step type that a workflow's default model fills in (`defaultModel`, `model` in 1.0).
+ * Any other AI step without a model gets the organization's. ai.parse and ai.vision are left out because
+ * both require an explicit opt-in to vision inference.
+ */
+export const DEFAULT_MODEL_FIELD: Partial<Record<Step['type'], 'provider'>> = {
+  'ai.split': 'provider',
+  'ai.extract': 'provider',
+  'ai.classify-pages': 'provider',
+  'ai.search-files': 'provider',
+};

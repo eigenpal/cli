@@ -130,6 +130,7 @@ interface Promotion {
   /** A dry run: the files the request would change, relative to the project folder. */
   files?: Array<{ path: string; change: 'added' | 'modified' | 'deleted' }>;
   /** A dry run: the automations and verification queues those files belong to. */
+  automationsHidden?: boolean;
   automations?: Array<{
     kind: PublicAutomationKind | 'queue';
     name: string;
@@ -381,6 +382,7 @@ async function runPromote(ctx: HandlerContext): Promise<void> {
         source: { commit: plan.source.commit, kind: plan.source.kind, branch: plan.source.branch },
         changedFiles: plan.changedFiles,
         automations: plan.automations?.map((a) => a.name),
+        ...(plan.automationsHidden ? { automationsHidden: true } : {}),
         ...(plan.automations?.some((a) => a.kind === 'queue' && a.change)
           ? {
               queueChanges: plan.automations

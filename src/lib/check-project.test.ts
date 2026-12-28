@@ -88,6 +88,35 @@ describe('agents', () => {
   }, 60_000);
 });
 
+// The project is one bundle: an error a workflow throws while it loads must still say which file it is in.
+describe('workflows', () => {
+  test('a webhook option the SDK refuses is reported at its workflow and line', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-webhook-'));
+    dirs.push(root);
+    const workflow = (options: string) =>
+      `import { createWorkflow } from '@eigenpal/automations';\nimport { z } from 'zod';\n\nexport default createWorkflow({\n  ${options}inputSchema: z.object({}),\n}).output(() => ({ done: true }));\n`;
+    const files = {
+      'eigenpal.config.ts': 'export default {};\n',
+      'intake/workflow.ts': workflow(''),
+      'orders/workflow.ts': workflow(
+        "triggers: { webhook: { filter: { 'event.type': 'paid' } } }, "
+      ),
+    };
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    const { report } = await checkProject((await loadRepo(root))!);
+    expect(report.diagnostics.filter((d) => d.code === 'EP_BUNDLE')).toEqual([
+      expect.objectContaining({
+        file: 'orders/workflow.ts',
+        line: 4,
+        message: expect.stringContaining('triggers.webhook.filter.event.type'),
+      }),
+    ]);
+  }, 60_000);
+});
+
 // b-haiku, 4 Dec 2026: `eigenpal check --fix` rewrote node_modules/@eigenpal/automations/AUTHORING.md. The local
 // build ran the compiler's install (`npm ci`, which deletes node_modules first) when its own marker was missing,
 // as after the author's own `npm install`. An install that matches the lockfile is kept; a changed lockfile (a
@@ -177,6 +206,7 @@ test('two agents with one email address are refused, as the server refuses the b
       `import { createAgent } from '@eigenpal/automations';
 export default createAgent({
   triggers: { email: { aliases: [{ address: 'invoices', allowlist: ['*'] }] } },
+  instructions: 'Answer.',
 });
 `
     );
@@ -284,6 +314,46 @@ export default createWorkflow({ inputSchema: z.object({}), ${options} })
   }, 60_000);
 });
 
+describe('a workflow that does not load', () => {
+  test('is named with its file and line, for a wrong inputMapping and a missing import', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-load-'));
+    dirs.push(root);
+    const write = (name: string, field: string, imports = '') => {
+      mkdirSync(join(root, name), { recursive: true });
+      writeFileSync(
+        join(root, name, 'workflow.ts'),
+        `import { createWorkflow } from '@eigenpal/automations';
+import { z } from 'zod';
+${imports}
+export default createWorkflow({
+  inputSchema: z.object({ text: z.string() }),
+  triggers: { webhook: { auth: ['bearer'], inputMapping: { text: '/text', ${field}: '/text' } } },
+}).output(() => ({}));
+`
+      );
+    };
+    writeFileSync(join(root, 'eigenpal.config.ts'), 'export default {};\n');
+    write('right', 'text');
+    write('wrong', 'txt');
+    const bundleErrors = async () =>
+      (await checkProject((await loadRepo(root))!)).report.diagnostics.filter(
+        ({ code }) => code === 'EP_BUNDLE'
+      );
+    expect(await bundleErrors()).toMatchObject([
+      {
+        severity: 'error',
+        file: 'wrong/workflow.ts',
+        line: 4,
+        message: 'triggers.webhook.inputMapping.txt: the input has no field "txt".',
+      },
+    ]);
+    write('wrong', 'text', "import './gone.ts';");
+    expect(await bundleErrors()).toMatchObject([
+      { file: 'wrong/workflow.ts', line: 3, message: 'Could not resolve "./gone.ts"' },
+    ]);
+  }, 60_000);
+});
+
 describe('report', () => {
   test('lists its checks in a fixed order', async () => {
     const root = mkdtempSync(join(tmpdir(), 'eigenpal-check-report-'));
@@ -310,7 +380,7 @@ describe('report', () => {
     );
     write(
       'agents/analyst/agent.ts',
-      "import { createAgent } from '@eigenpal/automations';\nexport default createAgent({});\n"
+      "import { createAgent } from '@eigenpal/automations';\nexport default createAgent({ instructions: 'Review.' });\n"
     );
     const { report } = await checkProject((await loadRepo(root))!, undefined, {
       tests: true,

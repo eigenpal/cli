@@ -189,7 +189,7 @@ describe('eigenpal releases get', () => {
         failed: 0,
         errored: 1,
         avgScore: 0.9166,
-        summary: '11 of 11 passed, average score 0.92, 1 errored (not scored)',
+        summary: '11 of 12 passed, average score 0.92, 1 errored (counted as 0)',
       },
       {
         automation: 'refunds',
@@ -210,7 +210,7 @@ describe('eigenpal releases get', () => {
       env: { NO_COLOR: '1' },
     });
     expect(human.stdout).toContain(
-      'payment-review: 11 of 11 passed, average score 0.92, 1 errored (not scored) (evb_live1); refunds: running: 3 of 8 done (evb_live2)'
+      'payment-review: 11 of 12 passed, average score 0.92, 1 errored (counted as 0) (evb_live1); refunds: running: 3 of 8 done (evb_live2)'
     );
   });
 
@@ -220,15 +220,16 @@ describe('eigenpal releases get', () => {
       { name: 'payment-review', kind: 'workflow', changed: true },
       { name: 'refunds', kind: 'workflow', changed: true, added: true },
     ];
-    dev.routes[`GET ${RELEASES}/1.8.0`] = () => ({ ...r180, automations });
+    const hidden = [{ kind: 'workflow', count: 1 }];
+    dev.routes[`GET ${RELEASES}/1.8.0`] = () => ({ ...r180, automations, hidden });
     const r = await run(['get', '1.8.0']);
-    expect(r.json()).toMatchObject({ automations });
+    expect(r.json()).toMatchObject({ automations, hidden });
     const human = await cli(['releases', 'get', '1.8.0', '--project', 'finance-ops', '--no-json'], {
       home: home.home,
       env: { NO_COLOR: '1' },
     });
     expect(human.stdout).toContain(
-      'credit-note-extraction (agent), payment-review (workflow, changed), refunds (workflow, new)'
+      'credit-note-extraction (agent), payment-review (workflow, changed), refunds (workflow, new), 1 workflow you cannot open'
     );
   });
 
@@ -300,6 +301,17 @@ describe('eigenpal releases withdraw and restore', () => {
     expect(posts('withdraw', '1.7.1')).toHaveLength(0);
   });
 
+  test('withdraw of a release only a rollback withdrew: posted, so an undo leaves it withdrawn', async () => {
+    dev.routes[`GET ${RELEASES}/1.8.0`] = () => ({
+      ...r180,
+      withdrawn: { ...withdrawn, reason: 'rolled_back' },
+    });
+    dev.routes[`POST ${RELEASES}/1.8.0/withdraw`] = () => ({ ...r180, withdrawn });
+    const r = await run(['withdraw', '1.8.0', '--yes']);
+    expect(r.exitCode).toBe(0);
+    expect(r.json()).toMatchObject({ reason: 'withdrawn', changed: true });
+  });
+
   test('withdrawn by someone else in between (409 withdraw_unchanged): changed false', async () => {
     dev.routes[`POST ${RELEASES}/1.8.0/withdraw`] = () =>
       refusal(409, 'withdraw_unchanged', 'Release 1.8.0 is withdrawn already.');
@@ -320,6 +332,22 @@ describe('eigenpal releases withdraw and restore', () => {
       next: ['eigenpal promote 1.7.1 --dry-run --project finance-ops'],
       warnings: [],
     });
+  });
+
+  test('restore suggests no promotion where no environment follows this one', async () => {
+    dev.routes[`POST ${RELEASES}/1.7.1/restore`] = () => ({ ...r171, withdrawn: null });
+    for (const environments of [
+      [environment('live', { current: true, release: '1.8.0' })],
+      [environment('dev', { release: '1.8.0' }), environment('prod', { current: true })],
+    ]) {
+      dev.routes[`GET ${STATUS}`] = () => statusBody({ environments });
+      const r = await run(['restore', '1.7.1', '--yes']);
+      expect(r.exitCode).toBe(0);
+      expect(r.json()).toMatchObject({
+        changed: true,
+        next: ['eigenpal releases get 1.7.1 --project finance-ops'],
+      });
+    }
   });
 
   test('restore of an unknown release: not_found, exit 5, nothing asked', async () => {

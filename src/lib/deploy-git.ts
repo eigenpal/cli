@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { getProcessEnv } from '../env';
-import { git, gitHead, gitMust, NO_HOOKS } from './git';
+import { git, gitHead, gitMust, gitStatus, NO_HOOKS } from './git';
 
 function run(root: string, args: string[], env?: NodeJS.ProcessEnv) {
   const result = git(root, args, { env });
@@ -11,33 +11,6 @@ function run(root: string, args: string[], env?: NodeJS.ProcessEnv) {
 
 const must = (root: string, args: string[], env?: NodeJS.ProcessEnv) =>
   gitMust(root, args, { env });
-
-type DirtyFile = { path: string; untracked: boolean };
-
-/** Uncommitted paths (modified, staged, deleted or untracked), build output excluded. */
-function uncommittedFiles(root: string, exclude: string[] = ['.eigenpal']): DirtyFile[] {
-  const result = git(root, [
-    'status',
-    '--porcelain=v1',
-    '-z',
-    '--untracked-files=all',
-    '--',
-    '.',
-    ...exclude.map((p) => `:!${p}`),
-  ]);
-  if (!result.ok) throw new Error(result.stderr || 'git status failed');
-  // "XY path\0", and for renames and copies "XY new\0old\0".
-  const fields = (result.stdout ?? '').split('\0');
-  const files: DirtyFile[] = [];
-  for (let i = 0; i < fields.length; i++) {
-    const entry = fields[i]!;
-    if (entry.length < 4) continue;
-    const status = entry.slice(0, 2);
-    files.push({ path: entry.slice(3), untracked: status === '??' });
-    if (status[0] === 'R' || status[0] === 'C') i++;
-  }
-  return files;
-}
 
 /**
  * Names that are almost always credentials. `--allow-dirty` refuses to upload
@@ -97,7 +70,9 @@ export function workingTreeSnapshotTree(root: string, opts: SnapshotOptions): st
 
 /** Uncommitted files a snapshot with `opts` would upload that look like credentials. */
 export function secretsInSnapshot(root: string, opts: SnapshotOptions): string[] {
-  return uncommittedFiles(root, opts.exclude)
+  const status = gitStatus(root, opts.exclude ?? ['.eigenpal']);
+  if (!status.ok) throw new Error(status.stderr || 'git status failed');
+  return status.files
     .filter((file) => (opts.includeUntracked || !file.untracked) && looksLikeSecret(file.path))
     .map((file) => file.path);
 }

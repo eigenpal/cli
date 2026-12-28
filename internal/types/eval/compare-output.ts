@@ -904,8 +904,8 @@ function alignWithin(
         out,
         options
       );
-    // `at_most` allows expected items the output leaves out; `at_least` allows extra output items at the end.
-    if (items !== 'at_most')
+    // `at_most` allows expected items the output leaves out at the end, `at_least` extra output items there.
+    if (items !== 'at_most' || toI < n)
       for (let i = fromI + paired; i < toI; i++)
         out.push({ path: childPath(path, i), expected: expected[i], actual: '(missing item)' });
     for (let j = fromJ + paired; j < toJ; j++) {

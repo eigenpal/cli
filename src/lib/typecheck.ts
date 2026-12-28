@@ -34,20 +34,31 @@ function compilerFor(root: string): string | undefined {
   }
 }
 
-/** `@eigenpal/automations` and zod for a project that has no tsconfig.json of its own. */
+/** Whether `name` is installed where TypeScript looks for it from `root`: its node_modules, or a folder's above. */
+function installed(root: string, name: string): boolean {
+  for (let dir = root; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, 'node_modules', name, 'package.json'))) return true;
+    if (dir === dirname(dir)) return false;
+  }
+}
+
+/**
+ * Stand-ins for `@eigenpal/automations` and zod in a project that has not installed them: the monorepo's
+ * SDK (the CLI's own tests) and the CLI's zod.
+ * An installed package needs none: TypeScript finds it, and its types, as in the server build. It is never
+ * resolved with `require` here, which fails for a package that only exports `import`.
+ */
 function fallbackPaths(root: string): Record<string, string[]> {
   const paths: Record<string, string[]> = {};
-  const sdk = existsSync(join(root, 'node_modules/@eigenpal/automations/package.json'))
-    ? createRequire(join(root, 'package.json')).resolve('@eigenpal/automations')
-    : monorepoSdk();
-  if (sdk) {
-    const types = sdk.replace(/\.js$/, '.d.ts');
-    paths['@eigenpal/automations'] = [sdk.endsWith('.js') && existsSync(types) ? types : sdk];
-  }
-  try {
-    paths.zod = [dirname(createRequire(import.meta.url).resolve('zod/package.json'))];
-  } catch {
-    // The project's own zod, if it has one.
+  const sdk = installed(root, '@eigenpal/automations') ? undefined : monorepoSdk();
+  if (sdk) paths['@eigenpal/automations'] = [sdk];
+  // The SDK's own sources and the project must share one zod.
+  if (sdk || !installed(root, 'zod')) {
+    try {
+      paths.zod = [dirname(createRequire(import.meta.url).resolve('zod/package.json'))];
+    } catch {
+      // No zod to stand in: TypeScript reports an import of it.
+    }
   }
   return paths;
 }
@@ -70,8 +81,9 @@ export async function typecheckProject(
     const ownTsconfig = existsSync(tsconfig);
     if (options.files || !ownTsconfig) {
       tsconfig = join(scratch, 'tsconfig.json');
-      const files = (options.files ?? (await listRepoFiles(root))).filter((path) =>
-        TYPESCRIPT_FILE.test(path)
+      // Git lists installed packages too when the project has no .gitignore; the server build leaves them out.
+      const files = (options.files ?? (await listRepoFiles(root))).filter(
+        (path) => TYPESCRIPT_FILE.test(path) && !path.split(/[\\/]/).includes('node_modules')
       );
       await writeFile(
         tsconfig,

@@ -12,9 +12,10 @@ import {
 import { HOSTED_BASE_URL } from '../../kernel/context';
 import { linkedFoldersBelow } from '../../kernel/cwd';
 import { buildFailureHint } from '../../lib/build-failure';
-import { ApiError, type ApiClient } from '../../lib/client';
+import { sayBuildWarnings } from '../../lib/build-warnings';
+import { ApiError, LINKED_PROJECT_UNSEEN, type ApiClient } from '../../lib/client';
 import { listProfiles } from '../../lib/credentials';
-import { isConnectionFailure } from '../../lib/format-error';
+import { isConnectionFailure, UnreachableError } from '../../lib/format-error';
 import { git, gitBranch, gitHead, gitStatus, gitTopLevel } from '../../lib/git';
 import { listProjectsForKey } from '../../lib/key-projects';
 import { projectRoot, readProjectConnection } from '../../lib/project';
@@ -82,6 +83,7 @@ interface ProjectStatusBody {
       status?: 'queued' | 'running' | 'succeeded' | 'failed';
       /** Whose problem a failed build is; an older server does not say. */
       failureCause?: string | null;
+      warnings?: string[];
       activatedAt?: string | null;
     } | null;
     /** The build that is live, when it is not the latest one. */
@@ -101,7 +103,7 @@ export const status = defineCommand({
   group: 'project',
   summary: 'Who and where you are, what differs from live, and each environment.',
   description:
-    "Outside a clone it uses the project named by --project, else the only project you can open (warning project_assumed), and lists the projects you can open; next is `cd <folder>` for each clone below this folder, then `eigenpal clone <slug>` for each project. A failed promotion check or an environment problem is state of that environment (environments[].request.check, environments[].problem), not a problem of this folder. local.aheadOfLive counts only the commits that touch this project's folder (a repository can hold several projects); local.gitLfs is true when the project's .gitattributes stores dataset files with Git LFS (Git LFS must then be installed: problem git_lfs_missing). local.differsFromLive is true when this project's folder differs from the live commit, false when it is the same (also when only other projects' folders of the repository differ: note says so), null when it cannot tell. auth.profile is there only for a saved sign-in (auth.source profile; env is EIGENPAL_API_KEY); auth.keyScope is organization (the key opens every project you can) or project (auth.keyProject names it); auth.role is your organization role, null for a key without a member (or a server that does not say). environments[].profile is the saved profile whose URL is that environment's, null when none is saved (commands with --env <name> still reach it with this sign-in). previews lists the branch previews: each pushed branch other than the production branch that changes this project builds one, which runs as <automation>@<branch> once its state is ready; a branch merged into the production branch drops out. An open request into an environment (environments[].request) is merged by a person in the Git host, never by EigenPal: request.approval says so.",
+    "Outside a clone it uses the project named by --project, else the only project you can open (warning project_assumed), and lists the projects you can open; next is `cd <folder>` for each clone below this folder, then `eigenpal clone <slug>` for each project. A failed promotion check or an environment problem is state of that environment (environments[].request.check, environments[].problem), not a problem of this folder. local.aheadOfLive counts only the commits that touch this project's folder (a repository can hold several projects); local.gitLfs is true when the project's .gitattributes stores dataset files with Git LFS (Git LFS must then be installed: problem git_lfs_missing). local.differsFromLive is true when this project's folder differs from the live commit, false when it is the same (also when only other projects' folders of the repository differ: note says so), null when it cannot tell. auth.profile is there only for a saved sign-in (auth.source profile; env is EIGENPAL_API_KEY); auth.keyScope is organization (the key opens every project you can) or project (auth.keyProject names it); auth.role is your organization role, null for a key without a member (or a server that does not say). environments[].profile is the saved profile whose URL is that environment's, null when none is saved (commands with --env <name> still reach it with this sign-in). previews lists the branch previews: each pushed branch other than the production branch that changes this project builds one, which runs as <automation>@<branch> once its state is ready; a branch merged into the production branch drops out. What the latest production build and the build of the branch checked out here warned about is in warnings (code build_warning). An open request into an environment (environments[].request) is merged by a person in the Git host, never by EigenPal: request.approval says so.",
   examples: [
     'eigenpal status',
     'eigenpal status --env staging',
@@ -181,7 +183,7 @@ export function localState(root: string, liveCommit: string | null) {
   const state = {
     branch: gitBranch(root),
     commit: head ? head.slice(0, 7) : null,
-    uncommitted: changes ? changes.length : null,
+    uncommitted: changes.ok ? changes.files.length : null,
     unpushed: head && hasUpstream ? count(root, ['rev-list', '--count', '@{u}..HEAD']) : null,
     // Only commits that touch this project's folder: a repository can hold several projects.
     aheadOfLive:
@@ -324,7 +326,7 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
         const cli = toCliError(err);
         problems.push({
           code: 'key_rejected',
-          message: 'The server refused the API key.',
+          message: err.status === 403 ? cli.message : 'The server refused the API key.',
           hint: cli.hint,
         });
       } else if (isConnectionFailure(err)) {
@@ -332,7 +334,10 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
         problems.push({
           code: 'network',
           message: `Could not reach ${serverUrl}.`,
-          hint: 'Check the server URL (--base-url, EIGENPAL_BASE_URL or the saved sign-in) and your connection.',
+          hint:
+            err instanceof UnreachableError
+              ? err.hint
+              : 'Check the server URL (--base-url, EIGENPAL_BASE_URL or the saved sign-in) and your connection.',
         });
         setExitCode(1);
       } else throw err;
@@ -360,6 +365,8 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
   let liveCommit: string | null = null;
   // Nothing live yet, and the first build of the live branch on its way (right after projects create).
   let goingLive: Record<string, unknown> | null = null;
+  let latestBuild: NonNullable<ProjectStatusBody['live']>['build'] = null;
+  let previewBuilds = new Map<string, PreviewStatus['build']>();
 
   if (client && projectRef) {
     try {
@@ -424,6 +431,7 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
           at: running.activatedAt ?? null,
         };
       const latest = body.live?.build;
+      latestBuild = latest ?? null;
       // Right after projects create the first build may not exist yet (the server picks the branch
       // up within a minute), or be built and not switched live yet: still on its way (dogfood R7 #24).
       if (
@@ -442,15 +450,21 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
           buildId: null,
           status: 'waiting',
         };
-      if (body.live?.problem)
+      if (body.live?.problem) {
+        // A branch also says what is no build error: its repository cannot be read, a commit is
+        // not a verified promotion, a build that passed cannot go live.
+        const failed = body.live.build?.status === 'failed';
         problems.push({
-          code: 'build_failed',
+          code: failed ? 'build_failed' : 'not_live',
           message: body.live.problem,
-          hint: buildFailureHint(
-            body.live.build?.failureCause,
-            'Run `eigenpal check` to see what does not build, fix it and push.'
-          ),
+          hint: failed
+            ? buildFailureHint(
+                body.live.build?.failureCause,
+                'Run `eigenpal check` to see what does not build, fix it and push.'
+              )
+            : 'Do what the message says. The newest build did not fail, so `eigenpal check` does not show this.',
         });
+      }
       // A failed promotion check or a problem of an environment is that environment's state:
       // it stays on the environment, not in problems (which are about this folder and sign-in).
       environmentsFrom = body.mapping ?? null;
@@ -495,6 +509,7 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
             )?.name as string | undefined) ?? null,
           ...live,
         };
+      previewBuilds = new Map(body.previews?.map((preview) => [preview.branch, preview.build]));
       previews = (body.previews ?? []).map((preview) => ({
         branch: preview.branch,
         commit: preview.headCommit.slice(0, 7),
@@ -511,8 +526,11 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
       if (cli.code === 'not_found')
         problems.push({
           code: 'not_found',
-          message: `Project ${projectRef.slug ?? projectRef.ref} was not found on ${serverUrl}.`,
-          hint: 'See the projects you can open with `eigenpal projects list`.',
+          message: `Project ${projectRef.slug ?? projectRef.ref} was not found on ${serverUrl}${typeof auth?.organization === 'string' ? ` in organization ${auth.organization}, which this sign-in is for` : ''}.`,
+          hint:
+            projectRef.source === 'link'
+              ? LINKED_PROJECT_UNSEEN
+              : 'See the projects you can open with `eigenpal projects list`.',
         });
       else if (cli.code === 'network') {
         server.reachable = false;
@@ -561,6 +579,9 @@ async function runStatus(ctx: HandlerContext): Promise<void> {
 
   const gitRoot = root ? (gitTopLevel(root) ? root : null) : null;
   const local = gitRoot ? localState(gitRoot, liveCommit) : null;
+  // The builds this folder's author waits for: the production branch's and the one of the branch here.
+  sayBuildWarnings(latestBuild);
+  sayBuildWarnings(previewBuilds.get(local?.branch ?? ''));
   // A clone the server resolved to a project (by its repository and folder) is not unlinked.
   if (root && !link && !project)
     problems.push({
@@ -704,7 +725,8 @@ function renderStatus(doc: {
         ? `${doc.live.commit}${doc.live.release ? ` (release ${doc.live.release})` : dim(' (not released)')}`
         : doc.goingLive
           ? `nothing yet: the first build (${String(doc.goingLive.commit)}) ${goingLiveWords(String(doc.goingLive.status))} and goes live without a release when it finishes`
-          : dim('nothing live yet'),
+          : // The path is null until the server answered for the project: what is live is not known then.
+            dim(doc.project.path === null ? 'not known, see below' : 'nothing live yet'),
     ]);
   const width = Math.max(...rows.map(([label]) => label.length));
   const lines = rows.map(([label, value]) => `${dim(label.padEnd(width))}  ${value}`);

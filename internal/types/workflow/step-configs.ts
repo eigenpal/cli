@@ -274,7 +274,7 @@ export const AiExtractConfigSchema = z.object({
     .int()
     .optional()
     .describe(
-      'Max input tokens. Truncates input text and logs a warning when exceeded. Omit for no limit.'
+      'Max input tokens. A longer text is cut at this limit, and the step keeps a warning that says how much of it the model read. Omit for no limit.'
     ),
   grounded: z
     .boolean()
@@ -818,7 +818,9 @@ export const AiClassifyConfigSchema = z.object({
     .number()
     .int()
     .optional()
-    .describe('Max input tokens. Truncates input text when exceeded. Omit for no limit.'),
+    .describe(
+      'Max input tokens. A longer text is cut at this limit, and the step keeps a warning that says how much of it the model read. Omit for no limit.'
+    ),
 });
 
 export const AiClassifyOutputSchema = z.object({
@@ -2715,7 +2717,7 @@ export const STEP_SCHEMAS: Record<StepType, StepSchemaDefinition> = {
     category: 'transform',
     name: 'Fill Template',
     description:
-      "Fill a Word (.docx) or Excel (.xlsx) File template of the project with data from previous steps. Import the file and pass it in `template` (import offerLetter from './offer-letter.docx'). A run fills the template as its own build has it. In the file use {placeholder} and {table:array.prop}; {{placeholder}} in an XLSX file is rejected. Deprecated: a templates-table id (tmpl_...) still runs until 1.3.0.",
+      "Fill a Word (.docx) or Excel (.xlsx) File template of the project with data from previous steps. Import the file and pass it in `template` (import offerLetter from './offer-letter.docx'). A run fills the template as its own build has it. In the file use {placeholder} and {table:array.prop}; {{placeholder}} in an XLSX file is rejected. Deprecated: a templates-table id (tmpl_...) still runs, but a later release will remove it.",
     configSchema: TransformTemplateConfigSchema,
     outputSchema: TransformTemplateOutputSchema,
     configInWith: true,

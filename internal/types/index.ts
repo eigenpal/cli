@@ -21,11 +21,16 @@ export {
   PARSER_IDS,
   PROCESSOR_IDS,
   PaginationParamsSchema,
+  TEMPLATE_NUMBER_FILTERS,
   TemplateIdSchema,
   TemplateRevisionIdSchema,
   TimestampSchema,
+  UnclearAmountError,
+  ambiguousReading,
   generateId,
   isRecord,
+  parseTypedNumber,
+  plainNumber,
   toJsonSchema,
   type BaseEntity,
   type IdPrefix,
@@ -78,6 +83,7 @@ export {
   HumanReviewTaskListResponseSchema,
   HumanReviewTaskStatusSchema,
   HumanReviewTaskSummarySchema,
+  HumanReviewWarningSchema,
   applyHumanReviewEdits,
   coerceHumanReviewConfidence,
   continuationExpiresAt,
@@ -125,6 +131,7 @@ export {
   type HumanReviewTaskListResponse,
   type HumanReviewTaskStatus,
   type HumanReviewTaskSummary,
+  type HumanReviewWarning,
 } from './human-review';
 export {
   HumanReviewEvaluationFieldFixtureSchema,
@@ -253,6 +260,7 @@ export {
   FileUploadPurposeSchema,
   FileUploadStatusSchema,
   FileUploadTransportSchema,
+  REVIEW_UPLOAD_PURPOSE_PREFIX,
   apiFileValue,
   canShareReusableStorageKey,
   canonicalReusableFileKey,
@@ -263,10 +271,12 @@ export {
   isPresignedMultipartTransport,
   isReusablePoolObjectKey,
   isReusablePoolStorageKey,
+  isReviewUploadPurpose,
   isRunInputFilePurpose,
   pendingFileUploadChunkKey,
   pendingFileUploadChunkPrefix,
   pendingFileUploadKey,
+  reviewUploadPurpose,
   storedFilePurpose,
   type ApiFileUploadTransport,
   type FileUploadProtectedStatus,
@@ -729,6 +739,7 @@ export {
   lfsIncomingS3Path,
   lfsObjectS3Path,
   matchS3Path,
+  newStepArtifactId,
   playgroundExtractionS3Path,
   playgroundOriginalS3Path,
   playgroundParsedS3Path,
@@ -744,7 +755,7 @@ export {
   rootS3Path,
   s3FileArtifactName,
   s3PathFilename,
-  stepArtifactIdFromStepExecutionId,
+  stepExecutionIdOfArtifact,
   stripTenantPrefix,
   tenantS3Prefix,
   workflowArtifactS3Path,
@@ -813,12 +824,15 @@ export * from './workflow/sdk-workflow-build';
 
 export * from './dataset/eval-cases';
 export * from './dataset/folder';
+export * from './dataset/pool';
+export * from './dataset/schema-issues';
 export * from './dataset/working-copy';
 export {
   eigenpalGitProjectId,
   isEigenpalGitRepositoryUrl,
   repositoryLink,
 } from './git-source/repository-link';
+export { RUN_CODE_MISSING, RUN_CODE_MISSING_MESSAGE } from './run-code-missing';
 export { STANDARD_RUN_FAILURE_EXAMPLES } from './run-failure-examples';
 
 export { SECRET_RULES, datasetTextLooksSecret, type SecretRule } from './secret-rules';

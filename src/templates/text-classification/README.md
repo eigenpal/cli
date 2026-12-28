@@ -9,8 +9,10 @@ The folder `classify-sentiment` gives the workflow its name. In Studio it appear
 ```sh
 npm install
 npx eigenpal auth login
-npx eigenpal check              # the workflow rules, the type check and the bundle
-npx eigenpal automations get classify-sentiment   # inputs, output and an example run command
+# The workflow rules, the type check and the bundle
+npx eigenpal check
+# Inputs, output and an example run command
+npx eigenpal automations get classify-sentiment
 npx eigenpal run classify-sentiment --input text="Best product I have used in years!"
 ```
 

@@ -1,3 +1,4 @@
+import { hiddenItemsText, scoreLabel } from '@eigenpal/types';
 import {
   CliError,
   confirm,
@@ -44,7 +45,10 @@ export const releasesList = defineCommand({
     'eigenpal releases list --limit 5',
     'eigenpal releases list --all',
   ],
-  result: ['items[]{version,tag,commit,createdAt,origin,withdrawn,liveIn[],url}', 'nextCursor'],
+  result: [
+    'items[]{id,version,tag,commit,createdAt,origin,by,withdrawn,liveIn[],url}',
+    'nextCursor',
+  ],
   exitCodes: { 0: 'listed', 5: 'no project: pass --project' },
   confirm: 'read',
   seeAlso: ['eigenpal releases get <version>', 'eigenpal release'],
@@ -66,14 +70,20 @@ export const releasesGet = defineCommand({
     'eigenpal releases get 1.8.0 --json',
   ],
   result: [
+    'id',
     'version',
     'tag',
     'commit',
     'buildId',
+    'origin',
     'by',
+    'createdAt',
+    'createdBy',
     'notes',
+    'queues[]',
     'automations[]',
-    'evals[]{automation,kind,experimentId,state,total,completed,passed,failed,errored,avgScore}',
+    'hidden[]{kind,count,removed}',
+    'evals[]{automation,kind,experimentId,state,total,completed,passed,failed,errored,avgScore,summary}',
     'liveIn[]',
     'withdrawn',
     'url',
@@ -120,7 +130,7 @@ export const releasesWithdraw = defineCommand({
 
 export const releasesRestore = defineCommand({
   path: 'releases restore',
-  sdk: { op: 'projects.releases.restore', also: ['projects.releases.get'] },
+  sdk: { op: 'projects.releases.restore', also: ['projects.releases.get', 'projects.status'] },
   lane: 'L',
   group: 'records',
   summary: 'Restore a withdrawn release.',
@@ -298,6 +308,7 @@ async function runGet(ctx: HandlerContext): Promise<void> {
     // Every workflow and agent of the build, `changed` since the release numbered before it;
     // null from a server that does not list them.
     ...(release.queues?.length ? { queues: release.queues } : {}),
+    ...(release.hidden ? { hidden: release.hidden } : {}),
     automations: release.automations ?? null,
     // The eval results recorded when it went live (dogfood R7 #31); null from a server that does not say.
     evals:
@@ -311,18 +322,21 @@ async function runGet(ctx: HandlerContext): Promise<void> {
   const automationLine = (items: typeof record.automations) =>
     items === null
       ? 'not known: this server does not say'
-      : items
-          .map(
+      : [
+          ...items.map(
             (a) =>
               `${a.name} (${a.kind}${a.removed ? ', removed' : a.added ? ', new' : a.changed ? ', changed' : ''})`
-          )
-          .join(', ') || 'none';
+          ),
+          ...(release.hidden ? [`${hiddenItemsText(release.hidden)} you cannot open`] : []),
+        ].join(', ') || 'none';
   const evalLines = (items: typeof record.evals) =>
     items === null
       ? 'not known: this server does not say'
       : items.length
         ? items.map((e) => `${e.automation}: ${e.summary} (${e.experimentId})`).join('; ')
-        : 'none recorded for this build (no dataset, or unchanged since an earlier build)';
+        : release.hidden?.some((item) => item.kind !== 'queue')
+          ? 'none that you can open'
+          : 'none recorded for this build (no dataset, or unchanged since an earlier build)';
   // A person reads the automations and evals as one line each; JSON keeps the lists.
   emitRecord(
     isJson()
@@ -362,8 +376,9 @@ function evalSummary(e: {
   avgScore: number | null;
 }): string {
   if (e.completed < e.total) return `${e.state}: ${e.completed} of ${e.total} done`;
-  const scored = e.passed + e.failed;
-  return `${e.passed} of ${scored} passed${e.avgScore !== null ? `, average score ${e.avgScore.toFixed(2)}` : ''}${e.errored ? `, ${e.errored} errored (not scored)` : ''}`;
+  // An errored run did not pass and is 0 in the average, as on the experiment.
+  const graded = e.passed + e.failed + e.errored;
+  return `${e.passed} of ${graded} passed${e.avgScore !== null ? `, average score ${scoreLabel(e.avgScore)}` : ''}${e.errored ? `, ${e.errored} errored (counted as 0)` : ''}`;
 }
 
 async function change(ctx: HandlerContext, verb: 'withdraw' | 'restore'): Promise<void> {
@@ -374,7 +389,10 @@ async function change(ctx: HandlerContext, verb: 'withdraw' | 'restore'): Promis
   const url = releasesUrl(baseUrl, slug);
   // The release as it is now: an unknown number is refused before anything is asked.
   const current = await getRelease(ctx, client, ref, version);
-  const already = verb === 'withdraw' ? current.withdrawn !== null : current.withdrawn === null;
+  // Withdrawn by a rollback only: a person can still withdraw it, so undoing the rollback keeps it so.
+  const byRollback = current.withdrawn?.reason === 'rolled_back';
+  const already =
+    verb === 'withdraw' ? current.withdrawn !== null && !byRollback : current.withdrawn === null;
   const reason =
     typeof ctx.flags.reason === 'string'
       ? readValue(ctx.flags.reason).trim() || undefined
@@ -402,9 +420,11 @@ async function change(ctx: HandlerContext, verb: 'withdraw' | 'restore'): Promis
     tag: current.tag,
     effect: already
       ? 'Nothing: it is so already.'
-      : verb === 'withdraw'
-        ? `Ranges such as ^${version.split('.')[0]} skip it from then on; the exact number still resolves. What is live stays live.`
-        : 'Ranges match it again.',
+      : verb === 'withdraw' && byRollback
+        ? 'A rollback withdrew it already; it now stays withdrawn when that rollback is undone.'
+        : verb === 'withdraw'
+          ? `Ranges such as ^${version.split('.')[0]} skip it from then on; the exact number still resolves. What is live stays live.`
+          : 'Ranges match it again.',
     ...(verb === 'withdraw' ? { reason: reason ?? null } : {}),
     next: [
       nextCommand(ctx, [
@@ -435,6 +455,10 @@ async function change(ctx: HandlerContext, verb: 'withdraw' | 'restore'): Promis
     if (serverCode(err) === `${verb}_unchanged`) return nothing();
     throw err;
   }
+  // Promote only where an environment follows this one, as after `eigenpal release`.
+  const environments = verb === 'restore' ? await environmentsOf(client, ref) : [];
+  const here = environments.findIndex((env) => env.current);
+  const promotes = here >= 0 && here + 1 < environments.length;
   emitChange(result(done), {
     changed: true,
     message: `${verb === 'withdraw' ? 'Withdrew' : 'Restored'} ${slug} ${done.version}.`,
@@ -442,6 +466,11 @@ async function change(ctx: HandlerContext, verb: 'withdraw' | 'restore'): Promis
     next:
       verb === 'withdraw'
         ? [nextCommand(ctx, ['releases', 'restore', version])]
-        : [nextCommand(ctx, ['promote', version, '--dry-run'])],
+        : [
+            nextCommand(
+              ctx,
+              promotes ? ['promote', version, '--dry-run'] : ['releases', 'get', version]
+            ),
+          ],
   });
 }

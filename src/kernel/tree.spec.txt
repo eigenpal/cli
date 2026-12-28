@@ -11,7 +11,7 @@ auth list  --all --cursor --limit
 auth login  --with-token
 auth logout [profile]
 auth use <profile>
-automations get <automation>[@live]
+automations get [<project>/]<automation>[@live]
 automations list  --all --cursor --limit --live
 check [automation...]  --connected --fix --tests
 clone <project>  --install(on) --scripts
@@ -53,7 +53,7 @@ reviews get <task>
 reviews list  --all --automation --cursor --limit --status --waiting-since
 reviews reject <task>  --dry-run --reason
 reviews set <task> <path> <value|@file|->  --draft --json-value
-rollback [version]  --dry-run --keep-release --timeout --wait(on)
+rollback [version]  --dry-run --keep-release --plan --timeout --wait(on)
 routes delete <route>  --dry-run
 routes get <route>
 routes list  --all --cursor --limit

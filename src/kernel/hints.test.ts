@@ -24,6 +24,10 @@ const CASES: Case[] = [
   ['release create --bump patch', 'unknown_command', 'eigenpal release --bump patch'],
   ['release --bump patch', 'unknown_flag', 'eigenpal release patch'],
   ['release --patch', 'unknown_flag', 'eigenpal release patch'],
+  // curl's flag for a body
+  ['api PUT /v1/x -d @b.json', 'unknown_flag', 'eigenpal api PUT /v1/x --data @b.json'],
+  ['api PUT /v1/x -d=@b.json', 'unknown_flag', 'eigenpal api PUT /v1/x --data=@b.json'],
+  ['runs list -o json', 'unknown_flag', 'eigenpal runs list --json'],
   ['ls', 'unknown_command', 'eigenpal automations list'],
   ['list', 'unknown_command', 'eigenpal automations list'],
   ['validate', 'unknown_command', 'eigenpal check'],
@@ -216,6 +220,11 @@ describe('hints', () => {
     const { error } = withArgument.json<{ error: { hint: string; next: string[] } }>();
     expect(error.hint).toContain('`eigenpal init`');
     expect(error.next).toEqual(['eigenpal init payments']);
+  });
+
+  test('one letter is a guess only for a flag that begins with it', async () => {
+    const r = await runInProcess(['runs', 'list', '-n', '5'], { commands: stubbed });
+    expect(r.stdout + r.stderr).not.toContain('--env');
   });
 
   test('a human gets the hint and the corrected command on stderr', async () => {

@@ -73,6 +73,7 @@ export function statusBody(options: {
   releases?: ProjectRelease[];
   environments?: EnvironmentStatus[];
   current?: Record<string, unknown> | null;
+  live?: Record<string, unknown> | null;
 }): Record<string, unknown> {
   return {
     project: {
@@ -87,7 +88,7 @@ export function statusBody(options: {
     current: options.current ?? null,
     releases: options.releases ?? [],
     environments: options.environments ?? [],
-    live: null,
+    live: options.live ?? null,
     previews: [],
     checks: [],
   };

@@ -9,6 +9,7 @@ import { getProcessEnv } from '../env';
 import { setRegistrySignIn } from '../lib/package-registry';
 import {
   fetchServerVersion,
+  nodeWarning,
   resetSeenServerVersion,
   seenServerVersion,
   versionWarning,
@@ -39,6 +40,7 @@ import {
   resetOutput,
   setDirectStderr,
   strayStderr,
+  warning,
   writeStderr,
   writeStdout,
 } from './output';
@@ -79,7 +81,7 @@ function splitWords(tokens: string[]): { words: string[]; leading: string[]; aft
   return { words, leading, afterWords: i };
 }
 
-function jsonFlagOf(tokens: string[]): boolean | undefined {
+export function jsonFlagOf(tokens: string[]): boolean | undefined {
   let value: boolean | undefined;
   for (const t of beforeSeparator(tokens)) {
     if (t === '--json') value = true;
@@ -347,6 +349,8 @@ async function dispatch(tokens: string[], commands: readonly CommandDef[]): Prom
   setLegacyJsonMode(json);
 
   try {
+    const oldNode = nodeWarning();
+    if (oldNode) warning('node_too_old', oldNode);
     const parsed = parseLeaf(def, commands, rest);
     resetOutput({
       json,

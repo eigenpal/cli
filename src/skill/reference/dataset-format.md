@@ -123,6 +123,10 @@ For an example with:
 - `expected.json`: `{"invoiceNumber":"INV-001","generatedInvoice":{"$file":"expected/invoice/Invoice.docx"}}`
 - `expected/invoice/Invoice.docx`
 
+An evaluation gives an agent the input only, not `expected.json` or the `meta.json`
+of the example (notes, step overrides, review fixtures), since they can give the
+answer away: what the agent needs belongs in `input.json`.
+
 The run keeps the same input shape. When the example runs, each `$file`
 reference is resolved into the S3 file descriptor the worker consumes.
 
@@ -367,15 +371,15 @@ eigenpal datasets reviews close <review> --yes
 
 ```text
 examples/<name>/input.json                REQUIRED: full run input object
-examples/<name>/input/<file>              OPTIONAL: referenced from input.json
+examples/<name>/input/<file>              OPTIONAL: named from input.json
 examples/<name>/expected.json             OPTIONAL: success output or `{ "$error": ... }`
-examples/<name>/expected/<file>           OPTIONAL: referenced from expected.json
+examples/<name>/expected/<file>           OPTIONAL: named from expected.json
 examples/<name>/meta.json                 OPTIONAL: see `DatasetMetaSchema` below
 ```
 
 Importers reject any archive containing a top-level `manifest.json` (legacy layout). Example folder names must match:
 
-`^[a-z0-9][a-z0-9-_]*$`
+`^[A-Za-z0-9][A-Za-z0-9-_]*$`
 
 ### `input.json` file references
 
@@ -388,7 +392,7 @@ Input files live under `input/` and are referenced as `{ "$file": "input/<path>"
 
 ### `expected.json`: success-expected output
 
-When grading success, `expected.json` is a JSON object mirroring the workflow `output:` shape. File values use `{ "$file": "expected/<path>" }`.
+When grading success, `expected.json` is JSON mirroring the workflow `output:` shape. File values use `{ "$file": "expected/<path>" }`.
 
 ### `expected.json`: failure-expected (`$error`)
 
@@ -422,11 +426,11 @@ Allowed values: `"append"` \| `"replace"`
 ### Validation rules enforced at import
 
 - Every example requires `input.json` as a JSON object (may be `{}`).
-- Files under `input/` must be referenced from `input.json`; unreferenced files are rejected.
-- Files under `expected/` must be referenced from `expected.json` when present.
-- File reference paths cannot use `..`, absolute paths, backslashes, or null bytes.
+- A file that `input.json` or `expected.json` names must be in the archive.
+- Files that neither names are kept, and the result lists them in `issues` (`unreferenced_file`). So is a `$file` in `expected.json` that does not point inside `expected/` (`file_ref_outside`).
+- Paths in the archive cannot use `..`, absolute paths, control characters, or a `.git` folder. Backslashes in them are read as `/`.
 - `$error` examples are supported for workflow datasets only; agent datasets reject them.
-- Archives larger than 500 MB are rejected at import.
+- Archives larger than 500 MB, with more than 10,000 files or with a file above 100 MB, are rejected at import.
 
 ### Complete machine-readable component schemas
 

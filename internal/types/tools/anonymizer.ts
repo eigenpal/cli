@@ -28,6 +28,20 @@ import { moduleDisabledError } from '../modules';
 export const ANONYMIZER_FORMATS = ['pdf', 'docx', 'pptx', 'xlsx', 'text'] as const;
 export type AnonymizerFormat = (typeof ANONYMIZER_FORMATS)[number];
 
+/** The file extensions the anonymizer knows, with the format each is read as. */
+export const ANONYMIZER_FORMAT_BY_EXTENSION: ReadonlyMap<string, AnonymizerFormat> = new Map<
+  string,
+  AnonymizerFormat
+>([
+  ['pdf', 'pdf'],
+  ['docx', 'docx'],
+  ['pptx', 'pptx'],
+  ['xlsx', 'xlsx'],
+  ...'txt text csv tsv md markdown json jsonl ndjson html htm xml yaml yml log eml'
+    .split(' ')
+    .map((extension): [string, AnonymizerFormat] => [extension, 'text']),
+]);
+
 /** Kinds of personal data an edit replaces. */
 export const ANONYMIZER_PII_TYPES = [
   'person_name',
@@ -527,10 +541,13 @@ export function slugifyAnonymizerBatchName(name: string): string {
   return slug || 'batch';
 }
 
-function extensionOf(filename: string, format: AnonymizerFormat): string {
+/** `filename` in two: its extension only when it is one we know, as in `contract.novak` it is part of the name. */
+function splitExtension(filename: string): { base: string; extension: string | null } {
   const dot = filename.lastIndexOf('.');
-  const ext = dot > 0 ? filename.slice(dot + 1).toLowerCase() : '';
-  return /^[a-z0-9]{1,10}$/.test(ext) ? ext : EXTENSION_BY_FORMAT[format];
+  const extension = filename.slice(dot + 1).toLowerCase();
+  return dot > 0 && ANONYMIZER_FORMAT_BY_EXTENSION.has(extension)
+    ? { base: filename.slice(0, dot), extension }
+    : { base: filename, extension: null };
 }
 
 /**
@@ -543,12 +560,9 @@ export function anonymizedDownloadName(
   batch: { name: string; keepOriginalNames: boolean; documentCount: number },
   document: { position: number; filename: string; format: AnonymizerFormat }
 ): string {
-  const ext = extensionOf(document.filename, document.format);
-  if (batch.keepOriginalNames) {
-    const dot = document.filename.lastIndexOf('.');
-    const base = dot > 0 ? document.filename.slice(0, dot) : document.filename;
-    return `${base}-anonymized.${ext}`;
-  }
+  const { base, extension } = splitExtension(document.filename);
+  const ext = extension ?? EXTENSION_BY_FORMAT[document.format];
+  if (batch.keepOriginalNames) return `${base}-anonymized.${ext}`;
   const width = Math.max(2, String(Math.max(batch.documentCount, document.position)).length);
   const nn = String(document.position).padStart(width, '0');
   return `${slugifyAnonymizerBatchName(batch.name)}-${nn}.${ext}`;

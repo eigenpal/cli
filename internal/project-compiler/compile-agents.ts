@@ -279,7 +279,10 @@ function projectPath(root: string, file: string | undefined): string | undefined
 }
 
 /** The first frame of a source-mapped stack that is in the author's own code. */
-function authorFrame(root: string, stack: string): Omit<BuildDiagnostic, 'message'> | undefined {
+export function authorFrame(
+  root: string,
+  stack: string
+): Omit<BuildDiagnostic, 'message'> | undefined {
   for (const [, at, line, column] of stack.matchAll(/^ +at (?:.*\()?(.+):(\d+):(\d+)\)?$/gm)) {
     const file = projectPath(root, at!.startsWith('file://') ? fileURLToPath(at!) : at);
     // The SDK's own frames are in node_modules, or name a file the project does not have.

@@ -575,7 +575,7 @@ export const HumanReviewTaskSummarySchema = z
         trigger: z
           .string()
           .nullable()
-          .describe('How the run started (`api`, `cli`, `manual`, `email`, `schedule`, ...).'),
+          .describe('How the run started (`api`, `cli`, `manual`, `email`, `webhook`, ...).'),
         startedAt: z.string().describe('When the run was started.'),
       })
       .nullable()
@@ -658,6 +658,20 @@ export const HumanReviewConflictSchema = z
     status: HumanReviewTaskStatusSchema.optional(),
   })
   .strict();
+
+export const HumanReviewWarningSchema = z.object({
+  message: z.string().min(1).describe('What may be missing or wrong in the data, for a person.'),
+  pages: z
+    .array(z.number().int().positive())
+    .min(1)
+    .optional()
+    .describe(
+      'The pages of the file it is about, counted from 1. Left out when it is not about single pages.'
+    ),
+  fileId: z.string().min(1).optional().describe('The file, when it is one of the `files`.'),
+  filename: z.string().min(1).optional(),
+});
+export type HumanReviewWarning = z.infer<typeof HumanReviewWarningSchema>;
 
 export const HumanReviewLineageSourceSchema = z
   .object({
@@ -836,12 +850,20 @@ export const HumanReviewAgentContinuationManifestSchema = z
       .optional(),
     /** Byte length of `trace.jsonl` at this pause; resume truncates extras from a retried segment. */
     traceByteLength: z.number().int().nonnegative().optional(),
-    artifacts: z.array(z.object({ name: z.string().min(1) })).default([]),
+    /**
+     * `attempt` is the attempt of the run that stored the file. Without it, the file is under the run's own name.
+     * It is on each file because a worker of an older version refuses a key it does not know on the manifest.
+     */
+    artifacts: z
+      .array(z.object({ name: z.string().min(1), attempt: z.string().min(1).optional() }))
+      .default([]),
     reconstruction: z
       .object({
         requestedSourceRef: z.string().optional(),
         resolvedGitRef: z.string().optional(),
         resolvedCommitSha: z.string().optional(),
+        /** The attempt that paused. Here, where an older worker ignores it, for a pause without artifacts. */
+        attempt: z.string().min(1).optional(),
       })
       .optional(),
   })
@@ -1253,14 +1275,27 @@ function sameRuntimeScalarType(
   return typeof next === typeof original;
 }
 
+/** The texts in `value` that hold a masked secret, `[secret:NAME]`. */
+function maskedTexts(value: unknown): string[] {
+  if (typeof value === 'string')
+    return /\[secret:[A-Z][A-Z0-9_]*(:json)?\]/.test(value) ? [value] : [];
+  if (!value || typeof value !== 'object') return [];
+  return Object.values(value).flatMap(maskedTexts);
+}
+
+/**
+ * A masked secret stands for a value the schema was written for, such as a URL. Nobody can type the real one
+ * back, so a text the review started with (`machineData`) may hold one and still be saved and approved.
+ */
 export function validateHumanReviewEffectiveSchema(
   draftData: unknown,
-  effectiveSchema: Record<string, unknown> | undefined
+  effectiveSchema: Record<string, unknown> | undefined,
+  machineData: unknown = draftData
 ): ValidationResult {
   if (!effectiveSchema) {
     return { valid: true, errors: [] };
   }
-  return validateOutputReadable(draftData, effectiveSchema);
+  return validateOutputReadable(draftData, effectiveSchema, maskedTexts(machineData));
 }
 
 export function applyHumanReviewEdits(

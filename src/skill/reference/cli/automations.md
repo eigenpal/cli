@@ -2,10 +2,10 @@
 
 The workflows, agents, parsers and extractors of a project: what is in this folder, or what is live, and what one of them takes and returns.
 
-| Command                                        | What it does                                                                      |
-| ---------------------------------------------- | --------------------------------------------------------------------------------- |
-| `eigenpal automations list`                    | The automations of the project and their state against live.                      |
-| `eigenpal automations get <automation>[@live]` | An automation: inputs, output schema, variables, dataset and a ready run command. |
+| Command                                                    | What it does                                                                      |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `eigenpal automations list`                                | The automations of the project and their state against live.                      |
+| `eigenpal automations get [<project>/]<automation>[@live]` | An automation: inputs, output schema, variables, dataset and a ready run command. |
 
 ## eigenpal automations list
 
@@ -61,7 +61,7 @@ An automation: inputs, output schema, variables, dataset and a ready run command
 An automation is a folder, so there is no create or delete: add or remove the folder and commit.
 
 ```text
-eigenpal automations get <automation>[@live]
+eigenpal automations get [<project>/]<automation>[@live]
 ```
 
 ### Examples
@@ -70,13 +70,14 @@ eigenpal automations get <automation>[@live]
 eigenpal automations get payment-review
 eigenpal automations get finance/payment-review
 eigenpal automations get invoice-extraction@live
+eigenpal automations get lending/loan-review
 ```
 
 ### Arguments
 
-| Argument     | Meaning                                                                                     |
-| ------------ | ------------------------------------------------------------------------------------------- |
-| `automation` | Name, path or id of the automation; @live for what is live, not the local source (required) |
+| Argument     | Meaning                                                                                                               |
+| ------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `automation` | Name, path or id; <project>/<automation> for another project. @live for what is live, not the local source (required) |
 
 ### Output
 

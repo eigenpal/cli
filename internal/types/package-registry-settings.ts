@@ -99,7 +99,10 @@ export type PackageRegistrySettings = z.infer<typeof PackageRegistrySettingsSche
 
 export type PackageRegistrySettingKey = keyof PackageRegistrySettings;
 
-/** Drop empty values, so "unset" has one shape whether a field was omitted or blank. */
+/**
+ * Drop empty values, so "unset" has one shape whether a field was omitted or blank. Scopes are sorted the same way
+ * in every language, because the server's answer is compared with what the browser makes of the form.
+ */
 export function normalizePackageRegistrySettings(
   settings: PackageRegistrySettings
 ): PackageRegistrySettings {
@@ -107,7 +110,7 @@ export function normalizePackageRegistrySettings(
   if (settings.registry) result.registry = settings.registry;
   if (settings.scopes && Object.keys(settings.scopes).length > 0)
     result.scopes = Object.fromEntries(
-      Object.entries(settings.scopes).sort(([a], [b]) => a.localeCompare(b))
+      Object.entries(settings.scopes).sort(([a], [b]) => (a < b ? -1 : 1))
     );
   if (settings.caBundle) result.caBundle = settings.caBundle;
   if (settings.httpsProxy) result.httpsProxy = settings.httpsProxy;

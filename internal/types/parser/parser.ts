@@ -403,6 +403,14 @@ export const PageResultSchema = z.object({
   provenance: PageProvenanceSchema.optional().describe(
     'Which extractor produced the final text/layout on this page'
   ),
+  warnings: z
+    .array(z.string())
+    .optional()
+    .describe('Everything noted while this page was read, technical notes included'),
+  textWarnings: z
+    .array(z.string())
+    .optional()
+    .describe('Those of `warnings` that say what may be missing or wrong in the text of this page'),
 });
 
 export type PageResult = z.infer<typeof PageResultSchema>;

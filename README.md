@@ -19,9 +19,12 @@ Check, run, evaluate and release EigenPal workflows and agents from your termina
 
 ```bash
 npm i -g @eigenpal/cli
-eigenpal auth login            # or set EIGENPAL_API_KEY in CI
-eigenpal skill install         # install the skill for your coding agent
-eigenpal docs search evaluator # search release-matched docs offline
+# Or set EIGENPAL_API_KEY in CI
+eigenpal auth login
+# Install the skill for your coding agent
+eigenpal skill install
+# Search release-matched docs offline
+eigenpal docs search evaluator
 ```
 
 Needs Node.js 22 or newer, and [Git LFS](https://git-lfs.com) for dataset
@@ -40,12 +43,17 @@ and makes releases.
 
 ```bash
 eigenpal init payments && cd payments && npm install
-git switch -c raise-limit                        # a branch: release merges it
-eigenpal check                                   # typecheck, lint, workflow graph, dataset folders
-eigenpal run payment-review --input amount=1250  # the local source as a draft; nothing live changes
-eigenpal eval payment-review                     # every dataset example
+# A branch: release merges it
+git switch -c raise-limit
+# Typecheck, lint, workflow graph, dataset folders
+eigenpal check
+# The local source as a draft, so nothing live changes
+eigenpal run payment-review --input amount=1250
+# Every dataset example
+eigenpal eval payment-review
 git commit -am "Raise the limit" && git push -u origin raise-limit
-eigenpal release patch --yes                     # merge, wait until live, tag the next version
+# Merge, wait until live, tag the next version
+eigenpal release patch --yes
 ```
 
 - **JSON when piped.** Output is one JSON document whenever stdout is not a

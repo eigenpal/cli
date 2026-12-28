@@ -1,4 +1,5 @@
 import {
+  NEEDS_TYPESCRIPT,
   upgradeProjectInstructionsAndFiles,
   writeProjectEnvTypes,
   type LocalAgent,
@@ -66,6 +67,9 @@ const HINTS: Record<string, string> = {
     'Fix the type error at that line; `eigenpal check` runs the same compiler as the server build.',
   typescript:
     'Add TypeScript to the project (`npm install --save-dev typescript`) and commit the lockfile.',
+  // Not a code: the hint of a `typescript` diagnostic when TypeScript is there (see toDiagnostic).
+  typecheck_failed:
+    'TypeScript is installed, but it could not check the project. Fix what the message names, often a setting in tsconfig.json or a package that is not installed completely.',
   config:
     'Fix eigenpal.config.ts: it must `export default { ... } satisfies EigenPalConfig`, written as plain values (the server reads it without running it).',
   environments_invalid:
@@ -93,6 +97,9 @@ const HINTS: Record<string, string> = {
     'Run `eigenpal check --connected` to check the invoked agent on the server.',
   invoke_target_not_found:
     'Fix the name of the invoked automation, or create it; `eigenpal automations list --live` lists what exists.',
+  invoke_target_not_runnable:
+    'Check the project and the name. If both are right, ask an admin of that project for Runner access; whoever starts the run needs it too.',
+  invoke_target_unchecked: 'Run `eigenpal check --connected` again when the server answers.',
   invoke_target_unnamed:
     "Import the automation from its own file (agent.ts, workflow.ts, parser.ts, extractor.ts) in this project, or name it ('reviewer').",
   variable_missing:
@@ -329,7 +336,13 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
   diagnostics.push(...(await datasetDiagnostics(repo, agents)));
 
   const shown = only.length
-    ? diagnostics.filter((d) => d.automation === null || only.includes(d.automation))
+    ? diagnostics.filter(
+        (d) =>
+          d.automation === null ||
+          only.includes(d.automation) ||
+          // The project loads as one bundle: one workflow that does not load leaves the named ones unchecked.
+          d.code === 'bundle'
+      )
     : diagnostics;
   const errors = shown.filter((d) => d.severity === 'error').length;
   const warnings = shown.length - errors;
@@ -338,7 +351,8 @@ async function runCheck(ctx: HandlerContext): Promise<void> {
   emit(
     {
       ok: errors === 0,
-      // The automations whose diagnostics this reports; project-wide ones (no automation) always.
+      // The automations whose diagnostics this reports; project-wide ones (no automation, or a bundle that
+      // does not load) always.
       automations: only.length ? only : repo.automations.map((a) => a.name),
       queues: repo.queues.map((queue) => queue.name),
       scope: only.length ? 'named' : 'project',
@@ -428,6 +442,8 @@ function toDiagnostic(
   d: Diagnostic
 ): CheckDiagnostic {
   const code = snake(d.code);
+  // Only a missing compiler is fixed by installing one; any other failure of the check has its own hint.
+  const help = code === 'typescript' && d.message !== NEEDS_TYPESCRIPT ? 'typecheck_failed' : code;
   const file = d.file ? d.file.split('\\').join('/') : null;
   const message = code === 'type_error' ? `${d.code}: ${d.message}` : d.message;
   return {
@@ -438,9 +454,9 @@ function toDiagnostic(
     column: d.column ?? null,
     automation: d.automation ?? automationOfFile(repo, file ?? undefined)?.name ?? null,
     message: d.field ? `${message} (${d.field})` : message,
-    hint: hintFor(code),
+    hint: hintFor(help),
     fixable: false,
-    next: nextFor(code),
+    next: nextFor(help),
   };
 }
 

@@ -253,6 +253,17 @@ describe('verification get', () => {
   });
 });
 
+test('evidence of a task nobody has decided yet does not read as a missing task', async () => {
+  server = fakeServer({
+    'GET /v1/verification/tasks/hrt_1/evidence/result': () =>
+      reply(404, { error: { message: 'Not found' } }),
+  });
+  const r = await server.run(['verification', 'evidence', 'hrt_1', 'result']);
+  expect(r.exitCode).toBe(5);
+  expect(r.stdout).toContain('Task hrt_1 has no result evidence, or you did not submit it.');
+  expect(r.stdout).toContain('once a person has decided it');
+});
+
 test('evidence and documents are written as the server sent them', async () => {
   const bytes = '{"version":"lineage@1"}';
   server = fakeServer({

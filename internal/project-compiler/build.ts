@@ -20,6 +20,7 @@ import {
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { AGENT_SOURCE_MAX_FILES, skillFolderLocalFiles } from './agent-source';
 import { assertNoNestedProjects } from './boundary';
 import type { Finding } from './check';
@@ -29,8 +30,11 @@ import {
   describeProjectBundle,
   evaluateDefaultExport,
   installPackages,
+  ProjectLoadError,
+  type BundleOptions,
   type CompileOptions,
 } from './compile';
+import { authorFrame } from './compile-agents';
 import { automationFiles, discoverProject } from './discover';
 import { WorkflowSourceError } from './errors';
 import { withSourceEvaluationCode } from './evaluation-source';
@@ -151,7 +155,10 @@ export async function bundleProject(
   const scratch = join(root, '.eigenpal', 'build-entry');
   const entry = join(scratch, 'entry.ts');
   const sdk = options.sdkSource ? resolve(options.sdkSource) : undefined;
-  const bundleWith = async (agentsInEntry: Record<string, string>) => {
+  const bundleWith = async (
+    agentsInEntry: Record<string, string>,
+    more: Partial<BundleOptions> = {}
+  ) => {
     await writeFile(entry, bundleEntry(workflowFiles, agentsInEntry));
     return bundleSource(entry, [], {
       ...compile,
@@ -159,6 +166,7 @@ export async function bundleProject(
       ...(sdk && !compile.sdkFallback
         ? { sdkFallback: { entry: join(sdk, 'index.ts'), resolveDir: resolve(sdk, '..') } }
         : {}),
+      ...more,
     });
   };
   const bundled = await withBuildLock(root, async () => {
@@ -181,8 +189,42 @@ export async function bundleProject(
   const bundle = join(resolve(options.outDir), 'project.js');
   writeFileSync(bundle, code);
   const sha256 = bundled.sha256;
+  /**
+   * All workflows load as one bundle, so an error in one (a wrong `inputMapping`) says nothing about whose it
+   * is. Load it once more with a source map to name the file and line. The build itself never carries the map.
+   */
+  const locate = async (error: ProjectLoadError): Promise<WorkflowSourceError> => {
+    const { code: mapped } = await withBuildLock(root, async () => {
+      await mkdir(scratch, { recursive: true });
+      try {
+        return await bundleWith(agentFiles, {
+          sourceRoot: `${pathToFileURL(realpathSync(scratch)).href}/`,
+          maxBytes: Infinity,
+        });
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    });
+    const again = await describeProjectBundle(mapped, compile).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    const frame =
+      again instanceof ProjectLoadError
+        ? authorFrame(realpathSync(root), again.loadStack)
+        : undefined;
+    // The second error's own message, so message and place always belong together.
+    return again instanceof ProjectLoadError && frame?.file
+      ? new WorkflowSourceError(again.message, [{ message: again.message, ...frame }])
+      : error;
+  };
   const described: Record<string, unknown> =
-    options.describe !== false && ids.length ? await describeProjectBundle(code, compile) : {};
+    options.describe !== false && ids.length
+      ? await describeProjectBundle(code, compile).catch(async (error: unknown) => {
+          // Where it is only helps: whatever goes wrong looking for it, the error itself stands.
+          throw error instanceof ProjectLoadError ? await locate(error).catch(() => error) : error;
+        })
+      : {};
   // Studio shows the evaluator callbacks as written in workflow.ts, not as the bundler renamed them. The
   // file is the bundle's own entry (inside the project, checked above); any trouble reading it keeps the
   // bundle's text and never fails the build.
@@ -325,23 +367,29 @@ interface InvokeOutlineNode {
  * of this project)"). Such a run cannot start, so the build and `eigenpal check` refuse it.
  */
 export function unresolvedInvokes(manifest: unknown): Array<{ step: string; message: string }> {
-  const problem = (node: InvokeOutlineNode): string | undefined => {
-    if (node.kind !== 'invoke') return undefined;
-    if (node.target === '(an agent)')
-      return `"${node.id}" runs an agent that is not an agent of this project, so it has no name and cannot run. Import the default export of an agent.ts of this project (import reviewer from '../reviewer/agent.ts'), or name it: agent: 'reviewer'.`;
-    if (node.target === '(a workflow of this project)')
-      return `"${node.id}" runs a workflow that is not a workflow of this project, so it has no name and cannot run. Import the default export of a workflow.ts of this project (import vendorCheck from '../vendor-check/workflow.ts'), or name it: workflow: 'vendor-check'.`;
-    return undefined;
-  };
-  const walk = (nodes: readonly InvokeOutlineNode[]): Array<{ step: string; message: string }> =>
-    nodes.flatMap((node) => {
-      const message = problem(node);
-      return [
-        ...(message ? [{ step: node.id, message }] : []),
-        ...(node.groups ?? []).flatMap((group) => walk(group.nodes ?? [])),
-      ];
-    });
-  const outline = (manifest as { outline?: unknown } | undefined)?.outline;
+  return invokeTargets(manifest).flatMap(({ step, target }) => {
+    if (target === '(an agent)')
+      return {
+        step,
+        message: `"${step}" runs an agent that is not an agent of this project, so it has no name and cannot run. Import the default export of an agent.ts of this project (import reviewer from '../reviewer/agent.ts'), or name it: agent: 'reviewer'.`,
+      };
+    if (target === '(a workflow of this project)')
+      return {
+        step,
+        message: `"${step}" runs a workflow that is not a workflow of this project, so it has no name and cannot run. Import the default export of a workflow.ts of this project (import vendorCheck from '../vendor-check/workflow.ts'), or name it: workflow: 'vendor-check'.`,
+      };
+    return [];
+  });
+}
+
+/** Every `.invoke` of a manifest with its target as the outline shows it, in every nested block. */
+export function invokeTargets(manifest: unknown): Array<{ step: string; target: string }> {
+  const walk = (nodes: readonly InvokeOutlineNode[]): Array<{ step: string; target: string }> =>
+    nodes.flatMap((node) => [
+      ...(node.kind === 'invoke' && node.target ? [{ step: node.id, target: node.target }] : []),
+      ...(node.groups ?? []).flatMap((group) => walk(group.nodes ?? [])),
+    ]);
+  const outline = (manifest as { outline?: unknown } | null | undefined)?.outline;
   return Array.isArray(outline) ? walk(outline as InvokeOutlineNode[]) : [];
 }
 

@@ -20,6 +20,9 @@ export {
 } from './common';
 
 export { isRecord } from './is-record';
+export { plainNumber } from './plain-number';
+export { TEMPLATE_NUMBER_FILTERS, UnclearAmountError } from './template-numbers';
+export { ambiguousReading, parseTypedNumber } from './typed-number';
 
 // Processor IDs, Parser IDs, and Input Kinds
 export {

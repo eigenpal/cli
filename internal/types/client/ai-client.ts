@@ -165,6 +165,8 @@ export interface VisionOptions {
   retryTimeouts?: boolean;
   /** Retries the client may make; callers that meter each attempt themselves pass 0. */
   maxRetries?: number;
+  /** Most tokens the answer may have. Honored by the Anthropic and Google clients. */
+  maxOutputTokens?: number;
 }
 
 /**

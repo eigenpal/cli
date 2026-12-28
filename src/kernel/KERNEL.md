@@ -132,7 +132,9 @@ last line), progress is dropped, and any stray stderr write (old library code,
 The one exception (F11): a wait (`waitFor` with `describe`, `withPipedWait`
 around one long request) that runs over 10s writes `waiting: <describe>` as one
 plain stderr line, then every 30s, so an agent with a short tool window sees it
-is alive. Never with `-q`, never on stdout.
+is alive. Never with `-q`, never on stdout. A request without an answer for 10s
+says so in the same way, on a terminal too (`sayingWhenUnanswered`, around every
+request of `ApiClient`); inside a `withPipedWait` it stays quiet.
 
 ## Errors (CLI_SPEC 4.5, 5)
 

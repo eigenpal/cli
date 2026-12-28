@@ -103,6 +103,8 @@ export type SdkLink =
       params?: Record<string, string>;
       /** SDK option name -> wire name, where a flag and a route parameter differ. */
       options?: Record<string, string>;
+      /** What the SDK method does, where it does not do quite what the command does. */
+      summary?: string;
     }
   | {
       /** No route of its own (it works on this machine). The reason, one sentence. */

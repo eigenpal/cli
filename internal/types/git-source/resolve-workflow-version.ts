@@ -61,7 +61,7 @@ export function versionSchemeMessage(hasReleases: boolean): string {
 export interface WorkflowVersionLookup<Row extends WorkflowVersionRowLike> {
   findCurrentVersion(workflowId: string): Promise<Row | undefined>;
   findVersionById(id: string): Promise<Row | undefined>;
-  /** The workflow's newest version built from this source commit. */
+  /** The workflow's version in the build of this commit of its project, whether or not the commit changed it. */
   findVersionByCommit?(workflowId: string, commit: string): Promise<Row | undefined>;
   /**
    * The row carrying label `version`. Read only for a dev draft version
@@ -130,6 +130,16 @@ interface ReleaseSelection<Target> {
   ): Promise<{ release: ResolvedProjectRelease; target: Target | undefined } | null>;
   listReleases(): Promise<string[]>;
   oldLabels?(): Promise<string[]>;
+  projectClosed?: boolean;
+}
+
+export interface VersionSelectorOptions {
+  /**
+   * The caller cannot open the automation's project: a release without the automation is refused in the
+   * words of one that does not exist, and no message says whether the project has releases. A range that
+   * picks such a release is refused too, never resolved lower, so that one stopped resolving can still be seen.
+   */
+  projectClosed?: boolean;
 }
 
 type Selected<Target> =
@@ -144,7 +154,7 @@ async function schemeChanged<Target>(lookup: ReleaseSelection<Target>): Promise<
   return {
     ok: false,
     reason: 'version_scheme_changed',
-    message: versionSchemeMessage((await lookup.listReleases()).length > 0),
+    message: versionSchemeMessage(lookup.projectClosed || (await lookup.listReleases()).length > 0),
   };
 }
 
@@ -154,7 +164,7 @@ async function selectExact<Target>(
   name: string
 ): Promise<Selected<Target>> {
   const release = await lookup.findRelease(version);
-  if (release) {
+  if (release && (release.target || !lookup.projectClosed)) {
     return release.target
       ? { ok: true, target: release.target, release: release.release }
       : {
@@ -174,7 +184,10 @@ async function selectRange<Target>(
   name: string
 ): Promise<Selected<Target>> {
   const match = maxSatisfyingWorkflowVersion(await lookup.listReleases(), range);
-  if (match) return selectExact(lookup, match, name);
+  if (match) {
+    const selected = await selectExact(lookup, match, name);
+    if (selected.ok || !lookup.projectClosed) return selected;
+  }
   if (lookup.oldLabels && maxSatisfyingWorkflowVersion(await lookup.oldLabels(), range))
     return schemeChanged(lookup);
   return { ok: false, reason: 'no_match', message: `No version matches ${range}` };
@@ -193,7 +206,7 @@ async function selectRange<Target>(
  *   row for the workflow. A dev draft version (`0.0.<ms>`) is that draft row.
  * - range -> the highest of the project's releases that are not withdrawn,
  *   then as exact.
- * - commit -> the newest of the workflow's versions built from it.
+ * - commit -> the workflow as the build of that commit holds it, also when the commit did not change it.
  *
  * Old per-workflow numbers never resolve: a number or range that misses
  * every release but names an old label answers `version_scheme_changed`.
@@ -201,7 +214,8 @@ async function selectRange<Target>(
 export async function resolveWorkflowVersionSelector<Row extends WorkflowVersionRowLike>(
   repo: WorkflowVersionLookup<Row>,
   workflowId: string,
-  raw: string
+  raw: string,
+  options: VersionSelectorOptions = {}
 ): Promise<WorkflowVersionResolution<Row>> {
   const selector = parseWorkflowVersionSelector(raw);
   const sameWorkflow = (row: Row | undefined) =>
@@ -216,6 +230,7 @@ export async function resolveWorkflowVersionSelector<Row extends WorkflowVersion
   }
 
   const selection: ReleaseSelection<Row> = {
+    ...options,
     findRelease: async (version) => {
       const found = await repo.findReleaseVersion(workflowId, version);
       return found ? { release: found.release, target: sameWorkflow(found.row) } : null;
@@ -264,7 +279,8 @@ export async function resolveWorkflowVersionSelector<Row extends WorkflowVersion
 export async function resolveStoredWorkflowVersion<Row extends WorkflowVersionRowLike>(
   repo: WorkflowVersionLookup<Row>,
   workflowId: string,
-  raw: string
+  raw: string,
+  options: VersionSelectorOptions = {}
 ): Promise<WorkflowVersionResolution<Row>> {
   const value = raw.trim();
   if (isVersionRowId(value)) {
@@ -273,7 +289,12 @@ export async function resolveStoredWorkflowVersion<Row extends WorkflowVersionRo
       ? { ok: true, version: row }
       : { ok: false, reason: 'not_found', message: 'Version not found' };
   }
-  return resolveWorkflowVersionSelector(repo, workflowId, value === 'latest' ? 'live' : value);
+  return resolveWorkflowVersionSelector(
+    repo,
+    workflowId,
+    value === 'latest' ? 'live' : value,
+    options
+  );
 }
 
 /**
@@ -310,7 +331,8 @@ export type AgentVersionResolution =
 export async function resolveAgentVersionSelector(
   lookup: AgentVersionLookup,
   raw: string,
-  name = 'The agent'
+  name = 'The agent',
+  options: VersionSelectorOptions = {}
 ): Promise<AgentVersionResolution> {
   const selector = parseWorkflowVersionSelector(raw);
   if (!selector) return { ok: false, reason: 'invalid', message: versionSelectorProblem(raw) };
@@ -326,6 +348,7 @@ export async function resolveAgentVersionSelector(
       : { ok: false, reason: 'no_current', message: 'The agent has no live version' };
   }
   const selection: ReleaseSelection<string> = {
+    ...options,
     findRelease: async (version) => {
       const found = await lookup.findRelease(version);
       return found ? { release: found.release, target: found.commit } : null;

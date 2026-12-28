@@ -241,9 +241,30 @@ describe('eigenpal release (branch form)', () => {
       warnings: [],
     });
     // One POST, the planned number pinned; the server goes on by itself and the CLI only polls.
-    expect(realCalls().map((c) => c.body)).toEqual([{ version: '1.8.0', branch: BRANCH }]);
+    // And the commit the plan showed, so a push in between is refused, not released.
+    expect(realCalls().map((c) => c.body)).toEqual([
+      { version: '1.8.0', branch: BRANCH, head: clone.head() },
+    ]);
     expect(stepsRead()).toHaveLength(3);
     expect(clockState.slept).toEqual([5000, 5000]);
+  });
+
+  test('a server that does not know `head` is asked again without it', async () => {
+    releaseRoute([() => released()]);
+    const current = dev.routes[`POST ${RELEASES}`]!;
+    dev.routes[`POST ${RELEASES}`] = (call) =>
+      call.body?.head
+        ? Response.json(
+            {
+              code: 'invalid_request',
+              message: 'Unrecognized key: "head"',
+              issues: [{ field: '<root>', message: 'Unrecognized key: "head"' }],
+            },
+            { status: 400 }
+          )
+        : current(call, 1);
+    expect((await run(['patch', '--yes'])).exitCode).toBe(0);
+    expect(realCalls().map((c) => 'head' in c.body!)).toEqual([true, false]);
   });
 
   test('released into the last environment, next never suggests a promote that cannot run', async () => {
@@ -396,6 +417,44 @@ describe('eigenpal release (branch form)', () => {
     });
   });
 
+  test('--dry-run when a newer push gets the number: this clone does not say what that holds', async () => {
+    // On main, not in this branch.
+    clone.git('checkout', '-q', 'main');
+    mkdirSync(join(clone.work, 'newer'));
+    writeFileSync(join(clone.work, 'newer/workflow.ts'), 'export default {};\n');
+    clone.git('add', '.');
+    clone.git('commit', '-q', '-m', 'newer');
+    clone.git('push', '-q');
+    const commit = clone.head();
+    clone.git('checkout', '-q', BRANCH);
+    releaseRoute([released], () => ({ ...planned(), commit, buildId: null, automations: null }));
+    const r = await run(['minor', '--dry-run']);
+    expect(r.exitCode).toBe(0);
+    expect(r.json()).toMatchObject({
+      plan: {
+        commit,
+        automations: null,
+        queues: null,
+        pending: {
+          automations: `known once ${commit.slice(0, 7)} is built`,
+          buildId: 'the build of that commit',
+        },
+      },
+      warnings: [],
+    });
+
+    // Built, with an item this person cannot open: the server's list, not this clone's.
+    const automations = [{ name: 'newer', kind: 'workflow', changed: true, added: true }];
+    releaseRoute([released], () => ({
+      ...planned(),
+      ...{ commit, buildId: 'bld_9', automations, automationsHidden: true },
+    }));
+    expect((await run(['minor', '--dry-run'])).json()).toMatchObject({
+      plan: { automations, automationsHidden: true, queues: [] },
+      warnings: [],
+    });
+  });
+
   test('--dry-run says an extractor is one, and lists the verification queues', async () => {
     mkdirSync(join(clone.work, 'invoice'));
     writeFileSync(
@@ -446,6 +505,129 @@ describe('eigenpal release (branch form)', () => {
     );
   });
 
+  test('--dry-run says how much the release covers that the caller cannot open, without a name', async () => {
+    const hidden = [
+      { kind: 'workflow', count: 2 },
+      { kind: 'queue', count: 1 },
+    ];
+    releaseRoute([released], () => ({ ...planned(), automations: [], hidden }));
+    const r = await run(['minor', '--dry-run']);
+    expect(r.exitCode).toBe(0);
+    const warned = r.json<{
+      plan: { hidden: unknown };
+      warnings: Array<{ code: string; message: string }>;
+    }>();
+    const { plan, warnings } = warned;
+    expect(plan.hidden).toEqual(hidden);
+    expect(warnings.map((w) => w.code)).not.toContain('release_holds_no_automations');
+    expect(warnings.find((w) => w.code === 'release_covers_hidden_items')?.message).toContain(
+      'This release also covers 2 workflows and 1 review queue that the plan does not name'
+    );
+
+    // All of them removed: the build itself is empty.
+    releaseRoute([released], () => ({
+      ...planned(),
+      automations: [],
+      hidden: [{ kind: 'workflow', count: 2, removed: 2 }],
+    }));
+    const empty = (await run(['minor', '--dry-run'])).json<typeof warned>();
+    expect(
+      empty.warnings.find((w) => w.code === 'release_holds_no_automations')?.message
+    ).toContain('does not put a build with none live while others are live');
+  });
+
+  test('--dry-run of an empty branch while only what the clone cannot name is live: the build is refused', async () => {
+    // The tracked branch is empty already (its build was refused), so this clone names nothing.
+    type Plan = {
+      plan: Record<string, unknown>;
+      warnings: Array<{ code: string; message: string }>;
+    };
+    const planOf = async (contents: object) => {
+      releaseRoute([released], () => ({ ...planned(), ...contents }));
+      return (await run(['minor', '--dry-run'])).json<Plan>();
+    };
+    const emptyWarning = (out: Plan) =>
+      out.warnings.find((w) => w.code === 'release_holds_no_automations')?.message;
+
+    const hidden = [{ kind: 'workflow', count: 2, removed: 2 }];
+    const closed = await planOf({ automations: null, automationsHidden: true, hidden });
+    expect(closed.plan).toMatchObject({ hidden, automationsHidden: true });
+    expect(emptyWarning(closed)).toContain('while others are live');
+
+    // One the server names stays named.
+    const seen = await planOf({
+      automations: [{ name: 'old-one', kind: 'workflow', changed: true, removed: true }],
+      automationsHidden: true,
+      hidden,
+    });
+    expect(seen.plan.automations).toContainEqual(expect.objectContaining({ name: 'old-one' }));
+    expect(emptyWarning(seen)).toContain('while old-one is live');
+
+    // Queues alone: the server refuses that build too, whether or not the caller opens them.
+    for (const queues of [
+      { hidden: [{ kind: 'queue', count: 1, removed: 1 }] },
+      { queueChanges: [{ name: 'checks', change: 'deleted' }] },
+    ])
+      expect(emptyWarning(await planOf({ automations: [], queues: [], ...queues }))).toContain(
+        'while others are live'
+      );
+
+    // A branch that holds something is not empty; what goes offline is still counted.
+    mkdirSync(join(clone.work, 'match'));
+    writeFileSync(join(clone.work, 'match/workflow.ts'), 'export default {};\n');
+    clone.git('add', '.');
+    clone.git('commit', '-q', '-m', 'match');
+    clone.git('push', '-q');
+    const held = await planOf({
+      automations: null,
+      automationsHidden: true,
+      hidden: [{ kind: 'workflow', count: 2, removed: 1 }],
+    });
+    expect(held.plan.hidden).toEqual([{ kind: 'workflow', count: 1, removed: 1 }]);
+    expect(emptyWarning(held)).toBeUndefined();
+
+    // One that only moved to another folder is not taken offline, nor does it stand for the hidden one.
+    clone.git('push', '-q', 'origin', 'HEAD:main');
+    clone.git('fetch', '-q');
+    mkdirSync(join(clone.work, 'finance'));
+    clone.git('mv', 'match', 'finance/match');
+    clone.git('commit', '-q', '-m', 'move');
+    clone.git('push', '-q');
+    const moved = await planOf({
+      automations: null,
+      automationsHidden: true,
+      hidden: [{ kind: 'workflow', count: 2, removed: 1 }],
+    });
+    expect(moved.plan.hidden).toEqual([{ kind: 'workflow', count: 1, removed: 1 }]);
+    expect(moved.warnings.map((w) => w.code)).not.toContain('release_takes_offline');
+  });
+
+  test('--dry-run with workflows left out by the server: no claim that the branch is empty', async () => {
+    // The server names only what this person can open and says that something is missing.
+    const hidden = {
+      automations: [{ name: 'pass-through', kind: 'workflow', changed: true, removed: true }],
+      automationsHidden: true,
+    };
+    mkdirSync(join(clone.work, 'match'));
+    writeFileSync(join(clone.work, 'match/workflow.ts'), 'export default {};\n');
+    clone.git('add', '.');
+    clone.git('commit', '-q', '-m', 'match');
+    clone.git('push', '-q');
+    releaseRoute([released], () => ({ ...planned(), ...hidden }));
+    const r = await run(['minor', '--dry-run']);
+    expect(r.exitCode).toBe(0);
+    const out = r.json<{ plan: Record<string, unknown>; warnings: Array<{ code: string }> }>();
+    expect(out.warnings.map((w) => w.code)).not.toContain('release_holds_no_automations');
+    // The whole list, from this person's own clone.
+    expect(out.plan.automationsFrom).toBe('source');
+    expect(out.plan.automations).toContainEqual({
+      name: 'match',
+      kind: 'workflow',
+      changed: true,
+      added: true,
+    });
+  });
+
   test('--dry-run of an empty branch while something is live: the build is refused, nothing goes offline', async () => {
     // The server never puts an empty build live over live automations (apply-build keeps the live one),
     // so the plan must not claim the release takes them offline.
@@ -485,7 +667,8 @@ describe('eigenpal release (branch form)', () => {
     releaseRoute([() => released()]);
     dev.routes[`POST ${RELEASES}`] = (call) =>
       call.body?.dryRun
-        ? planned()
+        ? // Asked again after the 502, the plan names the release of this commit.
+          { ...planned(), changed: realCalls().length === 0 }
         : new Response('<html>502 Bad Gateway</html>', {
             status: 502,
             headers: { 'content-type': 'text/html' },
@@ -509,13 +692,136 @@ describe('eigenpal release (branch form)', () => {
     });
     // The POST that got no answer, and no second one: the release was there.
     expect(realCalls()).toHaveLength(1);
+
+    // Nothing in it that this person can open: said as the release operation says it.
+    const hidden = [{ kind: 'workflow', count: 1 }];
+    dev.calls.length = 0;
+    dev.routes[`GET ${RELEASES}/1.8.0`] = () => ({
+      body: { ...release('1.8.0', { live: true }), automations: [], queues: ['checks'], hidden },
+    });
+    expect((await run(['patch', '--yes'])).json()).toMatchObject({
+      automations: null,
+      automationsHidden: true,
+      queues: ['checks'],
+      hidden,
+    });
+  });
+
+  test('a 502 while somebody else releases the same number: refused, never reported as this release', async () => {
+    releaseRoute([() => released()]);
+    dev.routes[`POST ${RELEASES}`] = (call) => {
+      if (!call.body?.dryRun)
+        return new Response('<html>502 Bad Gateway</html>', {
+          status: 502,
+          headers: { 'content-type': 'text/html' },
+        });
+      return realCalls().length === 0
+        ? planned()
+        : refusal(409, 'taken', 'Release 1.8.0 exists already; a number is never used twice.');
+    };
+    dev.routes[`GET ${RELEASES}`] = () => ({
+      body: {
+        data: [
+          release('1.8.0', { live: true, commit: 'beef'.padEnd(40, '0'), createdByName: 'Ada' }),
+        ],
+        nextCursor: null,
+      },
+    });
+    const r = await run(['patch', '--yes']);
+    expect(r.exitCode).toBe(6);
+    const { error } = r.json<{ error: Record<string, unknown> }>();
+    expect(error).toMatchObject({
+      code: 'already_exists',
+      message: `1.8.0 was released by Ada at beef000 while the server did not answer, and the server does not count it as the release of ${BRANCH} asked for here.`,
+      next: [
+        'eigenpal releases get 1.8.0 --project finance-ops',
+        'eigenpal release patch --yes --project finance-ops',
+      ],
+    });
+    // Not sent again: the server lands the branch before it refuses the number.
+    expect(realCalls()).toHaveLength(1);
+  });
+
+  test('a 502, then the server knows no release of yours at that commit: refused, however the plan reads', async () => {
+    for (const answer of [
+      // Somebody else released this commit, or a later one that holds it.
+      () => ({ ...planned(), changed: false, operationId: null }),
+      // The branch moved before its commit landed.
+      () => refusal(409, 'conflict', 'The branch moved.'),
+    ]) {
+      dev.reset();
+      releaseRoute([() => released()]);
+      dev.routes[`POST ${RELEASES}`] = (call) =>
+        !call.body?.dryRun
+          ? new Response('<html>502 Bad Gateway</html>', { status: 502 })
+          : realCalls().length === 0
+            ? planned()
+            : answer();
+      dev.routes[`GET ${RELEASES}`] = () => ({
+        body: { data: [release('1.8.0', { live: true, createdByName: 'Ada' })], nextCursor: null },
+      });
+      const r = await run(['patch', '--yes']);
+      expect(r.exitCode).toBe(6);
+      expect(r.json<{ error: Record<string, unknown> }>().error).toMatchObject({
+        code: 'already_exists',
+        message: expect.stringContaining('1.8.0 was released by Ada'),
+      });
+      // It asked about the commit it released, not about the branch as it is by now.
+      expect(dev.callsTo('POST', RELEASES).at(-1)?.body).toMatchObject({
+        dryRun: true,
+        branch: BRANCH,
+        head: clone.head(),
+        version: '1.8.0',
+      });
+      expect(realCalls()).toHaveLength(1);
+    }
+  });
+
+  test('a 502 from a server that does not know `head`: asked again without it, the release is reported', async () => {
+    releaseRoute([() => released()]);
+    dev.routes[`POST ${RELEASES}`] = (call) =>
+      !call.body?.dryRun
+        ? new Response('<html>502 Bad Gateway</html>', { status: 502 })
+        : call.body.head
+          ? refusal(400, 'invalid_request', 'Unrecognized key: "head"')
+          : { ...planned(), changed: realCalls().length === 0 };
+    dev.routes[`GET ${RELEASES}`] = () => ({
+      body: { data: [release('1.8.0', { live: true })], nextCursor: null },
+    });
+    const r = await run(['patch', '--yes']);
+    expect(r.exitCode).toBe(0);
+    expect(r.json()).toMatchObject({ status: 'released', version: '1.8.0' });
+    expect(realCalls()).toHaveLength(1);
+  });
+
+  test('a 502, then the check of whose release it is fails: that error, never "somebody else released it"', async () => {
+    releaseRoute([() => released()]);
+    dev.routes[`POST ${RELEASES}`] = (call) => {
+      if (!call.body?.dryRun)
+        return new Response('<html>502 Bad Gateway</html>', {
+          status: 502,
+          headers: { 'content-type': 'text/html' },
+        });
+      return realCalls().length === 0
+        ? planned()
+        : refusal(403, 'forbidden', 'This key may not release.');
+    };
+    dev.routes[`GET ${RELEASES}`] = () => ({
+      body: { data: [release('1.8.0', { live: true })], nextCursor: null },
+    });
+    const r = await run(['patch', '--yes']);
+    expect(r.exitCode).not.toBe(0);
+    expect(r.json<{ error: { message: string } }>().error.message).toBe(
+      'This key may not release.'
+    );
+    expect(realCalls()).toHaveLength(1);
   });
 
   test('a 502, then the release finishes between the read-back and the second POST: reported, not tag_exists', async () => {
     releaseRoute([() => released()]);
     let posts = 0;
     dev.routes[`POST ${RELEASES}`] = (call) => {
-      if (call.body?.dryRun) return planned();
+      if (call.body?.dryRun) return { ...planned(), changed: posts === 0 };
       posts += 1;
       return posts === 1
         ? new Response('<html>502 Bad Gateway</html>', {
@@ -680,6 +986,44 @@ describe('eigenpal release (branch form)', () => {
     expect(stepsRead()).toHaveLength(4);
   });
 
+  test('GitLab waits for a pipeline, or lacks something no approval settles: said as it is', async () => {
+    const url = 'https://gitlab.example/acme/finance/-/merge_requests/19';
+    const request = { number: 19, url, state: 'open' };
+    releaseRoute([
+      () => ({
+        status: 202,
+        headers: { 'Retry-After': '5' },
+        body: {
+          status: 'merging',
+          branch: branchRef(),
+          request,
+          check: null,
+          waiting: 'pipeline',
+        },
+      }),
+    ]);
+    const waiting = await run(['patch', '--yes', '--timeout', '20s']);
+    expect(waiting.exitCode).toBe(3);
+    expect(waiting.json()).toMatchObject({ status: 'merging', waiting: 'pipeline' });
+    expect(JSON.stringify(waiting.json())).toContain('the pipeline succeeded');
+
+    const message = `EigenPal may not merge ${url} into main yet: its open threads have to be resolved first.`;
+    const mergeState = 'discussions_not_resolved';
+    releaseRoute([
+      () =>
+        refusal(409, 'approval_required', message, {
+          request,
+          mergeState,
+          hint: `Settle that on ${url}.`,
+        }),
+    ]);
+    const r = await run(['patch', '--yes']);
+    expect(r.exitCode).toBe(6);
+    expect(r.json()).toMatchObject({
+      error: { code: 'approval_required', message, hint: `Settle that on ${url}.` },
+    });
+  });
+
   test('still merging when --timeout runs out: exit 3, the request URL and the command again', async () => {
     const request = { number: 87, url: 'https://gitlab.example/acme/finance/-/merge_requests/87' };
     const old = 'c634b06333c212a4646e0aae87951009d0d11503';
@@ -760,6 +1104,33 @@ describe('eigenpal release (branch form)', () => {
     );
   });
 
+  test('says what the released build warned about, never another build', async () => {
+    const build = (id: string, warnings: string[]) => ({
+      id,
+      commitSha: 'c0ffee1'.padEnd(40, '0'),
+      status: 'succeeded',
+      warnings,
+    });
+    const newer = build('bld_10', ['of a newer push']);
+    for (const live of [
+      { build: build('bld_9', ['of this release']), problem: null },
+      { build: newer, appliedBuild: build('bld_9', ['of this release']), problem: null },
+      { build: newer, appliedBuild: null, problem: null },
+    ]) {
+      releaseRoute([() => released()]);
+      dev.routes['GET /v1/projects/finance-ops/status'] = () =>
+        statusBody({ environments: [environment('dev', { current: true })], live });
+      const r = await run(['patch', '--yes']);
+      expect(r.exitCode).toBe(0);
+      const said = r.json<{ warnings?: Array<{ code: string; message: string }> }>().warnings ?? [];
+      expect(said.filter((item) => item.code === 'build_warning')).toEqual(
+        live.build === newer && !live.appliedBuild
+          ? []
+          : [{ code: 'build_warning', message: 'Build of c0ffee1: of this release' }]
+      );
+    }
+  });
+
   // Dogfood R7 #22: the result called a squash commit "the merge commit". This clone can tell which.
   for (const how of ['squash', 'merge'] as const) {
     test(`merged through a request as a ${how}: the note names it so`, async () => {
@@ -791,6 +1162,29 @@ describe('eigenpal release (branch form)', () => {
         );
     });
   }
+
+  test('a predicted conflict names a file with spaces and accents as it is', async () => {
+    const add = (content: string) => {
+      writeFileSync(join(clone.work, 'náklady 2026.ts'), content);
+      clone.git('add', '.');
+      clone.git('commit', '-q', '-m', 'Costs');
+    };
+    add('export const cost = 1;\n');
+    clone.git('push', '-q');
+    clone.git('checkout', '-q', 'main');
+    add('export const cost = 2;\n');
+    clone.git('push', '-q', 'origin', 'main');
+    clone.git('checkout', '-q', BRANCH);
+    releaseRoute([released], () => ({
+      ...planned(),
+      branch: branchRef({ behind: 1, head: clone.head() }),
+    }));
+    const r = await run(['minor', '--dry-run']);
+    const { warnings } = r.json<{ warnings: Array<{ code: string; message: string }> }>();
+    expect(warnings.find((w) => w.code === 'release_conflicts')?.message).toContain(
+      'both changed náklady 2026.ts. The release'
+    );
+  });
 
   test('--dry-run predicts a conflict with the tracked branch and blocks on it (dogfood R7 #3)', async () => {
     // main moved: it holds limit.ts too, with other content (a squash of an older version of it).
@@ -860,6 +1254,17 @@ describe('eigenpal release (branch form)', () => {
     });
     expect(r.json<{ error: { message: string } }>().error.message).toContain('(limit.ts)');
     expect(dev.calls).toHaveLength(0);
+  });
+
+  test('uncommitted work is named as the files are: spaces, accents, a rename', async () => {
+    writeFileSync(join(clone.work, 'náklady 2026.ts'), 'export const year = 2026;\n');
+    writeFileSync(join(clone.work, 'red\u001b[31m.ts'), 'export const red = 1;\n');
+    clone.git('mv', 'limit.ts', 'horný limit.ts');
+    const r = await run(['minor', '--yes']);
+    expect(r.json()).toMatchObject({ error: { code: 'uncommitted_changes' } });
+    expect(r.json<{ error: { message: string } }>().error.message).toContain(
+      'has 3 uncommitted changes (horný limit.ts, náklady 2026.ts, red?[31m.ts);'
+    );
   });
 
   test('in a sparse clone of a shared repository (clone of one project) it releases, and still sees uncommitted work', async () => {
@@ -1195,6 +1600,15 @@ describe('eigenpal release (branch form)', () => {
     );
   });
 
+  test('a conflict in many files: the hint names 20, the answer holds all', async () => {
+    const files = Array.from({ length: 1000 }, (_, i) => `invoice/dataset/e${i}/input.json`);
+    releaseRoute([() => refusal(409, 'conflict', 'main moved.', { files, trackedBranch: 'main' })]);
+    const r = await run(['patch', '--yes']);
+    const { error } = r.json<{ error: { hint: string; files: string[] } }>();
+    expect(error.files).toEqual(files);
+    expect(error.hint).toContain('invoice/dataset/e19/input.json and 980 more, commit');
+  });
+
   test('the head builds before it merges: building, build passed, merging, then live', async () => {
     releaseRoute([
       () => verifying('queued'),
@@ -1239,6 +1653,8 @@ describe('eigenpal release (branch form)', () => {
           build: { id: 'bld_8', status: 'failed' },
           commit: clone.head(),
           merged: false,
+          request: { number: 12, url: 'https://git.example.com/acme/finance-ops/pull/12' },
+          hint: 'Fix it, push, and release again.',
           errors: [{ message: 'TS2322', file: 'payment-review/workflow.ts', line: 12 }],
         }),
     ]);
@@ -1291,6 +1707,41 @@ describe('eigenpal release (branch form)', () => {
     });
   });
 
+  test.each([
+    ['through a request', { number: 12, url: 'https://git.example.com/acme/finance-ops/pull/12' }],
+    ['on EigenPal Git', null],
+  ])(
+    "a build that failed after the merge %s keeps the server's advice: the commit may be somebody else's",
+    async (_, request) => {
+      const hint =
+        'Fix the error on a branch, push it, and release again (`eigenpal status` shows it).';
+      releaseRoute([
+        () =>
+          refusal(
+            409,
+            'build_failed',
+            'The build of c0ffee1 on main failed, so it did not go live.',
+            {
+              build: { id: 'bld_9', status: 'failed', failureCause: 'project' },
+              request,
+              hint,
+            }
+          ),
+      ]);
+      const r = await run(['minor', '--yes']);
+      expect(r.exitCode).toBe(1);
+      expect(r.json()).toMatchObject({
+        error: {
+          hint,
+          next: [
+            'eigenpal status --project finance-ops',
+            'eigenpal release minor --yes --project finance-ops',
+          ],
+        },
+      });
+    }
+  );
+
   test('a bad number is invalid_value, exit 2, before any server call', async () => {
     const r = await run(['1.8', '--yes']);
     expect(r.exitCode).toBe(2);
@@ -1326,6 +1777,76 @@ describe('eigenpal release (tracked branch and --ref)', () => {
     expect(realCalls().map((c) => c.body)).toEqual([{ version: '1.8.0', ref: clone.head() }]);
   });
 
+  test('on the tracked branch with newer examples: the plan says what is built first, and pins it', async () => {
+    clone.git('checkout', '-q', 'main');
+    const plan = () => ({
+      ...live(),
+      buildId: null,
+      live: { buildId: 'bld_6', commit: 'a'.repeat(40) },
+      steps: ['build', 'tag'],
+    });
+    releaseRoute(
+      [() => ({ status: 201, body: { ...live(), status: 'released', release: release('1.8.0') } })],
+      plan
+    );
+    const dry = await run(['minor', '--dry-run']);
+    expect(dry.json()).toMatchObject({
+      plan: { pending: { buildId: 'the build of that commit' }, steps: ['build', 'tag'] },
+    });
+    expect(dry.stdout).toContain('which has newer examples than what is live');
+    const r = await run(['minor', '--yes']);
+    expect(r.exitCode).toBe(0);
+    expect(realCalls().map((c) => c.body)).toEqual([
+      { version: '1.8.0', ref: clone.head(), planned: { live: 'bld_6', builds: true } },
+    ]);
+  });
+
+  test('sends back what the plan saw live, also after a lost answer, and names the new plan when that changed', async () => {
+    clone.git('checkout', '-q', 'main');
+    const plan = () => ({ ...live(), live: { buildId: 'bld_7', commit: clone.head() } });
+    let answers = 0;
+    dev.routes[`GET ${RELEASES}`] = () => ({ data: [] });
+    dev.routes[`POST ${RELEASES}`] = async (call) => {
+      if (call.body?.dryRun) return plan();
+      if (!answers++) return { status: 502, body: {} };
+      const changed = refusal(409, 'plan_changed', 'What is live changed since you looked.');
+      return { status: 202, body: await asOperation(changed) };
+    };
+    const r = await run(['minor', '--yes']);
+    expect(r.exitCode).toBe(6);
+    expect(r.json().error).toMatchObject({
+      code: 'conflict',
+      next: [
+        'eigenpal status --project finance-ops',
+        `eigenpal release minor --ref ${clone.head()} --yes --project finance-ops`,
+      ],
+    });
+    const body = { version: '1.8.0', ref: clone.head(), planned: { live: 'bld_7' } };
+    expect(realCalls().map((c) => c.body)).toEqual([body, body]);
+  });
+
+  test('on the tracked branch without the newer examples: behind_live, and `--ref` names what is live', async () => {
+    clone.git('checkout', '-q', 'main');
+    const pushed = 'e'.repeat(40);
+    releaseRoute([released], () => ({
+      ...live(),
+      commit: pushed,
+      buildId: null,
+      live: { buildId: 'bld_6', commit: clone.head() },
+      steps: ['build', 'tag'],
+    }));
+    const r = await run(['minor', '--yes']);
+    expect(r.exitCode).toBe(6);
+    const { error } = r.json<{ error: Record<string, unknown> }>();
+    expect(error).toMatchObject({
+      code: 'behind_live',
+      next: ['git pull', 'eigenpal release minor --yes --project finance-ops'],
+    });
+    expect(error.message).toContain(`newer examples (${pushed.slice(0, 7)})`);
+    expect(error.hint).toContain(`--ref ${clone.head().slice(0, 7)}`);
+    expect(realCalls()).toHaveLength(0);
+  });
+
   test('on the tracked branch with a push that is not live yet: not_live, exit 6', async () => {
     clone.git('checkout', '-q', 'main');
     const before = clone.head();
@@ -1335,6 +1856,111 @@ describe('eigenpal release (tracked branch and --ref)', () => {
     const r = await run(['minor', '--yes']);
     expect(r.exitCode).toBe(6);
     expect(r.json()).toMatchObject({ error: { code: 'not_live' } });
+    expect(realCalls()).toHaveLength(0);
+  });
+
+  test('on the tracked branch with a push whose build failed: names the build and its error, exit 1', async () => {
+    clone.git('checkout', '-q', 'main');
+    const before = clone.head();
+    clone.git('commit', '-q', '--allow-empty', '-m', 'pushed, does not build');
+    clone.git('push', '-q');
+    releaseRoute([released], () => ({ ...live(), commit: before }));
+    const problem = `The build of ${clone.head().slice(0, 7)} failed: Type error (payment-review/workflow.ts:12). The previous build stays live. Push a fix to build again.`;
+    const failed = (failureCause: string) => () => ({
+      ...statusBody({}),
+      live: {
+        problem,
+        build: { id: 'bld_9', commitSha: clone.head(), status: 'failed', failureCause },
+      },
+    });
+    dev.routes['GET /v1/projects/finance-ops/status'] = failed('project');
+    const r = await run(['minor', '--yes']);
+    expect(r.exitCode).toBe(1);
+    expect(r.json().error).toMatchObject({
+      code: 'build_failed',
+      message: problem,
+      build: { id: 'bld_9' },
+      next: ['eigenpal check --project finance-ops', expect.stringContaining('eigenpal release')],
+    });
+    // Someone who may not see the whole project: still which build it is. A later commit outside the project
+    // folder keeps that build.
+    dev.routes['GET /v1/projects/finance-ops/status'] = () => ({
+      ...statusBody({}),
+      live: {
+        headCommit: clone.head(),
+        problem: 'The latest build is not live. A project admin can see why.',
+        build: { id: 'bld_9', commitSha: before, status: 'failed', failureCause: 'project' },
+      },
+    });
+    expect((await run(['minor', '--yes'])).json().error).toMatchObject({
+      code: 'build_failed',
+      message: `The build of ${before.slice(0, 7)} (main) failed.`,
+    });
+    // Built, but refused: waiting never helps.
+    const refused = 'This build cannot go live: the email address a@example.com is already used.';
+    dev.routes['GET /v1/projects/finance-ops/status'] = () => ({
+      ...statusBody({}),
+      live: {
+        headCommit: clone.head(),
+        problem: refused,
+        build: { id: 'bld_9', commitSha: clone.head(), status: 'succeeded' },
+      },
+    });
+    expect((await run(['minor', '--yes'])).json().error).toMatchObject({
+      code: 'not_live',
+      message: refused,
+      hint: expect.stringContaining('waiting does not help'),
+    });
+    // Someone who may not see the whole project learns who can say why.
+    const generic = 'The latest build is not live. A project admin can see why.';
+    const succeeded = (commitSha: string, text: string | null) => () => ({
+      ...statusBody({}),
+      live: {
+        headCommit: clone.head(),
+        problem: text,
+        build: { id: 'bld_9', commitSha, status: 'succeeded' },
+      },
+    });
+    dev.routes['GET /v1/projects/finance-ops/status'] = succeeded(clone.head(), generic);
+    expect((await run(['minor', '--yes'])).json().error).toMatchObject({
+      code: 'not_live',
+      message: expect.stringContaining('A project admin can see why'),
+      hint: expect.stringContaining('Ask a project admin'),
+    });
+    // The newer commit changed nothing to build: no build to wait for.
+    dev.routes['GET /v1/projects/finance-ops/status'] = succeeded(before, null);
+    expect((await run(['minor', '--yes'])).json().error).toMatchObject({
+      code: 'not_live',
+      message: expect.stringContaining('no newer build is on its way'),
+      hint: expect.stringContaining(`--ref ${before.slice(0, 7)}`),
+    });
+    // Held by a rollback: a push would bring back what it took off.
+    dev.routes['GET /v1/projects/finance-ops/status'] = () => {
+      const body = succeeded(before, null)();
+      return { ...body, live: { ...body.live, rolledBack: { fromCommit: clone.head() } } };
+    };
+    expect((await run(['minor', '--yes'])).json().error).toMatchObject({
+      code: 'not_live',
+      message: expect.stringContaining('A rollback holds'),
+      hint: expect.stringContaining('run `eigenpal rollback`'),
+    });
+    // A push after that rollback, built and about to go live: the rollback is still on record, and the
+    // push replaces it by itself.
+    dev.routes['GET /v1/projects/finance-ops/status'] = () => {
+      const body = succeeded(clone.head(), null)();
+      return { ...body, live: { ...body.live, rolledBack: { fromCommit: 'f'.repeat(40) } } };
+    };
+    expect((await run(['minor', '--yes'])).json().error).toMatchObject({
+      code: 'not_live',
+      message: expect.stringContaining('is not live yet'),
+      hint: expect.stringContaining('Wait until it is live'),
+    });
+    // Not the project's fault: nothing to fix in the source.
+    dev.routes['GET /v1/projects/finance-ops/status'] = failed('eigenpal');
+    expect((await run(['minor', '--yes'])).json().error).toMatchObject({
+      hint: expect.stringContaining("EigenPal's side"),
+      next: ['eigenpal status --project finance-ops', expect.stringContaining('eigenpal release')],
+    });
     expect(realCalls()).toHaveLength(0);
   });
 
@@ -1349,6 +1975,19 @@ describe('eigenpal release (tracked branch and --ref)', () => {
       next: expect.arrayContaining(['git pull']),
     });
     expect(realCalls()).toHaveLength(0);
+  });
+
+  test('--ref --dry-run names the tracked branch, and no queues when the build has none', async () => {
+    const plan = async (over: object) => {
+      releaseRoute([], () => ({ ...live(), trackedBranch: 'deploy/dev', ...over }));
+      const r = await run(['minor', '--ref', clone.head(), '--dry-run']);
+      return r.json<{ plan: { trackedBranch: string; queues: string[] | null } }>().plan;
+    };
+    expect(await plan({})).toMatchObject({ trackedBranch: 'deploy/dev', queues: [] });
+    // Queues it cannot open, or a build whose contents are not known: not "none".
+    const hidden = [{ kind: 'queue', count: 1 }];
+    expect((await plan({ queues: [], hidden })).queues).toBeNull();
+    expect((await plan({ automations: null })).queues).toBeNull();
   });
 
   test('--ref numbers that commit, needs no clean tree, notes from --notes @file', async () => {

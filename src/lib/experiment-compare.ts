@@ -2,11 +2,21 @@
 
 import {
   exampleLabelOf,
-  type ComparedRunOutcome,
+  gradedContentOf,
+  type ComparedExperimentSide,
   type CompareInputRow,
   type ExperimentOutputRow,
 } from '@eigenpal/types';
+import { CliError } from '../kernel/errors';
 import type { ApiClient } from './client';
+
+/** Compared as empty, an output that could not be read differs from every other, or is the same as another such one. */
+export function assertOutputRead(runId: string, run: { outputUnavailable?: unknown }): void {
+  if (run.outputUnavailable !== true) return;
+  throw new CliError('server_error', `The output of run ${runId} cannot be read at the moment.`, {
+    hint: 'Run the command again in a moment.',
+  });
+}
 
 interface EvalResultsExportPayload {
   automationId?: string;
@@ -33,11 +43,11 @@ export async function fetchEvalResults(
   return raw;
 }
 
-/** Every run of an experiment by example: errored examples included, which have no evaluator rows. */
+/** Every run of an experiment by example (errored ones have no evaluator rows), and how it was graded. */
 export async function fetchExperimentRuns(
   client: ApiClient,
   experimentId: string
-): Promise<ComparedRunOutcome[]> {
+): Promise<Pick<ComparedExperimentSide, 'runs' | 'evaluators'>> {
   const ref = (await client.get(`/v1/experiments/${encodeURIComponent(experimentId)}`)) as {
     automationId: string;
   };
@@ -45,16 +55,24 @@ export async function fetchExperimentRuns(
     `/v1/automations/${encodeURIComponent(ref.automationId)}/experiments/${encodeURIComponent(experimentId)}`
   )) as {
     runs?: Array<{
+      id?: string;
       example?: string | null;
       outcome?: string | null;
       error?: string | null;
     }>;
+    executions?: Array<{ id: string; gradedAgainst?: Record<string, string> }>;
+    evaluatorDigests?: { evaluators?: Record<string, string> } | null;
   };
-  return (detail.runs ?? []).map((run) => ({
-    example: exampleLabelOf(run),
-    outcome: run.outcome ?? 'pending',
-    error: typeof run.error === 'string' ? run.error : null,
-  }));
+  const recorded = new Map((detail.executions ?? []).map((row) => [row.id, row.gradedAgainst]));
+  return {
+    runs: (detail.runs ?? []).map((run) => ({
+      example: exampleLabelOf(run),
+      outcome: run.outcome ?? 'pending',
+      error: typeof run.error === 'string' ? run.error : null,
+      content: gradedContentOf(run, run.id ? recorded.get(run.id) : null),
+    })),
+    evaluators: detail.evaluatorDigests?.evaluators,
+  };
 }
 
 export async function fetchExperimentOutputs(
@@ -78,7 +96,9 @@ export async function fetchExperimentOutputs(
       state?: string | null;
       error?: unknown;
       output?: unknown;
+      outputUnavailable?: boolean;
     };
+    assertOutputRead(run.id, payload);
     return {
       executionId: run.id,
       example: run.example ?? null,

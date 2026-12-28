@@ -3,14 +3,19 @@
  * run objects.
  */
 import {
+  apiEvaluatorType,
   caseIdOfExample,
   isDevDraftVersion,
   runStateOf,
   stepErrorText,
   stepWaitOf,
+  suspectExpectedValues,
+  SUSPICION_ADVICE,
+  suspicionParts,
   type RunState,
   type StepWait,
 } from '@eigenpal/types';
+import { triedTimes } from '../../../lib/run-events';
 import { automationUrl, studioUrl } from '../../../lib/studio-url';
 
 export type { RunState };
@@ -111,7 +116,7 @@ export const RUN_RESULT: readonly string[] = [
   'input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it)',
   'output',
   'error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),reason (the business reason code the fail step gave; null when it gave none),details (the data it gave beside it; may hold document data),message,step,model,provider,upstream}',
-  'steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started)',
+  'steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started; attempts, when over 1, says how often the step was tried)',
   'files[]',
   'review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none)',
   'tags[]',
@@ -304,6 +309,9 @@ export function stepView(step: Obj, full = false, runId?: string): StepView {
     // A waiting step's reason is not an error (older servers send it as one).
     error: stepErrorText(step.error),
   };
+  // The API counts the retries before the last attempt; only a step tried again says how often.
+  const attempts = (num(step.attempt) ?? 0) + 1;
+  if (attempts > 1) view.attempts = attempts;
   // The run an invoke step started (`eigenpal runs get <it>`).
   if (str(step.childRunId)) view.childRunId = str(step.childRunId);
   if (full) {
@@ -459,18 +467,32 @@ export function stepWait(step: Obj): StepWait | null {
 /** What a run waits on, from its record (its steps when it has them). */
 export function runWaitInfo(run: Obj): RunWaitInfo {
   const hasSteps = Array.isArray(run.steps);
-  return {
-    waitingForSandbox: obj(run.timing)?.waitingForSandbox === true,
-    waitingForWorker: obj(run.timing)?.waitingForWorker === true,
-    stepsStarted: hasSteps ? stepRows(run).length > 0 : undefined,
-    reviewTaskId: reviewTaskId(run),
-    waits: hasSteps
+  const waits =
+    agentReviewWait(run) ??
+    (hasSteps
       ? stepRows(run).flatMap((step) => {
           const wait = stepWait(step);
           return wait ? [wait] : [];
         })
-      : undefined,
+      : undefined);
+  return {
+    waitingForSandbox: obj(run.timing)?.waitingForSandbox === true,
+    waitingForWorker: obj(run.timing)?.waitingForWorker === true,
+    stepsStarted: hasSteps ? stepRows(run).length > 0 : undefined,
+    // The server names the run's newest review only; an older one that the key can open is on its step.
+    reviewTaskId:
+      reviewTaskId(run) ??
+      waits?.flatMap((wait) => (wait.kind === 'review' ? (wait.reviewTaskId ?? []) : []))[0] ??
+      null,
+    waits,
   };
+}
+
+/** An agent's run has no steps to name its review: the run itself says since when it waits for one. */
+function agentReviewWait(run: Obj): StepWait[] | undefined {
+  return run.kind === 'agent' && runState(run) === 'waiting' && obj(run.timing)?.reviewWaitSince
+    ? [{ kind: 'review', reviewTaskId: reviewTaskId(run) }]
+    : undefined;
 }
 
 /** The runs a run waits for (its invoke steps' children). */
@@ -500,10 +522,18 @@ export function waitingFor(state: string, run: RunWaitInfo = {}): string | null 
   if (state !== 'waiting') return null;
   const waits = run.waits ?? [];
   const reasons: string[] = [];
-  const review = waits.find((wait) => wait.kind === 'review');
-  const task = run.reviewTaskId ?? (review?.kind === 'review' ? review.reviewTaskId : null);
-  if (task) reasons.push(`a person: review ${task} holds it`);
-  else if (review) reasons.push('a person: a review step holds it');
+  const task = run.reviewTaskId;
+  // The server names no task of a review that the key cannot open: those of a queue, which only a person
+  // who is signed in to Studio can decide.
+  const closed = waits.some((wait) => wait.kind === 'review' && !wait.reviewTaskId);
+  if (task)
+    reasons.push(
+      `a person: review ${task} holds it${closed ? ', and so does a review that this key cannot open' : ''}`
+    );
+  else if (closed)
+    reasons.push(
+      'a person: a review that this key cannot open holds it (a reviewer decides it in Studio)'
+    );
   const ids = waitedRunIds(run);
   const ended = (id: string) => FINAL_STATES.has(run.childStates?.[id] ?? '');
   const children = ids
@@ -597,7 +627,8 @@ export function runView(run: Obj, ctx: RunContext, options: { steps?: StepView[]
   const state = runState(run);
   const ran = versionOf(run);
   const projectSlug = str(run.project) ?? ctx.project;
-  const task = state === 'waiting' ? reviewTaskId(run) : null;
+  const waits = runWaitInfo(run);
+  const task = state === 'waiting' ? (waits.reviewTaskId ?? null) : null;
   const linkCtx = { baseUrl: ctx.baseUrl, project: projectSlug };
   const steps = options.steps ?? stepRows(run).map((step) => stepView(step));
   return {
@@ -606,7 +637,11 @@ export function runView(run: Obj, ctx: RunContext, options: { steps?: StepView[]
     kind: str(run.kind),
     project: projectSlug,
     // The server's word wins for a draft or a preview (`run x@branch` pins a version, yet runs a preview).
-    source: ran.source !== 'live' ? ran.source : (ctx.source ?? ran.source),
+    // `run x@<commit>` pins a version too, but it is a release only when what ran has a release number.
+    source:
+      ran.source !== 'live' || (ctx.source === 'release' && !ran.version)
+        ? ran.source
+        : (ctx.source ?? ran.source),
     version: ctx.source === 'draft' || ran.source !== 'live' ? null : ran.version,
     // What ran when it has no release number (a build of the live branch, a preview): its commit.
     commit: str(run.commit),
@@ -614,7 +649,7 @@ export function runView(run: Obj, ctx: RunContext, options: { steps?: StepView[]
     trigger: str(obj(run.trigger)?.type),
     parentRunId: str(run.parentRunId),
     status: state,
-    waitingFor: waitingFor(state, { ...runWaitInfo(run), childStates: ctx.childStates }),
+    waitingFor: waitingFor(state, { ...waits, childStates: ctx.childStates }),
     startedAt: str(timing?.startedAt) ?? str(run.startedAt) ?? str(timing?.createdAt),
     endedAt: str(timing?.completedAt) ?? str(run.completedAt),
     // Where the time went: building the draft (of it, waiting for a build slot), queued (the run's wait for a
@@ -629,6 +664,8 @@ export function runView(run: Obj, ctx: RunContext, options: { steps?: StepView[]
     // The input it was started with, when the server sent it (`expand=input`: runs get); else null.
     input: obj(run.input)?.args ?? null,
     output: run.output ?? null,
+    // There is an output, and the server cannot read it at the moment.
+    ...(run.outputUnavailable === true ? { outputUnavailable: true } : {}),
     error: FINAL_STATES.has(state) ? runError(run.error, stepRows(run)) : null,
     steps,
     files: runFiles(run.artifacts),
@@ -747,12 +784,13 @@ export function renderRun(view: Obj): string {
             ? '-'
             : '·';
     lines.push(
-      `  ${mark} ${step.name}${step.durationMs !== null ? `  ${step.durationMs}ms` : ''}${step.childRunId ? `  run ${String(step.childRunId)}` : ''}${step.error ? `\n      ${step.error}` : ''}`
+      `  ${mark} ${step.name}${step.durationMs !== null ? `  ${step.durationMs}ms` : ''}${triedTimes(step.attempts, '  ')}${step.childRunId ? `  run ${String(step.childRunId)}` : ''}${step.error ? `\n      ${step.error}` : ''}`
     );
     if ('output' in step) lines.push(indentJson(step.output, '      '));
   }
   if (view.output !== null && view.output !== undefined)
     lines.push('output:', indentJson(view.output, '  '));
+  else if (view.outputUnavailable) lines.push('output: cannot be read at the moment');
   const files = Array.isArray(view.files) ? (view.files as Array<{ path: string }>) : [];
   if (files.length) lines.push(`files: ${files.map((f) => f.path).join(', ')}`);
   const review = obj(view.review);
@@ -776,7 +814,7 @@ export function renderRunSteps(view: Obj): string {
   for (const step of steps) {
     lines.push(
       '',
-      `step ${step.name}  ${step.status}${step.durationMs !== null ? `  ${step.durationMs}ms` : ''}`
+      `step ${step.name}  ${step.status}${step.durationMs !== null ? `  ${step.durationMs}ms` : ''}${triedTimes(step.attempts, '  ')}`
     );
     if (step.startedAt || step.endedAt)
       lines.push(`  ran: ${String(step.startedAt ?? '?')} to ${String(step.endedAt ?? '?')}`);
@@ -825,6 +863,11 @@ export interface ExperimentContext {
   kind?: string | null;
   /** Studio has a page for the automation: false for a workflow that only ever ran as a draft. */
   hasPage?: boolean;
+  /**
+   * The id its page is opened by, for an agent that ran as a draft or a preview: a branch can turn a live
+   * workflow into the agent, and the name then opens the workflow.
+   */
+  pageId?: string | null;
   /** The file an evaluator goes in (`workflow.ts`, `extractor.ts`, ...), relative to here, in a clone. */
   evaluatorFile?: string | null;
 }
@@ -835,7 +878,7 @@ export function experimentUrl(ctx: ExperimentContext, id: string): string {
       ? automationUrl(
           ctx.baseUrl,
           ctx.project,
-          ctx.automation,
+          ctx.pageId ?? ctx.automation,
           `/evals/experiments/${encodeURIComponent(id)}`
         )
       : null;
@@ -886,6 +929,7 @@ export function exampleName(name: string | null): string | null {
 
 interface EvaluatorResult {
   evaluatorName?: unknown;
+  evaluatorType?: unknown;
   score?: unknown;
   passed?: unknown;
   label?: unknown;
@@ -971,6 +1015,15 @@ function mismatchedFields(details: unknown): string[] {
 /** Longest expected or actual value shown per field (JSON); the run and the dataset hold the rest. */
 const MAX_DIFF_VALUE_CHARS = 200;
 
+/** A value as a record shows it: a long one cut, a missing one null. */
+function cutValue(value: unknown): unknown {
+  if (value === undefined) return null;
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  return text && text.length > MAX_DIFF_VALUE_CHARS
+    ? `${text.slice(0, MAX_DIFF_VALUE_CHARS)}…`
+    : value;
+}
+
 /** The fields an exact comparison found different, with the expected and the actual value. */
 function fieldDifferences(details: unknown): Obj[] {
   const d = obj(details);
@@ -979,14 +1032,40 @@ function fieldDifferences(details: unknown): Obj[] {
     const m = obj(item);
     const path = str(m?.path);
     if (!m || !path) return [];
-    const cut = (value: unknown) => {
-      if (value === undefined) return null;
-      const text = typeof value === 'string' ? value : JSON.stringify(value);
-      return text && text.length > MAX_DIFF_VALUE_CHARS
-        ? `${text.slice(0, MAX_DIFF_VALUE_CHARS)}…`
-        : value;
+    return [{ path, expected: cutValue(m.expected), actual: cutValue(m.actual) }];
+  });
+}
+
+/**
+ * Fields whose differences follow one pattern in most examples of a finished experiment (always 1,000 times
+ * the expected value), so the expected values are worth a look first. `says` is the sentence for people.
+ */
+function suspicionsOf(experiment: Obj): Obj[] {
+  if (!experimentSettled(experiment)) return [];
+  const runs = Array.isArray(experiment.runs) ? (experiment.runs as Obj[]) : [];
+  const results = obj(experiment.resultsByRun) ?? {};
+  const examples = runs.map((run) => {
+    const runId = String(run.id ?? '');
+    const list = Array.isArray(results[runId]) ? (results[runId] as EvaluatorResult[]) : [];
+    return {
+      example: exampleName(str(run.example)) ?? runId,
+      runId,
+      results: list.map((r) => ({ evaluator: str(r.evaluatorName) ?? '', details: r.details })),
     };
-    return [{ path, expected: cut(m.expected), actual: cut(m.actual) }];
+  });
+  return suspectExpectedValues(examples).map((suspicion) => {
+    const { pattern, samples, fieldOfOthers: _named, ...s } = suspicion;
+    const { before, name, after } = suspicionParts(suspicion);
+    return {
+      ...s,
+      says: `${before}\`${name}\`${after} ${SUSPICION_ADVICE}`,
+      pattern,
+      samples: samples.map((sample) => ({
+        ...sample,
+        expected: cutValue(sample.expected),
+        actual: cutValue(sample.actual),
+      })),
+    };
   });
 }
 
@@ -1032,7 +1111,10 @@ export function experimentExamples(
     const evaluators = (
       (Array.isArray(results[id]) ? [...results[id]] : []) as EvaluatorResult[]
     ).sort((x, y) => String(x.evaluatorName ?? '').localeCompare(String(y.evaluatorName ?? '')));
-    const failedEvaluators = evaluators.filter(fellShort);
+    // The pass rule accepted what an evaluator without a pass of its own scored in an example that passed.
+    const failedEvaluators = evaluators.filter(
+      (r) => fellShort(r) && !(run.evalPassed === true && r.passed == null && !r.error)
+    );
     const runStatus = str(run.state) ? runStateOf(String(run.state)) : runStateOf(str(run.status));
     const reported =
       str(run.outcome) ??
@@ -1046,8 +1128,8 @@ export function experimentExamples(
       runId: id,
       runStatus,
       score: num(run.evalScore),
-      // Why an errored example failed, so a reader need not open each run.
-      error: outcome === 'errored' ? (str(run.error) ?? null) : null,
+      // Why an errored example failed, or a cancelled one never started, so a reader need not open each run.
+      error: outcome === 'errored' || outcome === 'cancelled' ? (str(run.error) ?? null) : null,
       // The evaluation answered a review step of this run itself: no person approved it.
       ...(run.simulatedReview === true ? { simulatedReview: true } : {}),
       // The evaluators that fell short (a judge, a callback, a comparison) and the fields that differed.
@@ -1072,8 +1154,13 @@ export function experimentExamples(
           error: str(r.error),
           // What the evaluator concluded in a word (`review-misrouted`), when it says.
           ...(str(r.label) ? { label: str(r.label) } : {}),
+          // A model judge gave the score: asked again, it can differ by a few points.
+          // A workflow's experiment names it as stored, `llm-judge`.
+          ...(apiEvaluatorType(str(r.evaluatorType) ?? '') === 'llm_judge' ? { judge: true } : {}),
           // A model judge's reason for its score.
           ...(str(obj(r.details)?.rationale) ? { rationale: str(obj(r.details)?.rationale) } : {}),
+          // What a judge did not see, one sentence each: its score can miss that.
+          ...(warningsOf(r.details).length ? { warnings: warningsOf(r.details) } : {}),
           // The review routing check: what was routed wrong, one sentence each.
           ...(isReviewRouting(r) && reviewRoutingReasons(r.details).length && fellShort(r)
             ? { reasons: reviewRoutingReasons(r.details) }
@@ -1104,6 +1191,11 @@ export function experimentExamples(
   return examples.sort((x, y) =>
     String(x.name ?? '').localeCompare(String(y.name ?? ''), undefined, { numeric: true })
   );
+}
+
+function warningsOf(details: unknown): string[] {
+  const warnings = obj(details)?.warnings;
+  return Array.isArray(warnings) ? warnings.flatMap((w) => str(w) ?? []) : [];
 }
 
 /** Each evaluator's mean score over the examples it scored, by name (all examples of the experiment). */
@@ -1296,6 +1388,8 @@ export function experimentSummary(c: {
   errored?: number;
   /** Stopped before they finished: not scored, not failed. */
   cancelled?: number;
+  /** Why the server did not start the cancelled ones, when it says. */
+  notStarted?: string | null;
 }): string | null {
   if (c.total === 0) return null;
   const cancelled = c.cancelled ?? 0;
@@ -1304,13 +1398,13 @@ export function experimentSummary(c: {
     return `${c.status === 'queued' ? 'queued: waiting for a worker' : c.status}: ${done} of ${c.total} examples done`;
   const examples = (n: number) => `${n} example${n === 1 ? '' : 's'}`;
   if (cancelled > 0 && c.passed + c.failed === 0)
-    return `Not finished: cancelled before ${cancelled >= c.total ? 'any example was scored' : `${examples(cancelled)} finished`}, so it has no score (a release merges its pull request without waiting for the check, or someone cancelled it)`;
+    return `Not finished: cancelled before ${cancelled >= c.total ? 'any example was scored' : `${examples(cancelled)} finished`}, so it has no score (${c.notStarted ?? 'a release merges its pull request without waiting for the check, or someone cancelled it'})`;
   if (c.ungraded >= c.total)
     return `${nothingChecked(c.automation ?? null, 'no evaluator')}. ${examples(c.ungraded)} ran; none was compared with expected.json`;
   const graded = `${c.passed} passed, ${c.failed} failed${c.errored ? ` (${c.errored} errored, counted as 0)` : ''}`;
   const stopped =
     cancelled > 0
-      ? `; ${examples(cancelled)} cancelled before ${cancelled === 1 ? 'it' : 'they'} finished (not scored)`
+      ? `; ${examples(cancelled)} cancelled before ${cancelled === 1 ? 'it' : 'they'} finished (${c.notStarted ?? 'not scored'})`
       : '';
   return c.ungraded > 0
     ? `${graded}; ${examples(c.ungraded)} not checked (no evaluator)${stopped}`
@@ -1340,6 +1434,12 @@ export function addEvaluatorNext(
   const file =
     ctx.evaluatorFile ?? `${ctx.automation ?? '<automation>'}/${entry} of a clone of the project`;
   return `add ${snippet} after ${after} in ${file} (exactDiff and weightedScore from '@eigenpal/automations'${needs ? `; ${needs}` : ''})`;
+}
+
+/** Why these never started, when it is the same for all of them. */
+function sameReason(examples: Obj[]): string | null {
+  const [reason, ...others] = new Set(examples.map((e) => str(e.error)));
+  return others.length ? null : (reason ?? null);
 }
 
 export function experimentView(experiment: Obj, ctx: ExperimentContext): Obj {
@@ -1386,6 +1486,7 @@ export function experimentView(experiment: Obj, ctx: ExperimentContext): Obj {
         total,
         errored,
         cancelled,
+        notStarted: sameReason(examples.filter((e) => e.outcome === 'cancelled')),
       }),
       notScoredClause(notScored, total)
     ),
@@ -1410,6 +1511,8 @@ export function experimentView(experiment: Obj, ctx: ExperimentContext): Obj {
     endedAt: isoOrNull(experiment.completedAt),
     // Each evaluator's mean over every example: `--failed` narrows `examples`, never these.
     evaluators: evaluatorAverages(examples),
+    // Also over every example.
+    suspicions: suspicionsOf(experiment),
     examples,
     url: experimentUrl(ctx, id),
   };

@@ -9,19 +9,67 @@
 import { CLONE_RULE } from '../lib/clone-rule';
 import { CliError, type ErrorCode } from './errors';
 import { allFlags, buildTree, childFor, leaves, type TreeNode } from './tree';
-import type { CommandDef } from './types';
+import type { CommandDef, GlobalFlags } from './types';
 
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
 
-/** One shell word, quoted when it needs to be. */
+/** One shell word, quoted when it needs to be. A placeholder such as `<path>` is not. */
 export function shellWord(word: string): string {
-  return /^[A-Za-z0-9_@%+=:,./<>[\]-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
+  return /^(?:[A-Za-z0-9_@%+=:,./[\]-]+|@?<[a-z][a-z-]*>)$/.test(word)
+    ? word
+    : `'${word.replace(/'/g, `'\\''`)}'`;
 }
 
 export function commandLine(tokens: string[]): string {
   return ['eigenpal', ...tokens].map(shellWord).join(' ');
+}
+
+/** The global flags that pick the server and project, to carry into a suggested command. */
+export function carriedGlobals(
+  global: Pick<GlobalFlags, 'baseUrl' | 'profile' | 'env' | 'project'>
+): string[] {
+  const out: string[] = [];
+  if (global.baseUrl) out.push('--base-url', global.baseUrl);
+  if (global.profile) out.push('--profile', global.profile);
+  if (global.env) out.push('--env', global.env);
+  if (global.project) out.push('--project', global.project);
+  return out;
+}
+
+/**
+ * The tokens of a refused `variables set` again, with `value` in place of the one it was given:
+ * same variable (server, project, scope) and same settings.
+ */
+export function variablesSetCommand(
+  {
+    args,
+    flags,
+    global,
+  }: { args: Record<string, unknown>; flags: Record<string, unknown> } & {
+    global: Parameters<typeof carriedGlobals>[0];
+  },
+  value: string
+): string[] {
+  const text = (name: string) =>
+    typeof flags[name] === 'string' ? [`--${name}`, String(flags[name])] : [];
+  const choice = (name: string) =>
+    typeof flags[name] === 'boolean' ? [flags[name] ? `--${name}` : `--no-${name}`] : [];
+  return [
+    'variables',
+    'set',
+    String(args.name),
+    value,
+    ...choice('secret'),
+    ...choice('drafts'),
+    // A secret is text: another type would be refused next.
+    ...(flags.secret === true ? [] : text('type')),
+    ...text('description'),
+    // `project` is the default.
+    ...(flags.scope === 'organization' ? text('scope') : []),
+    ...carriedGlobals(global),
+  ];
 }
 
 export function editDistance(a: string, b: string): number {
@@ -42,13 +90,16 @@ export function nearLimit(name: string): number {
   return Math.max(1, Math.min(3, Math.floor(name.length / 4)));
 }
 
+/** A flag as people write it: `--name`, or `-name` such as curl's `-d` and kubectl's `-o`. */
+const spellings = (name: string): string[] => [`--${name}`, `-${name}`];
+
 /** The value after `--name` (or in `--name=value`), if the tokens hold one. */
 function flagValue(tokens: string[], names: string[]): string | undefined {
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]!;
-    for (const name of names) {
-      if (t === `--${name}`) return tokens[i + 1];
-      if (t.startsWith(`--${name}=`)) return t.slice(name.length + 3);
+    for (const flag of names.flatMap(spellings)) {
+      if (t === flag) return tokens[i + 1];
+      if (t.startsWith(`${flag}=`)) return t.slice(flag.length + 1);
     }
   }
   return undefined;
@@ -56,11 +107,12 @@ function flagValue(tokens: string[], names: string[]): string | undefined {
 
 /** The tokens without `--name` (and its value when `takesValue`). */
 function withoutFlag(tokens: string[], names: string[], takesValue: boolean): string[] {
+  const flags = names.flatMap(spellings);
   const out: string[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]!;
-    const bare = names.some((n) => t === `--${n}`);
-    const eq = names.some((n) => t.startsWith(`--${n}=`));
+    const bare = flags.includes(t);
+    const eq = flags.some((f) => t.startsWith(`${f}=`));
     if (bare) {
       if (takesValue && i + 1 < tokens.length && !tokens[i + 1]!.startsWith('-')) i++;
       continue;
@@ -74,9 +126,9 @@ function withoutFlag(tokens: string[], names: string[], takesValue: boolean): st
 /** The tokens with `--from` renamed to `--to` (keeping the value). */
 function renameFlag(tokens: string[], from: string[], to: string): string[] {
   return tokens.map((t) => {
-    for (const name of from) {
-      if (t === `--${name}`) return `--${to}`;
-      if (t.startsWith(`--${name}=`)) return `--${to}=${t.slice(name.length + 3)}`;
+    for (const flag of from.flatMap(spellings)) {
+      if (t === flag) return `--${to}`;
+      if (t.startsWith(`${flag}=`)) return `--${to}${t.slice(flag.length)}`;
     }
     return t;
   });
@@ -1173,8 +1225,9 @@ export function unknownFlagError(
   }
   const own = allFlags(command).filter((f) => !f.hidden);
   const ownNames = own.flatMap((f) => (f.type === 'boolean' ? [f.name, `no-${f.name}`] : [f.name]));
+  // One letter is within two edits of any short name, so it only counts as a beginning (`-d`: `--data`).
   const close = nearest(name, ownNames).filter(
-    (n) => editDistance(name, n) <= 2 || n.startsWith(name)
+    (n) => n.startsWith(name) || (name.length > 1 && editDistance(name, n) <= 2)
   );
   const prefixed = ownNames.filter((n) => n.startsWith(name) || name.startsWith(n));
   const best = close[0] ?? (prefixed.length === 1 ? prefixed[0] : undefined);
@@ -1328,7 +1381,7 @@ export function misplacedWordError(
   command: CommandDef,
   args: Record<string, unknown>,
   flags: Record<string, unknown>,
-  global: { env?: string },
+  global: Parameters<typeof carriedGlobals>[0],
   rest: string[]
 ): CliError | null {
   if (
@@ -1368,13 +1421,15 @@ export function misplacedWordError(
     typeof args.value === 'string' &&
     args.value !== '-' &&
     !args.value.startsWith('@')
-  )
+  ) {
+    const again = variablesSetCommand({ args, flags, global }, '@<path>');
     return hintError(
       'usage',
       'A secret value never travels as an argument.',
-      `Read it from a file or stdin: \`eigenpal variables set ${String(args.name)} @<path> --secret\`, or \`- --secret < file\`.`,
-      [['variables', 'set', String(args.name), '@<path>', '--secret']]
+      `Read it from a file: \`${commandLine(again)}\`, or from stdin: \`-\` in place of \`@<path>\`, and \`< file\` at the end.`,
+      [again]
     );
+  }
   return null;
 }
 

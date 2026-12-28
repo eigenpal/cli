@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { docsRead } from '../docs';
 import { resolveDoc, searchDocs } from './docs';
 
 describe('bundled CLI documentation', () => {
@@ -37,5 +38,12 @@ describe('bundled CLI documentation', () => {
     expect(resolveDoc('datasets').topic).toBe('cli/datasets');
     expect(resolveDoc('release').topic).toBe('cli/release');
     expect(resolveDoc('releases').topic).toBe('cli/releases');
+  });
+
+  test('every example of `docs read` names a page that exists', () => {
+    for (const example of docsRead.examples) {
+      const topic = example.replace('eigenpal docs read ', '');
+      expect(resolveDoc(topic).topic).toBe(topic);
+    }
   });
 });

@@ -141,6 +141,7 @@ export { ACTION_TYPES, ActionTypeSchema, ActionTypeValue, type ActionType } from
 export {
   AIStepSchema,
   ActionStepSchema,
+  DEFAULT_MODEL_FIELD,
   FailStepSchema,
   ForeachStepSchema,
   HttpMethodSchema,

@@ -18,7 +18,8 @@ import {
   terminal,
   type HandlerContext,
 } from '../../kernel';
-import { flushWarnings, outputState, setExitCode } from '../../kernel/output';
+import { flushWarnings, setExitCode, setInterruptHandler } from '../../kernel/output';
+import { jsonFlagOf, jsonModeFor } from '../../kernel/run';
 import { openBrowser } from '../../lib/browser';
 import { ApiError } from '../../lib/client';
 import { createDevRunFollower } from '../../lib/dev-runs';
@@ -37,6 +38,11 @@ import { shouldOpenStudio } from './lib/open-studio';
 
 const DEBOUNCE_MS = 300;
 const HEARTBEAT_MS = 15_000;
+/** How long a stop waits for the server; the server ends a session it no longer hears from by itself. */
+const CLOSE_MS = 3_000;
+/** How much of that a running rebuild may take, so the session is closed also while one uploads. */
+const CLOSE_AFTER_BUILD_MS = 1_000;
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref());
 const RUNS_POLL_MS = 2_000;
 
 export const dev = defineCommand({
@@ -112,7 +118,7 @@ async function runDev(ctx: HandlerContext): Promise<void> {
   // Drafts belong to a project: an unlinked clone is told to link it before anything is built or sent.
   const resolved = await resolveContext(ctx, { needProject: true });
   const { client, config } = resolved;
-  const jsonLines = outputState().explicitJson || !terminal().stdoutIsTTY;
+  const jsonLines = jsonModeFor(jsonFlagOf(ctx.argv ?? []), false, terminal().stdoutIsTTY);
   const say = (text: string) => {
     if (!jsonLines && !ctx.global.quiet) process.stderr.write(`${text}\n`);
   };
@@ -147,6 +153,13 @@ async function runDev(ctx: HandlerContext): Promise<void> {
     automations: sessionWire(automations),
   });
   let sessionId = ((await client.post('/api/dev-sessions', body())) as { id: string }).id;
+  // Ctrl+C or a stop signal: exit 130 once the session is closed, as the exit code table says.
+  const stopped = new Promise<void>((stop) =>
+    setInterruptHandler(() => {
+      setExitCode(130);
+      stop();
+    })
+  );
   const sessionUrl = () =>
     studioUrl(
       config.baseUrl,
@@ -176,7 +189,10 @@ async function runDev(ctx: HandlerContext): Promise<void> {
     openBrowser(sessionUrl());
 
   let offline = false;
-  const reopen = async () => {
+  let stopping = false;
+  let reopening: Promise<void> = Promise.resolve();
+  const reopen = () => (stopping ? reopening : (reopening = openAgain()));
+  const openAgain = async () => {
     sessionId = ((await client.post('/api/dev-sessions', body())) as { id: string }).id;
     event(
       'reconnected',
@@ -292,29 +308,21 @@ async function runDev(ctx: HandlerContext): Promise<void> {
     timer = setTimeout(rebuild, DEBOUNCE_MS);
   });
 
-  await new Promise<void>((resolveStop) => {
-    const stop = () => {
-      process.off('SIGINT', stop);
-      process.off('SIGTERM', stop);
-      // Interrupted (Ctrl+C, or a stop signal): exit 130 once the session is closed, as the exit code table says.
-      setExitCode(130);
-      // A second Ctrl+C while closing exits at once.
-      process.once('SIGINT', () => process.exit(130));
-      resolveStop();
-    };
-    process.on('SIGINT', stop);
-    process.on('SIGTERM', stop);
-  });
+  await stopped;
+  stopping = true;
   watcher.close();
   clearInterval(heartbeat);
   if (following) clearInterval(following);
   clearTimeout(timer);
-  await building;
-  try {
-    await client.delete(`/api/dev-sessions/${sessionId}`);
-  } catch {
+  const close = async () => {
+    // A session that is being reopened has a new id: that one is closed.
+    await Promise.race([Promise.allSettled([building, reopening]), wait(CLOSE_AFTER_BUILD_MS)]);
     // An expired session is already gone.
-  }
+    await client.delete(`/api/dev-sessions/${sessionId}`).catch(() => undefined);
+  };
+  // The requests keep the process alive while it waits; after that one that hangs must not.
+  await Promise.race([close(), wait(CLOSE_MS)]);
+  setTimeout(() => process.exit(130), 500).unref();
   event(
     'stopped',
     { session: sessionId },

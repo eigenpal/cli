@@ -2,19 +2,19 @@
 
 The `eigenpal webhooks` commands.
 
-| Command                                                        | What it does                                                                                              |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `eigenpal webhooks get <automation>`                           | Which credentials the webhook of a workflow or agent has and who its runs act as. Values are never shown. |
-| `eigenpal webhooks rotate <automation>`                        | Create the secret URL or bearer secret of a webhook, or replace it. The new value is printed once.        |
-| `eigenpal webhooks revoke <automation>`                        | Revoke the secret URL, the bearer secret, or both (without --kind).                                       |
-| `eigenpal webhooks signing-secret set <automation> [@file\|-]` | Store the sender's signing secret (from @file or stdin, never the command line). It is never shown again. |
-| `eigenpal webhooks signing-secret clear <automation>`          | Clear the signing secret. Signed requests fail until a new one is set.                                    |
-| `eigenpal webhooks verify-token set <automation> [@file\|-]`   | Store the verify token a query handshake must present (Meta hub.verify_token), from @file or stdin.       |
-| `eigenpal webhooks verify-token clear <automation>`            | Clear the verify token. Handshakes that need it fail until a new one is set.                              |
+| Command                                                        | What it does                                                                                                       |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `eigenpal webhooks get <automation>`                           | Which credentials the webhook of a workflow or agent has and who last set one (`ownerId`). Values are never shown. |
+| `eigenpal webhooks rotate <automation>`                        | Create the secret URL or bearer secret of a webhook, or replace it. The new value is printed once.                 |
+| `eigenpal webhooks revoke <automation>`                        | Revoke the secret URL, the bearer secret, or both (without --kind).                                                |
+| `eigenpal webhooks signing-secret set <automation> [@file\|-]` | Store the sender's signing secret (from @file or stdin, never the command line). It is never shown again.          |
+| `eigenpal webhooks signing-secret clear <automation>`          | Clear the signing secret. Signed requests fail until a new one is set.                                             |
+| `eigenpal webhooks verify-token set <automation> [@file\|-]`   | Store the verify token a query handshake must present (Meta hub.verify_token), from @file or stdin.                |
+| `eigenpal webhooks verify-token clear <automation>`            | Clear the verify token. Handshakes that need it fail until a new one is set.                                       |
 
 ## eigenpal webhooks get
 
-Which credentials the webhook of a workflow or agent has and who its runs act as. Values are never shown.
+Which credentials the webhook of a workflow or agent has and who last set one (`ownerId`). Values are never shown.
 
 ```text
 eigenpal webhooks get <automation>
@@ -58,7 +58,7 @@ See also: `eigenpal webhooks rotate <automation>`.
 
 Create the secret URL or bearer secret of a webhook, or replace it. The new value is printed once.
 
-Replacing one stops the old value at once. Runs then act as you (the owner of the API key). A project API key cannot do this; use an organization key.
+Replacing one stops the old value at once. Runs then act as you (the owner of the API key), or as the project's webhook service account when the live trigger names a signingSecret variable. A project API key cannot do this; use an organization key.
 
 ```text
 eigenpal webhooks rotate <automation>
@@ -95,13 +95,13 @@ JSON with `--json`, automatic when stdout is not a terminal:
 
 ### Exit codes
 
-| Code | Meaning                                                                                                                                |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | created or rotated                                                                                                                     |
-| 2    | replacing one needs --yes without a terminal                                                                                           |
-| 4    | not allowed: you need Manager on the automation and a key that is not a project key                                                    |
-| 5    | no such automation, it is not deployed, or you are not a Manager of it                                                                 |
-| 6    | the live trigger does not accept this kind of credential, or it verifies Twilio signatures and the installation has no public base URL |
+| Code | Meaning                                                                                                                                                          |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | created or rotated                                                                                                                                               |
+| 2    | replacing one needs --yes without a terminal                                                                                                                     |
+| 4    | not allowed: you need Manager on the automation and a key that is not a project key                                                                              |
+| 5    | no such automation, it is not deployed, or you are not a Manager of it                                                                                           |
+| 6    | the live version has no webhook trigger or does not accept this kind of credential, or it verifies Twilio signatures and the installation has no public base URL |
 
 Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
 
@@ -160,7 +160,7 @@ See also: `eigenpal webhooks rotate <automation>`.
 
 Store the sender's signing secret (from @file or stdin, never the command line). It is never shown again.
 
-The replaced secret keeps verifying for --grace seconds (default 86400) so the sender can switch without gaps. Runs then act as you.
+The replaced secret keeps verifying for --grace seconds (default 86400) so the sender can switch without gaps. Runs then act as you. When the live trigger names a signingSecret variable, this secret is ignored and runs act as the project's webhook service account.
 
 ```text
 eigenpal webhooks signing-secret set <automation> [@file|-]

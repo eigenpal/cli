@@ -38,7 +38,7 @@ eigenpal releases list --all
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ items[]{version,tag,commit,createdAt,origin,withdrawn,liveIn[],url}, nextCursor }
+{ items[]{id,version,tag,commit,createdAt,origin,by,withdrawn,liveIn[],url}, nextCursor }
 ```
 
 ### Exit codes
@@ -81,7 +81,7 @@ eigenpal releases get 1.8.0 --json
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ version, tag, commit, buildId, by, notes, automations[], evals[]{automation,kind,experimentId,state,total,completed,passed,failed,errored,avgScore}, liveIn[], withdrawn, url }
+{ id, version, tag, commit, buildId, origin, by, createdAt, createdBy, notes, queues[], automations[], hidden[]{kind,count,removed}, evals[]{automation,kind,experimentId,state,total,completed,passed,failed,errored,avgScore,summary}, liveIn[], withdrawn, url }
 ```
 
 ### Exit codes

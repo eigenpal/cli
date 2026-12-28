@@ -4,9 +4,10 @@
  * and Retry-After, server codes mapped onto the CLI catalog, the project's
  * status (S2) read tolerantly, and the commands an answer names in `next`.
  */
-import type { PublicAutomationKind } from '@eigenpal/types';
+import type { HiddenItems, PublicAutomationKind } from '@eigenpal/types';
 import {
   CliError,
+  carriedGlobals,
   commandLine,
   progress,
   toCliError,
@@ -41,6 +42,8 @@ export interface ProjectRelease {
    * then those the release before held and this one removed (`removed`).
    */
   queues?: string[];
+  /** How many more items it covers that the caller cannot open, by kind. */
+  hidden?: HiddenItems;
   automations?: Array<{
     name: string;
     kind: PublicAutomationKind;
@@ -98,11 +101,17 @@ export type QueueChange = { name: string; change: 'added' | 'modified' | 'delete
 
 export interface ReleaseAnswer {
   queueChanges?: QueueChange[];
+  /** How many more items it covers that the caller cannot open, by kind. */
+  hidden?: HiddenItems;
   status: 'planned' | 'released';
   version?: string;
   tag?: string | null;
   commit?: string | null;
   buildId?: string | null;
+  /** Dry run without a branch to land: what is live. Servers that send it take it back as `planned`. */
+  live?: { buildId: string; commit: string } | null;
+  /** Dry run without a branch to land: the tracked branch. */
+  trackedBranch?: string;
   queues?: string[];
   automations?: Array<{
     name: string;
@@ -110,7 +119,9 @@ export interface ReleaseAnswer {
     changed?: boolean;
     added?: boolean;
     removed?: boolean;
-  }>;
+  }> | null;
+  /** The list leaves out workflows or agents this person cannot open. */
+  automationsHidden?: boolean;
   release?: ProjectRelease;
   changed?: boolean;
   branch?: ReleaseBranchRef | null;
@@ -123,6 +134,8 @@ export interface ReleaseAnswer {
   check?: ReleaseCheck | null;
   /** Branch dry run with the `approval` step: the branch rule that leaves merging to a person. */
   approvalReason?: string | null;
+  /** Dry run with `head` or `ref`: your operation that made `version` of that commit, null when none did. */
+  operationId?: string | null;
   /** `waiting: update`: the merge commit that brought the tracked branch in; null while prepared. */
   updated?: { commit: string; commits: number | null } | null;
 }
@@ -169,6 +182,24 @@ export interface ProjectStatus {
   } | null;
   /** Why the project cannot promote here (no route, or its config does not fit), else null. */
   routeProblem: string | null;
+  /** The newest build of the tracked branch, and what is wrong with it. */
+  live: {
+    build: {
+      id: string;
+      commitSha: string;
+      status: string;
+      error?: string | null;
+      failureCause?: string | null;
+      warnings?: string[];
+    } | null;
+    /** What is live, when that is not the newest build. */
+    appliedBuild?: { id: string; commitSha: string; warnings?: string[] } | null;
+    problem: string | null;
+    /** The newest commit of the branch; its build is an older commit's when nothing of the project changed since. */
+    headCommit?: string;
+    /** Set when what is live is there by a rollback; absent on an older server. */
+    rolledBack?: { fromCommit: string } | null;
+  } | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -437,6 +468,15 @@ export async function projectStatus(
     mapping: body?.mapping ?? null,
     setup: body?.setup ?? null,
     routeProblem: body?.routeProblem ?? null,
+    live: body?.live
+      ? {
+          build: body.live.build ?? null,
+          appliedBuild: body.live.appliedBuild ?? null,
+          problem: body.live.problem ?? null,
+          headCommit: body.live.headCommit,
+          rolledBack: body.live.rolledBack ?? null,
+        }
+      : null,
   };
 }
 
@@ -490,18 +530,8 @@ export function liveIn(release: ProjectRelease, environments: EnvironmentStatus[
 // ---------------------------------------------------------------------------
 // Commands for `next`
 
-/** The global flags that pick the server and project, to carry into a `next` command. */
-export function carriedGlobals(ctx: Pick<HandlerContext, 'global'>): string[] {
-  const out: string[] = [];
-  if (ctx.global.baseUrl) out.push('--base-url', ctx.global.baseUrl);
-  if (ctx.global.profile) out.push('--profile', ctx.global.profile);
-  if (ctx.global.env) out.push('--env', ctx.global.env);
-  if (ctx.global.project) out.push('--project', ctx.global.project);
-  return out;
-}
-
 export function nextCommand(ctx: Pick<HandlerContext, 'global'>, tokens: string[]): string {
-  return commandLine([...tokens, ...carriedGlobals(ctx)]);
+  return commandLine([...tokens, ...carriedGlobals(ctx.global)]);
 }
 
 /** The Studio page of the project's releases: its settings, Deployments (`/<project>/settings#releases`). */

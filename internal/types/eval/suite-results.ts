@@ -15,6 +15,7 @@
  */
 import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from 'zod';
+import { percentLabel } from './percent-label';
 
 export const EvalSuiteSchema = z.object({
   kind: z.literal('eval-suite'),
@@ -97,7 +98,12 @@ export type EvalCase = {
   evaluators: Record<string, number | null>;
   /** Why the run failed, for an errored case. */
   error?: string;
+  /** The organization had no credits for it: it was not started, or stopped on the way. It says nothing of the case. */
+  withoutCredits?: true;
 };
+
+/** Why an example of an experiment never ran, on its cancelled run. */
+export const EXAMPLE_WITHOUT_CREDITS = 'Not started: your organization ran out of credits.';
 
 export type EvalRunResult = {
   experimentId: string;
@@ -167,9 +173,14 @@ export function evalStats(cases: readonly EvalCase[]): EvalStats {
   };
 }
 
-const percent = (value: number) => `${Math.round(value * 100)}%`;
 const points = (delta: number) => `${delta > 0 ? '+' : ''}${(delta * 100).toFixed(1)} points`;
-const score = (value: number) => value.toFixed(2);
+/** A score (0 to 1) with two decimals. As in `percentLabel`, only a full one reads 1.00 and only none 0.00. */
+export function scoreLabel(value: number): string {
+  const label = value.toFixed(2);
+  if (label === '1.00' && value < 1) return (Math.floor(value * 1000) / 1000).toFixed(3);
+  if (label === '0.00' && value > 0) return (Math.ceil(value * 1000) / 1000).toFixed(3);
+  return label;
+}
 
 function difference(current: number | null, baseline: number | null): number | null {
   return current === null || baseline === null ? null : current - baseline;
@@ -235,16 +246,16 @@ export function compareEvalRuns(
   const regressions: string[] = [];
   if (deltas.passRate < limit)
     regressions.push(
-      `pass rate ${percent(then.passRate)} -> ${percent(now.passRate)} (${points(deltas.passRate)})`
+      `pass rate ${percentLabel(then.passRate)} -> ${percentLabel(now.passRate)} (${points(deltas.passRate)})`
     );
   if (deltas.meanScore !== null && deltas.meanScore < limit)
     regressions.push(
-      `score ${score(then.meanScore!)} -> ${score(now.meanScore!)} (${points(deltas.meanScore)})`
+      `score ${scoreLabel(then.meanScore!)} -> ${scoreLabel(now.meanScore!)} (${points(deltas.meanScore)})`
     );
   for (const item of deltas.evaluators)
     if (item.delta !== null && item.delta < limit)
       regressions.push(
-        `${item.name} ${score(item.baseline!)} -> ${score(item.current!)} (${points(item.delta)})`
+        `${item.name} ${scoreLabel(item.baseline!)} -> ${scoreLabel(item.current!)} (${points(item.delta)})`
       );
   return {
     workflow,

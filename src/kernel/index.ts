@@ -22,7 +22,13 @@ export {
   type Issue,
 } from './errors';
 export { helpDocument, renderCommandHelp, renderRootHelp } from './help';
-export { commandLine, hintProbes, looksLikeEnvironment } from './hints';
+export {
+  carriedGlobals,
+  commandLine,
+  hintProbes,
+  looksLikeEnvironment,
+  variablesSetCommand,
+} from './hints';
 export {
   clearWaitingLine,
   emit,
@@ -46,6 +52,7 @@ export {
   takeInterruptNote,
   waitingLine,
   warning,
+  warningFirst,
   withNulls,
   withPipedWait,
   withWarnings,

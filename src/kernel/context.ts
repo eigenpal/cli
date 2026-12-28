@@ -463,10 +463,17 @@ export async function resolveContext(
   ) {
     // The link names another server than the sign-in: never send this key there,
     // and never act on the linked project with a key for another server.
+    const linkedTo = normalize(local.link.connection.baseUrl);
     throw new CliError(
       'wrong_server',
-      `This folder is linked to project ${local.link.connection.project.slug} on ${normalize(local.link.connection.baseUrl)}, but the sign-in in use is for ${signIn.baseUrl}.`,
-      loginHint(local.link.connection.baseUrl)
+      `This folder is linked to project ${local.link.connection.project.slug} on ${linkedTo}, but the sign-in in use is for ${signIn.baseUrl}.`,
+      // The key in the environment wins over a saved sign-in: signing in would change nothing.
+      signIn.source === 'env-key'
+        ? {
+            hint: `EIGENPAL_API_KEY is set, and it goes to ${getProcessEnv().EIGENPAL_BASE_URL ? 'the server in EIGENPAL_BASE_URL' : `${signIn.baseUrl} because EIGENPAL_BASE_URL is not set`}. When that key is for ${linkedTo}, set EIGENPAL_BASE_URL=${linkedTo}. Otherwise unset EIGENPAL_API_KEY and run \`eigenpal auth login --base-url ${linkedTo}\`.`,
+            next: [`export EIGENPAL_BASE_URL=${linkedTo}`],
+          }
+        : loginHint(linkedTo)
     );
   }
 

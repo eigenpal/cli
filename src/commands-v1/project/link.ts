@@ -19,7 +19,7 @@ import {
   writeProjectConnection,
   type ProjectConnection,
 } from '../../lib/project';
-import { gitBootstrapAuthEnv } from '../../lib/source-git';
+import { gitBootstrapAuthEnv, isOnSameEigenpalGit } from '../../lib/source-git';
 import { studioUrl } from '../../lib/studio-url';
 import { RepositorySchema } from './clone';
 import {
@@ -28,6 +28,7 @@ import {
   gitLfsInstalled,
   gitLfsMissing,
   isEigenpalGitRemote,
+  removeGitSignIn,
 } from './lib/git-setup';
 import { requireRepo } from './lib/local';
 
@@ -51,6 +52,7 @@ export const link = defineCommand({
   result: ['project', 'path', 'repository', 'gitLfs', 'changed', 'url'],
   exitCodes: {
     0: 'linked',
+    1: 'the folder is not in a Git repository: eigenpal clone <project>',
     2: '--force needs --yes without a terminal',
     4: 'not signed in: eigenpal auth login',
     5: 'not in a project folder, or no project for this origin: eigenpal projects list',
@@ -74,7 +76,8 @@ export const link = defineCommand({
         { hint: `Run \`eigenpal link ${keyProject.slug}\`, or use an organization-wide key.` }
       );
     const projects = (await listProjectsForKey(client)).data as LinkableProject[];
-    const top = gitTopLevel(repo.root) ?? repo.root;
+    const gitRoot = gitTopLevel(repo.root);
+    const top = gitRoot ?? repo.root;
     const origin = gitOrigin(repo.root);
     const decision = chooseProject(
       projects,
@@ -93,6 +96,8 @@ export const link = defineCommand({
       )
         .map((p) => p.slug)
         .slice(0, 10);
+      // Not a clone at all: say that, not what a clone would lack.
+      if (!gitRoot && !slug) throw notInGit(repo.root, 'not_found');
       throw new CliError('not_found', decision.error, {
         hint: names.length
           ? `${decision.sameRepository ? 'Name one' : 'Did you mean'}: ${names.join(', ')}?`
@@ -138,11 +143,12 @@ export const link = defineCommand({
       });
       if (!ok) return;
     }
+    if (!gitRoot) throw notInGit(repo.root, 'git_failed', linked.slug);
     // A link an older CLI wrote may still show in `git status`.
     if (same) hideProjectConnection(repo.root);
     else await writeProjectConnection(repo.root, connection);
 
-    await setUpLinkedGit(resolved, top, origin);
+    await setUpLinkedGit(resolved, top, origin, repository.remoteUrl);
     const url = studioUrl(config.baseUrl, linked.slug, '');
     emitChange(
       {
@@ -164,6 +170,18 @@ export const link = defineCommand({
   },
 });
 
+/** Project files that are in no Git repository: a link there would not make them a clone. */
+function notInGit(root: string, code: 'git_failed' | 'not_found', slug?: string): CliError {
+  return new CliError(
+    code,
+    `${root} holds the project files but is not in a Git repository, so it was not linked.`,
+    {
+      hint: `Clone the project with \`eigenpal clone ${slug ?? '<project>'}\` and work in that folder. For a project that is not on EigenPal yet, run \`eigenpal init <name>\` in a new folder, or \`git init\` here first.`,
+      next: [slug ? `eigenpal clone ${slug}` : 'eigenpal projects list'],
+    }
+  );
+}
+
 /** What `.eigenpal/project.json` holds for `project` on the signed-in server. */
 export async function projectConnection(
   resolved: ResolvedContext,
@@ -183,21 +201,28 @@ export async function projectConnection(
   return { connection, repository };
 }
 
-/** Plain `git pull` and `git push` sign in through the CLI (EigenPal Git), and LFS is on for the clone. */
+/**
+ * Plain `git pull` and `git push` sign in through the CLI, and LFS is on for the clone. Sign-in is only for a
+ * clone from the EigenPal Git of this server (`serverRemoteUrl`): the name of the origin proves nothing, a
+ * GitLab repository may be called `projects/prj_loans`, and it must never get the API key.
+ */
 export async function setUpLinkedGit(
   resolved: ResolvedContext,
   top: string,
-  origin: string | null
+  origin: string | null,
+  serverRemoteUrl: string
 ): Promise<void> {
   const { config } = resolved;
+  const eigenpalOrigin = isOnSameEigenpalGit(origin, serverRemoteUrl) ? origin : null;
+  if (!eigenpalOrigin && isEigenpalGitRemote(origin)) removeGitSignIn(top, origin);
   await configureGitSignIn({
     gitRoot: top,
-    remoteUrl: origin,
+    remoteUrl: eigenpalOrigin,
     profile: resolved.profile?.name ?? null,
     config,
   });
   enableGitLfs(
     top,
-    isEigenpalGitRemote(origin) ? gitBootstrapAuthEnv(config, {}, origin) : getProcessEnv()
+    eigenpalOrigin ? gitBootstrapAuthEnv(config, {}, eigenpalOrigin) : getProcessEnv()
   );
 }

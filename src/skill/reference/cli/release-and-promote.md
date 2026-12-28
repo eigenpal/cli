@@ -31,8 +31,10 @@ The environments of a project and what is live in each are in `eigenpal status`.
 ```bash
 eigenpal release patch --dry-run
 eigenpal release minor --notes "Limit raised to 1,500" --yes
-eigenpal releases list                           # LIVE says where each release is live
-eigenpal releases get 1.8.0                      # commit, build, notes, changed automations, eval scores
+# LIVE says where each release is live
+eigenpal releases list
+# Commit, build, notes, changed automations, eval scores
+eigenpal releases get 1.8.0
 ```
 
 ## When release stops

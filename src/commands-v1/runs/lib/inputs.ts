@@ -156,9 +156,17 @@ function resolvePath(base: string, path: string, inside = false): string {
       }
     );
   if (!existsSync(full) || !statSync(full).isFile())
-    throw new CliError('invalid_value', `The file ${path} does not exist.`, {
-      hint: 'Check the path of the file input (relative to the JSON that names it, or to this folder).',
-    });
+    throw new CliError(
+      'invalid_value',
+      !existsSync(full)
+        ? `The file ${path} does not exist.`
+        : statSync(full).isDirectory()
+          ? `${path} is a folder, not a file.`
+          : `${path} is not a regular file (a pipe or a device). Save it as a file first.`,
+      {
+        hint: 'Check the path of the file input (relative to the JSON that names it, or to this folder).',
+      }
+    );
   return full;
 }
 

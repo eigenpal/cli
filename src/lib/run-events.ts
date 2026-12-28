@@ -2,12 +2,11 @@
  * Live run output in the terminal: step progress, what code steps print and
  * agent turns, read from `GET /v1/runs/{id}/events` while the run executes.
  *
- * The server stores output in batches, so each read asks for events since a
- * little before the newest one seen and drops ids it already printed. A
- * response that holds only part of the events names where the rest starts
- * (`next`); the tail reads on from there at once.
+ * Which events are new is the SDK's rule (`runEventReader`), for the tail here and
+ * `eigenpal runs logs --follow` alike.
  */
 import type { ApiClient } from './client';
+import { readRunEvents } from './event-reader';
 import { line, ui } from './ui';
 
 export type RunEvent = {
@@ -19,20 +18,17 @@ export type RunEvent = {
   metadata?: Record<string, unknown>;
 };
 
-/** How far back each read reaches before the newest event seen. */
-const OVERLAP_MS = 30_000;
 /** Reads that fail in a row before the tail gives up (an older server, say). */
 const MAX_FAILURES = 3;
-/** Pages read in one poll; the rest waits for the next poll. */
-const MAX_PAGES_PER_POLL = 20;
-
-function eventKey(event: RunEvent): string {
-  return event.id ?? `${event.type}|${event.timestamp}|${event.message ?? ''}`;
-}
 
 function duration(ms: unknown): string {
   if (typeof ms !== 'number') return '';
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+/** `tried 3 times` of a step that was tried again, as Studio's "3×"; empty for one try. */
+export function triedTimes(attempts: unknown, separator: string): string {
+  return typeof attempts === 'number' && attempts > 1 ? `${separator}tried ${attempts} times` : '';
 }
 
 /** One event as terminal lines, or undefined for events the terminal skips. */
@@ -44,9 +40,9 @@ function formatRunEvent(event: RunEvent, prefix = ''): string | undefined {
     case 'step.started':
       return `${lead}${ui.info('▸')} ${ui.bold(step)}  ${ui.dim(String(meta.stepType ?? ''))}`;
     case 'step.success':
-      return `${lead}${ui.ok('✓')} ${step}  ${ui.dim(duration(meta.durationMs))}`;
+      return `${lead}${ui.ok('✓')} ${step}  ${ui.dim(`${duration(meta.durationMs)}${triedTimes(meta.attempt, '  ')}`)}`;
     case 'step.failure':
-      return `${lead}${ui.err('✗')} ${step}  ${ui.dim(duration(meta.durationMs))}${
+      return `${lead}${ui.err('✗')} ${step}  ${ui.dim(`${duration(meta.durationMs)}${triedTimes(meta.attempt, '  ')}`)}${
         event.message ? `\n${indent(event.message, `${lead}  `)}` : ''
       }`;
     case 'step.output': {
@@ -88,8 +84,7 @@ export function createRunEventTail(
   runId: string,
   options: { jsonl?: boolean; prefix?: string; write?: (text: string) => void } = {}
 ) {
-  const seen = new Set<string>();
-  let newest: string | undefined;
+  const events = readRunEvents(client, runId);
   let failures = 0;
   const writeJson = options.write ?? ((text: string) => process.stdout.write(text));
   const print = (event: RunEvent) => {
@@ -103,34 +98,14 @@ export function createRunEventTail(
     else line(text);
   };
   return {
-    async poll(): Promise<void> {
-      if (failures >= MAX_FAILURES) return;
-      let since = newest
-        ? new Date(Math.max(0, Date.parse(newest) - OVERLAP_MS)).toISOString()
-        : undefined;
-      for (let page = 0; page < MAX_PAGES_PER_POLL; page++) {
-        let body: { data?: unknown; nextCursor?: unknown };
-        try {
-          body = (await client.get(
-            `/v1/runs/${encodeURIComponent(runId)}/events${since ? `?cursor=${encodeURIComponent(since)}` : ''}`
-          )) as { data?: unknown; nextCursor?: unknown };
-          failures = 0;
-        } catch {
-          failures++;
-          return;
-        }
-        const events = Array.isArray(body?.data) ? (body.data as RunEvent[]) : [];
-        for (const event of events) {
-          if (!event || typeof event.type !== 'string' || typeof event.timestamp !== 'string')
-            continue;
-          const key = eventKey(event);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          if (!newest || event.timestamp > newest) newest = event.timestamp;
-          print(event);
-        }
-        if (typeof body?.nextCursor !== 'string' || body.nextCursor === since) return;
-        since = body.nextCursor;
+    /** `ended`: the run was final before this read, so read everything once more. */
+    async poll(ended = false): Promise<void> {
+      if (failures >= MAX_FAILURES && !ended) return;
+      try {
+        for await (const event of ended ? events.all() : events.recent()) print(event);
+        failures = 0;
+      } catch {
+        failures++;
       }
     },
   };

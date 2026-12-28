@@ -30,6 +30,8 @@ export interface WebhookCredentials {
   previousSigningSecretExpiresAt: string | null;
   verifyToken: boolean;
   ownerId: string | null;
+  /** Missing on a server older than this field. */
+  ownerProblem?: string | null;
 }
 
 type Target = {
@@ -103,6 +105,7 @@ function record(t: Target, status: WebhookCredentials) {
     previousSigningSecretExpiresAt: status.previousSigningSecretExpiresAt ?? null,
     verifyToken: status.verifyToken === true,
     ownerId: status.ownerId ?? null,
+    ownerProblem: status.ownerProblem ?? null,
   };
 }
 
@@ -121,7 +124,9 @@ async function call<T>(t: Target, run: () => Promise<unknown>): Promise<T> {
         hint:
           err.code === 'webhook_credential_not_accepted'
             ? 'The message says what the trigger uses. `--kind url` and `--kind bearer` pick the credential here.'
-            : 'Ask the operator of this EigenPal installation to set its public base URL.',
+            : err.code === 'webhook_trigger_missing'
+              ? 'Nothing was created. `eigenpal webhooks revoke` still removes a credential of an earlier version.'
+              : 'Ask the operator of this EigenPal installation to set its public base URL.',
       });
     throw err;
   }
@@ -157,12 +162,23 @@ async function secretValue(ctx: HandlerContext, what: string, command: string): 
   return value;
 }
 
+/** The refusal a real rotate would get; a server too old to know `dryRun` refuses the field and changes nothing. */
+async function checkRotate(t: Target, kind: 'url' | 'bearer'): Promise<void> {
+  await call(t, () =>
+    t.rc.client.post(t.path, { kind, dryRun: true }).catch((err: unknown) => {
+      if (!(err instanceof ApiError && err.status === 400)) throw err;
+    })
+  );
+}
+
 export async function rotateWebhook(ctx: HandlerContext): Promise<void> {
   const t = await target(ctx);
   const kind = ctx.flags.kind === 'bearer' ? 'bearer' : 'url';
   const label = kind === 'url' ? 'secret URL' : 'bearer secret';
   const before = await readStatus(t);
   const exists = kind === 'url' ? before.url : before.bearer;
+  // Before the plan is shown: a plan the server would refuse is no plan.
+  if ((exists && !ctx.global.yes) || ctx.flags.dryRun === true) await checkRotate(t, kind);
   // Creating the first one replaces nothing, so it skips the prompt; --dry-run still only prints the plan.
   if (
     (exists || ctx.flags.dryRun === true) &&

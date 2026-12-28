@@ -1,4 +1,6 @@
 import { isNodeReadableStream, type StreamableRequestInit } from '@eigenpal/sdk/upload';
+import { isRecord } from '@eigenpal/types';
+import { sayingWhenUnanswered } from '../kernel/output';
 import { canonicalApiPath, resolveRequestUrl } from './api-paths';
 import { isAutomationId } from './automation-id';
 import { assertKeyProject, type CliConfig, type KeyProject } from './config';
@@ -71,7 +73,7 @@ function apiErrorMessage(status: number, body: unknown): string {
 /**
  * Thrown when the server replies with `Content-Type: text/html` instead of JSON. What it means depends on
  * the status: a 5xx page comes from the load balancer while the server restarts or is overloaded; a 404
- * page means no API route has that path; anything else means the base URL is not the API (the dashboard's
+ * page (or its JSON form, code `unknown_address`) means no API route has that path; anything else means the base URL is not the API (the dashboard's
  * Next.js pages, say). One line each, never 100 KB of HTML.
  */
 export class HtmlResponseError extends Error {
@@ -129,15 +131,21 @@ export function rateLimitedFor(err: unknown): number | null {
 }
 
 /**
- * Throw a structured error when the server sends back HTML instead of the
- * expected JSON envelope. Skips reading the body: Next.js 404 pages weigh
- * ~100 KB and dumping them buries the actual problem.
+ * Throw a structured error when no API route answered: the server sends back
+ * HTML instead of the expected JSON envelope, or a 404 with the code
+ * `unknown_address` (older servers send their HTML 404 page). Skips reading an
+ * HTML body: Next.js 404 pages weigh ~100 KB and dumping them buries the
+ * actual problem.
  */
-function assertNotHtml(res: Response, resolvedUrl: string): void {
-  const contentType = res.headers.get('content-type') ?? '';
-  if (contentType.toLowerCase().startsWith('text/html')) {
-    throw new HtmlResponseError(resolvedUrl, res.status);
-  }
+async function assertApiRoute(res: Response, resolvedUrl: string): Promise<void> {
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (contentType.startsWith('text/html')) throw new HtmlResponseError(resolvedUrl, res.status);
+  if (res.status !== 404 || !contentType.includes('json')) return;
+  const body = (await res
+    .clone()
+    .json()
+    .catch(() => null)) as { code?: unknown } | null;
+  if (body?.code === 'unknown_address') throw new HtmlResponseError(resolvedUrl, 404);
 }
 
 /**
@@ -256,6 +264,10 @@ function namingUrl(url: string, err: unknown): unknown {
     : err;
 }
 
+/** What to do when the project a folder is linked to does not exist for the key in use. */
+export const LINKED_PROJECT_UNSEEN =
+  'This folder is linked to a project the sign-in in use cannot see: it may be a key of another organization, or the project was deleted. Sign in with a key of the organization the project is in (`eigenpal auth login`; an EIGENPAL_API_KEY that is set wins over it), or link the folder to another project with `eigenpal link <project> --force`.';
+
 /** Project scope and effective modules come from the same /v1/auth/check response. */
 type KeyAccess = { project: KeyProject | null; modules?: readonly string[] };
 const keyAccess = new Map<string, Promise<KeyAccess | null>>();
@@ -308,9 +320,9 @@ export class ApiClient {
     replaySafe = IDEMPOTENT_METHODS.has((init.method ?? 'GET').toUpperCase())
   ): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
-      const res = replayable
-        ? await fetchReconnecting(url, init, replaySafe)
-        : await fetchNamingUrl(url, init);
+      const res = await sayingWhenUnanswered(url, init.body, () =>
+        replayable ? fetchReconnecting(url, init, replaySafe) : fetchNamingUrl(url, init)
+      );
       noteServerVersion(this.baseUrl, res.headers);
       if (res.status !== 429 || !replayable || attempt >= this.retry.maxRetries) return res;
       const retryAfter = parseRetryAfterSeconds(res.headers.get('retry-after'));
@@ -427,13 +439,25 @@ export class ApiClient {
     };
   }
 
+  /** Whether a 404 says that the project this folder is linked to (not another one that was named) is not there. */
+  private missesLinkedProject(message: string, url: string): boolean {
+    const missing = /^Project (?:(\S+) )?not found/.exec(message);
+    if (!missing || !this.linkedProject) return false;
+    const linked = [this.linkedProject, this.project];
+    if (missing[1]) return linked.includes(missing[1]);
+    const { pathname, searchParams } = new URL(url);
+    const inPath = /\/v1\/projects\/([^/]+)/.exec(pathname)?.[1];
+    const asked = inPath ? decodeURIComponent(inPath) : searchParams.get('project');
+    return asked !== null && linked.includes(asked);
+  }
+
   private async handleResponse(res: Response, resolvedUrl: string): Promise<unknown> {
     if (res.status === 204) return null;
 
     // HTML on the wire == wrong port / API down. Detect before we ever try to
     // parse the body — a Next.js 404 page is ~100 KB and the parsed-as-JSON
     // failure that follows hides the real problem.
-    assertNotHtml(res, resolvedUrl);
+    await assertApiRoute(res, resolvedUrl);
 
     const contentType = res.headers.get('content-type') || '';
 
@@ -444,6 +468,12 @@ export class ApiClient {
       } catch {
         body = `HTTP ${res.status}`;
       }
+      if (
+        res.status === 404 &&
+        isRecord(body) &&
+        this.missesLinkedProject(String(body.message), resolvedUrl)
+      )
+        body = { ...body, hint: LINKED_PROJECT_UNSEEN };
       throw new ApiError(res.status, body, parseRetryAfterSeconds(res.headers.get('retry-after')));
     }
 
@@ -566,7 +596,7 @@ export class ApiClient {
     const res = await this.send(url, {
       headers: this.headers(),
     });
-    assertNotHtml(res, url);
+    await assertApiRoute(res, url);
     if (!res.ok) {
       // Keep the JSON error envelope (its `code`) when the server sent one.
       const text = await res.text().catch(() => '');
@@ -594,7 +624,7 @@ export class ApiClient {
     });
     // Throw before the caller reads the body — a 404 HTML page from the wrong
     // base URL would otherwise look like a corrupt SSE stream.
-    assertNotHtml(res, url);
+    await assertApiRoute(res, url);
     return res;
   }
 
@@ -611,7 +641,7 @@ export class ApiClient {
       headers: this.headers(),
       body: formData,
     });
-    assertNotHtml(res, url);
+    await assertApiRoute(res, url);
     return res;
   }
 }

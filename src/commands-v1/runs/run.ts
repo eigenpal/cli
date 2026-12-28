@@ -94,14 +94,14 @@ export const run = defineCommand({
   ],
   examples: [
     'eigenpal run invoice-extraction ./samples/inv-001.pdf',
-    'eigenpal run payment-review --input amount=7200',
+    'eigenpal run payment-review --input amount=7200 --input approved=true --input beneficiary="Example supplier"',
     'eigenpal run payment-review --input @case.json',
     'eigenpal run payment-review --example over-limit-eur',
     'eigenpal run invoice-extraction@feature/new-vendor ./samples/inv-001.pdf',
   ],
   result: [...RUN_RESULT, 'next[]'],
   exitCodes: {
-    0: 'succeeded, or stopped for a person (a review step): status waiting, waitingFor names the review, and the run carries on once it is done (next[0] opens the review, next[1] follows the run)',
+    0: 'succeeded, or stopped for a person (a review step): status waiting, waitingFor names the review, or says that this key cannot open it, and the run carries on once it is done (next opens the review when it can be opened, then follows the run)',
     1: "the run failed; every step's output: eigenpal runs get <run> --full",
     2: 'bad input: eigenpal automations get <automation>',
     3: 'still running: eigenpal runs get <run> --wait',

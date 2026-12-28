@@ -191,6 +191,8 @@ export const S3_PATH_GRAMMAR = {
             $evaluatorId: PATH_REST,
           },
           'input.json': PATH_LEAF,
+          // What an agent's evaluation run is graded against, kept when it starts; never listed or given to the agent.
+          'evaluation-expected.json': PATH_LEAF,
           'input-files.json': PATH_LEAF,
           'input-schema.json': PATH_LEAF,
           'output.json': PATH_LEAF,
@@ -202,6 +204,17 @@ export const S3_PATH_GRAMMAR = {
           'usage.json': PATH_LEAF,
           'human-review-continuations': {
             $taskId: PATH_LEAF,
+          },
+          // What one worker stored of an agent run while it had it, by the lease it had. The names above it are
+          // written only from the attempt the run's row names (`result_attempt`), so a worker that lost the run
+          // and still uploads something replaces nothing. Removed once the run has ended.
+          attempts: {
+            $attemptId: {
+              output: PATH_REST,
+              'output.json': PATH_LEAF,
+              'issues.md': PATH_LEAF,
+              'trace.jsonl': PATH_LEAF,
+            },
           },
           // Large span attributes (an LLM call's full prompt and answer) of the run's trace, one object per
           // attribute: the span row keeps a preview and `eigenpal.payloads` (span-payloads.ts). Deleted with
@@ -378,6 +391,9 @@ export const S3_PATH_GRAMMAR = {
               original: PATH_LEAF,
               revisions: {
                 $anonymizerRevision: {
+                  // One worker's analysis, by the lease it had; the row's `result_attempt` names the one
+                  // that counts. `analysis.json` above it is from before attempts had their own.
+                  attempts: { $attemptId: { 'analysis.json': PATH_LEAF } },
                   'analysis.json': PATH_LEAF,
                   // Optional render cache, only if profiling needs it.
                   rendered: PATH_LEAF,
@@ -394,7 +410,16 @@ export const S3_PATH_GRAMMAR = {
       runs: {
         $playgroundRunId: {
           original: PATH_LEAF,
-          // The PDF an Office file was converted to, so the layout boxes line up.
+          // One worker's results, by the lease it had; the row's `result_attempt` names the ones that
+          // count. The same names above it are from before attempts had their own.
+          attempts: {
+            $attemptId: {
+              // The PDF an Office file was converted to, so the layout boxes line up.
+              'rendered.pdf': PATH_LEAF,
+              'parsed.json': PATH_LEAF,
+              'extraction.json': PATH_LEAF,
+            },
+          },
           'rendered.pdf': PATH_LEAF,
           'parsed.json': PATH_LEAF,
           'extraction.json': PATH_LEAF,
@@ -587,25 +612,32 @@ export function s3FileArtifactName(fileId: string, filename: string): string {
 }
 
 /**
- * Deterministic URL-safe id for run step-artifact keys. Derived from the
- * stable scope-aware `stepExecutionId` (`executionId:stepName:scopeHash`) so
- * nested scopes do not collide and retries overwrite the same objects.
+ * A new URL-safe id for what a step stores: the scope-aware `stepExecutionId`
+ * (`executionId:stepName:scopeHash`) and, after a newline no step id holds, a part of its own. A try
+ * that was given up, or a worker that lost the run, may still be uploading when the next one stores the same
+ * step's artifacts: each writes its own objects, and the step's row names the ones that count.
  * Unpadded base64url — S3 segments reject `:`.
  */
-export function stepArtifactIdFromStepExecutionId(stepExecutionId: string): string {
+export function newStepArtifactId(stepExecutionId: string): string {
   const trimmed = stepExecutionId.trim();
   if (!trimmed) {
     throw new Error('stepExecutionId is required to build a step artifact id');
   }
-  return Buffer.from(trimmed, 'utf8').toString('base64url');
+  return Buffer.from(`${trimmed}\n${crypto.randomUUID()}`, 'utf8').toString('base64url');
 }
 
+/** The step an artifact id was made for. Ids from before each write had its own are the step's id alone. */
+export function stepExecutionIdOfArtifact(stepArtifactId: string): string {
+  return Buffer.from(stepArtifactId, 'base64url').toString('utf8').split('\n')[0]!;
+}
+
+/** New keys for one write of an extract step's sidecars ({@link newStepArtifactId}). */
 export function extractSidecarS3Suffixes(input: {
   automationId: string;
   runId: string;
   stepExecutionId: string;
 }): { lineageArtifactKey: string; parsedDocumentArtifactKey: string } {
-  const stepArtifactId = stepArtifactIdFromStepExecutionId(input.stepExecutionId);
+  const stepArtifactId = newStepArtifactId(input.stepExecutionId);
   const params = {
     automationId: input.automationId,
     runId: input.runId,
@@ -624,9 +656,9 @@ export function extractSidecarS3Suffixes(input: {
 }
 
 /**
- * Run-scoped key of the PDF a parse step rendered an office input to (Word,
- * PowerPoint, ...). Same step-artifact scope as the extract sidecars, so
- * retries overwrite it and run prefix deletion removes it.
+ * A new run-scoped key for the PDF a parse step rendered an office input to
+ * (Word, PowerPoint, ...). Same step-artifact scope as the extract sidecars,
+ * so run prefix deletion removes it.
  */
 export function renderedPdfS3Suffix(input: {
   automationId: string;
@@ -638,7 +670,7 @@ export function renderedPdfS3Suffix(input: {
     {
       automationId: input.automationId,
       runId: input.runId,
-      stepArtifactId: stepArtifactIdFromStepExecutionId(input.stepExecutionId),
+      stepArtifactId: newStepArtifactId(input.stepExecutionId),
     }
   );
 }
@@ -1063,25 +1095,35 @@ export function playgroundOriginalS3Path(runId: string): string {
   });
 }
 
+/** `attempt`: the run's `result_attempt`; null on a run from before attempts had their own keys. */
+function playgroundResultS3Path(
+  runId: string,
+  attempt: string | null,
+  file: 'rendered.pdf' | 'parsed.json' | 'extraction.json'
+): string {
+  return attempt === null
+    ? buildS3PathSuffix(`tools/playground/runs/:playgroundRunId/${file}`, {
+        playgroundRunId: runId,
+      })
+    : buildS3PathSuffix(`tools/playground/runs/:playgroundRunId/attempts/:attemptId/${file}`, {
+        playgroundRunId: runId,
+        attemptId: attempt,
+      });
+}
+
 /** Tenant-relative key of the PDF an Office upload was converted to while parsing. */
-export function playgroundRenderedS3Path(runId: string): string {
-  return buildS3PathSuffix('tools/playground/runs/:playgroundRunId/rendered.pdf', {
-    playgroundRunId: runId,
-  });
+export function playgroundRenderedS3Path(runId: string, attempt: string | null): string {
+  return playgroundResultS3Path(runId, attempt, 'rendered.pdf');
 }
 
 /** Tenant-relative key of a playground run's parse result (`PlaygroundParsedFile`). */
-export function playgroundParsedS3Path(runId: string): string {
-  return buildS3PathSuffix('tools/playground/runs/:playgroundRunId/parsed.json', {
-    playgroundRunId: runId,
-  });
+export function playgroundParsedS3Path(runId: string, attempt: string | null): string {
+  return playgroundResultS3Path(runId, attempt, 'parsed.json');
 }
 
 /** Tenant-relative key of a playground run's extraction result (`PlaygroundExtractionFile`). */
-export function playgroundExtractionS3Path(runId: string): string {
-  return buildS3PathSuffix('tools/playground/runs/:playgroundRunId/extraction.json', {
-    playgroundRunId: runId,
-  });
+export function playgroundExtractionS3Path(runId: string, attempt: string | null): string {
+  return playgroundResultS3Path(runId, attempt, 'extraction.json');
 }
 
 /** Tenant-relative key of a document's uploaded original. */
@@ -1108,20 +1150,30 @@ export function anonymizerRevisionS3Prefix(
   );
 }
 
-/** Tenant-relative key of one revision's `analysis.json` (`AnonymizerAnalysisFile`). */
+/**
+ * Tenant-relative key of one revision's `analysis.json` (`AnonymizerAnalysisFile`). `attempt`: the document's
+ * `result_attempt`; null on a document from before attempts had their own keys.
+ */
 export function anonymizerAnalysisS3Path(
   batchId: string,
   documentId: string,
-  revision: number
+  revision: number,
+  attempt: string | null
 ): string {
-  return buildS3PathSuffix(
-    'tools/anonymizer/batches/:anonymizerBatchId/documents/:anonymizerDocumentId/revisions/:anonymizerRevision/analysis.json',
-    {
-      anonymizerBatchId: batchId,
-      anonymizerDocumentId: documentId,
-      anonymizerRevision: anonymizerRevisionSegment(revision),
-    }
-  );
+  const params = {
+    anonymizerBatchId: batchId,
+    anonymizerDocumentId: documentId,
+    anonymizerRevision: anonymizerRevisionSegment(revision),
+  };
+  return attempt === null
+    ? buildS3PathSuffix(
+        'tools/anonymizer/batches/:anonymizerBatchId/documents/:anonymizerDocumentId/revisions/:anonymizerRevision/analysis.json',
+        params
+      )
+    : buildS3PathSuffix(
+        'tools/anonymizer/batches/:anonymizerBatchId/documents/:anonymizerDocumentId/revisions/:anonymizerRevision/attempts/:attemptId/analysis.json',
+        { ...params, attemptId: attempt }
+      );
 }
 
 /** Tenant-relative key of one revision's optional render cache. */

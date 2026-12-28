@@ -9,7 +9,7 @@ Runs of automations: list them, read one, follow its log, download its files, ca
 | `eigenpal runs logs <run>`                                     | Print the log of a run, as text (or JSON lines with --out).                                          |
 | `eigenpal runs download <run> [path...]`                       | Download the output files of a run (all of them without paths), or an input file by its input/ path. |
 | `eigenpal runs evidence <run>`                                 | Download lineage, a parsed document or a rendered PDF from a run.                                    |
-| `eigenpal runs cancel <run>`                                   | Cancel a queued, running or waiting run.                                                             |
+| `eigenpal runs cancel <run>`                                   | Cancel a queued, running or waiting run and the runs it started.                                     |
 | `eigenpal runs rerun <run>[@<version\|range\|live\|original>]` | Run the same input again, on what is live or another version.                                        |
 | `eigenpal runs compare <run> <other-run>`                      | Compare the outputs and steps of two runs.                                                           |
 
@@ -105,7 +105,7 @@ eigenpal runs get exec_8f2a --full
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),reason (the business reason code the fail step gave; null when it gave none),details (the data it gave beside it; may hold document data),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
+{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),reason (the business reason code the fail step gave; null when it gave none),details (the data it gave beside it; may hold document data),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started; attempts, when over 1, says how often the step was tried), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
 ```
 
 ### Exit codes
@@ -274,7 +274,7 @@ See also: `eigenpal runs get <run>`, `eigenpal verification submit <queue> <reco
 
 ## eigenpal runs cancel
 
-Cancel a queued, running or waiting run.
+Cancel a queued, running or waiting run and the runs it started.
 
 ```text
 eigenpal runs cancel <run>
@@ -310,11 +310,11 @@ JSON with `--json`, automatic when stdout is not a terminal:
 
 ### Exit codes
 
-| Code | Meaning                                     |
-| ---- | ------------------------------------------- |
-| 0    | cancelled (changed false when it had ended) |
-| 2    | needs --yes without a terminal              |
-| 5    | no such run: eigenpal runs list             |
+| Code | Meaning                                                                   |
+| ---- | ------------------------------------------------------------------------- |
+| 0    | cancelled (changed false when it had ended and nothing below it was open) |
+| 2    | needs --yes without a terminal                                            |
+| 5    | no such run: eigenpal runs list                                           |
 
 Asks for confirmation: without a terminal it needs `--yes`; `--dry-run` shows the plan and changes nothing.
 
@@ -355,7 +355,7 @@ eigenpal runs rerun exec_8f2a --no-wait
 JSON with `--json`, automatic when stdout is not a terminal:
 
 ```text
-{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),reason (the business reason code the fail step gave; null when it gave none),details (the data it gave beside it; may hold document data),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
+{ id, automation, kind, project, source, version (null when what ran has no release number: see commit), commit (the project commit that ran), trigger (what started it: api, cli, eval, workflow, ...), parentRunId (the run whose step started this one; null for a top-level run), status, waitingFor, startedAt, endedAt, queuedMs, buildMs, buildQueuedMs, reviewWaitMs (how long people held the run at a review), durationMs, stepsMs, input (null when the server does not send it; a file in it is {"$file": "input/<path>"}, stored with the run: eigenpal runs download <run> input/<path> saves it), output, error{code,statusCode (the status a fail step ended the run with, what $error.code is compared with),reason (the business reason code the fail step gave; null when it gave none),details (the data it gave beside it; may hold document data),message,step,model,provider,upstream}, steps[] (in workflow order: a block before its steps, loop items by index; childRunId names the run an invoke step started; attempts, when over 1, says how often the step was tried), files[], review{id,status,step,reviewer,decidedAt,reason,url} (the waiting review, else the last one decided; null if none), tags[], rerunOf (runs rerun: the run it reran; else null), url, next[] }
 ```
 
 ### Exit codes

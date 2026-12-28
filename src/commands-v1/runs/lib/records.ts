@@ -25,8 +25,10 @@ import {
 } from '../../../kernel';
 import { writeStdout } from '../../../kernel/output';
 import { ApiError, type ApiClient } from '../../../lib/client';
+import { readRunEvents } from '../../../lib/event-reader';
+import { assertOutputRead } from '../../../lib/experiment-compare';
 import { resolveLocalAutomation } from '../../../lib/local-automations';
-import { type RunEvent } from '../../../lib/run-events';
+import { triedTimes, type RunEvent } from '../../../lib/run-events';
 import { automationRowsByName, writeDownload } from '../../org/lib/common';
 import {
   finish,
@@ -183,7 +185,7 @@ async function list(ctx: HandlerContext): Promise<void> {
 }
 
 /** The name of a local automation of this clone (`finance/payment-review` or `payment-review`), or null. */
-async function localAutomationName(
+export async function localAutomationName(
   resolved: ResolvedContext,
   name: string
 ): Promise<string | null> {
@@ -343,16 +345,17 @@ export function logLines(event: RunEvent): string[] {
   const step = typeof meta.step === 'string' ? meta.step : '';
   const at = clock(event.timestamp);
   const ms = typeof meta.durationMs === 'number' ? ` ${Math.round(meta.durationMs)}ms` : '';
+  const tried = triedTimes(meta.attempt, ', ');
   // The run an invoke step started: `eigenpal runs logs <it>` shows what happened inside.
   const child = typeof meta.childRunId === 'string' ? ` (run ${meta.childRunId})` : '';
   switch (event.type) {
     case 'step.started':
       return [`${at} ▸ ${step}${meta.stepType ? ` (${String(meta.stepType)})` : ''}`];
     case 'step.success':
-      return [`${at} ✓ ${step}${ms}${child}`];
+      return [`${at} ✓ ${step}${ms}${tried}${child}`];
     case 'step.failure':
       return [
-        `${at} ✗ ${step}${ms}${child}`,
+        `${at} ✗ ${step}${ms}${tried}${child}`,
         ...(event.message ?? '')
           .split('\n')
           .filter(Boolean)
@@ -378,34 +381,6 @@ export function logLines(event: RunEvent): string[] {
   }
 }
 
-/** Read every event of a run since `since` (the server pages with `nextCursor`). */
-async function readEvents(
-  client: ApiClient,
-  id: string,
-  seen: Set<string>,
-  since: { at?: string }
-): Promise<RunEvent[]> {
-  const out: RunEvent[] = [];
-  let cursor = since.at;
-  for (let page = 0; page < 50; page++) {
-    const body = (await client.get(
-      `/v1/runs/${encodeURIComponent(id)}/events`,
-      cursor ? { cursor } : undefined
-    )) as { data?: RunEvent[]; nextCursor?: string | null };
-    for (const event of body.data ?? []) {
-      if (!event || typeof event.type !== 'string' || typeof event.timestamp !== 'string') continue;
-      const key = event.id ?? `${event.type}|${event.timestamp}|${event.message ?? ''}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(event);
-      if (!since.at || event.timestamp > since.at) since.at = event.timestamp;
-    }
-    if (typeof body.nextCursor !== 'string' || body.nextCursor === cursor) break;
-    cursor = body.nextCursor;
-  }
-  return out;
-}
-
 async function logs(ctx: HandlerContext): Promise<void> {
   const resolved = await resolveContext(ctx, { preferProject: true });
   const id = runArg(ctx);
@@ -427,24 +402,25 @@ async function logs(ctx: HandlerContext): Promise<void> {
       events: events.length,
     });
   }
-  const seen = new Set<string>();
-  const since: { at?: string } = {};
+  const events = readRunEvents(client, id);
   const lines: string[] = [];
   // Followed on a terminal or piped without --json: lines go out as they arrive.
   const stream = ctx.flags.follow === true && !(isJson() && ctx.global.json === true);
-  const take = (events: RunEvent[]) => {
-    const next = events.flatMap(logLines);
-    lines.push(...next);
-    if (stream && next.length) writeStdout(`${next.join('\n')}\n`);
+  const take = async (unseen: AsyncIterable<RunEvent>) => {
+    for await (const event of unseen) {
+      const next = logLines(event);
+      lines.push(...next);
+      if (stream && next.length) writeStdout(`${next.join('\n')}\n`);
+    }
   };
-  take(await readEvents(client, id, seen, since));
+  await take(events.all());
   let current = run;
   if (ctx.flags.follow === true) {
     const deadline = Date.now() + timeoutOf(ctx);
     while (!runSettled(current) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 2000));
       current = await getRun(client, id, 'steps');
-      take(await readEvents(client, id, seen, since));
+      await take(runSettled(current) ? events.all() : events.recent());
     }
   }
   if (stream) {
@@ -611,6 +587,19 @@ async function cancel(ctx: HandlerContext): Promise<void> {
   const client = resolved.client;
   const view = viewContext(resolved);
   const before = runView(await getRun(client, id), view);
+  // Cancelled before: a cancel that was interrupted can have left runs open below it, and asking again stops them.
+  if (before.status === 'cancelled') {
+    const summary = `Stop what is still open below cancelled run ${id}`;
+    if (!(await confirm(ctx, { summary, run: id }))) return;
+    const answer = (await client.post(`/v1/runs/${encodeURIComponent(id)}/cancel`, {})) as Obj;
+    const stopped = Number((answer.cancellation as Obj | undefined)?.stoppedRuns ?? 0);
+    if (stopped > 0)
+      return emitChange(before, {
+        changed: true,
+        message: `Run ${id} was already cancelled. Stopped ${stopped} ${stopped === 1 ? 'run' : 'runs'} below it that ${stopped === 1 ? 'was' : 'were'} still open.`,
+        url: String(before.url),
+      });
+  }
   if (FINAL_STATES.has(String(before.status))) {
     return emitChange(before, {
       changed: false,
@@ -754,6 +743,8 @@ async function compare(ctx: HandlerContext): Promise<void> {
     a = sa.output ?? null;
     b = sb.output ?? null;
   } else {
+    assertOutputRead(beforeId, before);
+    assertOutputRead(afterId, after);
     if (runState(before) !== runState(after))
       differences.push({ path: 'status', before: runState(before), after: runState(after) });
     const byName = (run: Obj) => new Map(stepRows(run).map((s) => [String(s.name), s]));

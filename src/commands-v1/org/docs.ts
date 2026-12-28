@@ -100,7 +100,7 @@ export const docsListCommand = defineCommand({
   lane: 'O',
   group: 'organization',
   summary: 'The documentation topics bundled with the CLI.',
-  args: [{ name: 'prefix', summary: 'Only topics under this prefix (cli, sdk, steps)' }],
+  args: [{ name: 'prefix', summary: 'Only topics under this prefix (cli, sdks, steps)' }],
   flags: [...LIST_FLAGS],
   examples: ['eigenpal docs list', 'eigenpal docs list cli', 'eigenpal docs list steps'],
   result: ['items[]{topic,title,description,source}', 'nextCursor'],
@@ -141,7 +141,7 @@ export const docsRead = defineCommand({
   args: [{ name: 'topic', summary: 'Topic, as `docs list` prints it', required: true }],
   examples: [
     'eigenpal docs read cli/run',
-    'eigenpal docs read sdk/workflow',
+    'eigenpal docs read sdks/automations',
     'eigenpal docs read cli/errors',
   ],
   result: ['topic', 'title', 'markdown'],

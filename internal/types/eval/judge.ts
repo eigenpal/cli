@@ -121,6 +121,11 @@ function judgeContent(
     : full;
 }
 
+/** The run input as a judge is shown it, up to `MAX_JUDGE_INPUT_CHARS`. */
+export function runInputText(inputJson: unknown): string {
+  return JSON.stringify(inputJson, null, 2) ?? '';
+}
+
 function buildJsonUserContent(
   actualJson: unknown,
   expectedJson: unknown | undefined,
@@ -128,7 +133,7 @@ function buildJsonUserContent(
 ): string {
   const sections: string[] = [];
   if (inputJson !== undefined && inputJson !== null) {
-    const json = JSON.stringify(inputJson, null, 2) ?? '';
+    const json = runInputText(inputJson);
     const shown =
       json.length > MAX_JUDGE_INPUT_CHARS
         ? `${json.slice(0, MAX_JUDGE_INPUT_CHARS)}\n… (the rest of the run input is left out: it is too long to show)`
@@ -200,7 +205,8 @@ export async function judgeScoreJson(params: JudgeJsonBaseParams): Promise<Judge
     typeof rawScore === 'number'
       ? rawScore
       : typeof rawScore === 'string'
-        ? parseFloat(rawScore)
+        ? // A judge that answers in a language with decimal commas may write 0,9.
+          parseFloat(rawScore.replace(',', '.'))
         : NaN;
 
   if (!Number.isFinite(score) || score < 0 || score > 1) {

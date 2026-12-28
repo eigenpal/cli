@@ -64,6 +64,8 @@ export type ProjectRemoteResult =
        * `git` in the Git steps after that (commit, origin, push).
        */
       stage?: 'api' | 'git';
+      /** The release rules refused the push: the same push is refused again. */
+      mayNotDeploy?: boolean;
       /** Signing in (again) is the fix: signed out, or the key was refused. */
       signIn?: boolean;
       /** The server refused the create (409) for a reason of its own, in `reason`. */
@@ -72,6 +74,8 @@ export type ProjectRemoteResult =
       rateLimited?: boolean;
       /** Seconds the server asked to wait (its `Retry-After`), with `rateLimited`. */
       retryAfterSeconds?: number;
+      /** Why plain `git push` in the folder cannot sign in, when setting that up failed too. */
+      gitSignInError?: string;
     };
 
 /** A project slug from an init name: lowercase letters, digits and single hyphens. */
@@ -159,19 +163,30 @@ async function findOrCreateProject(
 }
 
 /**
- * Why this server cannot host a new project on EigenPal Git (a single-tenant
- * install connects GitHub or GitLab instead), from `/v1/auth/check`; null when
- * it can, or when the server does not say (an older server answers the create
- * with a 409 that carries the same reason).
+ * Why `init` cannot make a project for this key, from `/v1/auth/check`; null when it can, or when
+ * the server does not say (an older one refuses the create or the push itself):
+ * - `no_git`: this server hosts no projects on EigenPal Git (a single-tenant install connects GitHub
+ *   or GitLab instead).
+ * - `may_not_deploy`: the release rules refuse the key's first push, which would go live, so the
+ *   project would stay empty.
  */
-export async function eigenpalGitUnavailable(config: CliConfig): Promise<string | null> {
+export async function initRefusal(
+  config: CliConfig
+): Promise<{ why: 'no_git'; reason: string } | { why: 'may_not_deploy' } | null> {
   if (!config.apiKey) return null;
   try {
     const check = (await new ApiClient(config).get('/v1/auth/check')) as {
       eigenpalGit?: { available?: boolean; message?: string | null };
+      deployRights?: { trackedBranch?: boolean; restricted?: boolean };
     };
-    if (check.eigenpalGit?.available !== false) return null;
-    return check.eigenpalGit.message || 'EigenPal Git is not available on this server.';
+    if (check.eigenpalGit?.available === false)
+      return {
+        why: 'no_git',
+        reason: check.eigenpalGit.message || 'EigenPal Git is not available on this server.',
+      };
+    // `restricted`: a rule takes it away. A role that may not create projects is told that instead.
+    const rights = check.deployRights;
+    return rights?.restricted && rights.trackedBranch === false ? { why: 'may_not_deploy' } : null;
   } catch {
     return null;
   }
@@ -263,12 +278,15 @@ export async function createProjectRemote(input: {
     };
   }
   const found = { project, createdProject: !existing };
-  const failed = (reason: string): ProjectRemoteResult => ({
+  let gitSignInError: string | undefined;
+  const failed = (reason: string, mayNotDeploy = false): ProjectRemoteResult => ({
     ok: false,
     attempted: true,
     reason,
+    mayNotDeploy,
     ...found,
     stage: 'git',
+    gitSignInError,
   });
   const gitAuth = gitBootstrapAuthEnv(config, {}, remoteUrl);
   // Continuing an existing project is safe only while its repository is
@@ -289,7 +307,9 @@ export async function createProjectRemote(input: {
   if (!origin && !git(root, ['remote', 'add', 'origin', remoteUrl]).ok)
     return failed('Setting the Git origin failed.');
   // Plain `git push` and `git pull` authenticate with the CLI from now on.
-  await configureSourceGitRepo({ gitRoot: root, config, remoteUrl }).catch(() => false);
+  await configureSourceGitRepo({ gitRoot: root, config, remoteUrl }).catch((error: unknown) => {
+    gitSignInError = error instanceof Error ? error.message : String(error);
+  });
   await writeProjectConnection(root, {
     version: 1,
     name,
@@ -315,6 +335,11 @@ export async function createProjectRemote(input: {
     ['push', '-q', '--no-verify', '-u', 'origin', 'HEAD:refs/heads/main'],
     gitAuth
   );
-  if (!push.ok) return failed(`git push failed: ${push.err.trim() || 'no output'}`);
+  if (!push.ok)
+    return failed(
+      `git push failed: ${push.err.trim() || 'no output'}`,
+      // EigenPal Git's reason for the ref (`git-server/src/refused-push.ts`).
+      push.err.includes('(release rules: not allowed)')
+    );
   return { ok: true, project, remoteUrl, createdProject: !existing };
 }

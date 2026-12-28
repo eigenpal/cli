@@ -3,6 +3,8 @@
  * (`eigenpal auth git-credential`, CLI_SPEC 2.3) for EigenPal Git remotes, and
  * Git LFS for the clone (CLI_SPEC 11.2).
  */
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { getProcessEnv } from '../../../env';
 import { CliError, warning } from '../../../kernel';
 import type { CliConfig } from '../../../lib/config';
@@ -13,10 +15,21 @@ import {
   sourceRepositoryFromRemoteUrl,
 } from '../../../lib/source-git';
 import { hideInternalBranches } from './internal-branches';
+import { onlyCheckBlock, withCheckBlock } from './setup';
 
 /** Whether a remote is a project repository on EigenPal Git (`.../projects/prj_<id>.git`). */
 export function isEigenpalGitRemote(remoteUrl: string | null | undefined): remoteUrl is string {
   return sourceRepositoryFromRemoteUrl(remoteUrl?.replace(/\/+$/, '')) !== null;
+}
+
+/**
+ * Take back the sign-in {@link configureGitSignIn} of an earlier CLI wrote for `remoteUrl`, an address that
+ * only looks like EigenPal Git: Git would go on sending the API key there.
+ */
+export function removeGitSignIn(gitRoot: string, remoteUrl: string): void {
+  const url = remoteUrl.replace(/\/+$/, '');
+  for (const key of [`credential.${url}.helper`, 'eigenpal.gitRemoteUrl', 'eigenpal.profile'])
+    git(gitRoot, ['config', '--local', '--unset-all', key]);
 }
 
 /**
@@ -74,6 +87,11 @@ export function gitLfsInstalled(): boolean {
   return git(undefined, ['lfs', 'version']).ok;
 }
 
+/** Whether Git itself is on this machine. */
+export function gitInstalled(): boolean {
+  return git(undefined, ['--version']).ok;
+}
+
 /** The command that installs Git LFS here. */
 export function gitLfsInstallCommand(platform = process.platform): string {
   if (platform === 'darwin') return 'brew install git-lfs';
@@ -84,11 +102,50 @@ export function gitLfsInstallCommand(platform = process.platform): string {
 /** `git_lfs_missing` with the install command for this platform. Nothing was done. */
 export function gitLfsMissing(what: string, platform = process.platform): CliError {
   const install = gitLfsInstallCommand(platform);
+  // `git lfs` fails without Git too: name the program that is missing.
+  if (!gitInstalled())
+    return new CliError('git_lfs_missing', `Git is not installed, so ${what}.`, {
+      hint: `Install Git (https://git-scm.com/downloads) and Git LFS (\`${install}\`), run \`git lfs install\`, then run the command again.`,
+      next: [],
+    });
   const other = platform === 'linux' ? ' (`sudo dnf install git-lfs` on Fedora)' : '';
   return new CliError('git_lfs_missing', `Git LFS is not installed, so ${what}.`, {
     hint: `Install it with \`${install}\`${other}, run \`git lfs install\`, then run the command again. Dataset files are stored with Git LFS.`,
     next: [install, 'git lfs install'],
   });
+}
+
+/**
+ * Git LFS refuses a pre-push hook that is not word for word its own, so also the one `eigenpal setup`
+ * wrote. Returns whether LFS is on after all: the hook runs it already, or our check was the only step
+ * and now stands before the LFS step. A hook with another step is left as it is.
+ */
+export function lfsBesideCheck(gitRoot: string, refusal: string): boolean {
+  // Another hook or a filter of the person's own is for them to settle.
+  if (!refusal.includes('Hook already exists: pre-push')) return false;
+  const hooks = gitText(gitRoot, ['rev-parse', '--git-path', 'hooks']);
+  const path = join(resolve(gitRoot, hooks ?? '.git/hooks'), 'pre-push');
+  if (!existsSync(path)) return false;
+  const before = readFileSync(path, 'utf8');
+  if (/^\s*git[ -]lfs pre-push\b/m.test(before)) return true;
+  const check = onlyCheckBlock(before);
+  if (!check) return false;
+  // Set aside, not deleted, so a refusal of LFS puts it back. Never over a file that is there already.
+  const aside = `${path}.eigenpal`;
+  if (existsSync(aside)) return false;
+  renameSync(path, aside);
+  try {
+    const install = git(gitRoot, ['lfs', 'install', '--local'], {
+      env: withoutGitAuth(getProcessEnv()),
+    });
+    if (install.ok && existsSync(path)) {
+      writeFileSync(path, withCheckBlock(readFileSync(path, 'utf8'), check));
+      rmSync(aside);
+    }
+    return install.ok;
+  } finally {
+    if (existsSync(aside)) renameSync(aside, path);
+  }
 }
 
 /**
@@ -105,7 +162,7 @@ export function enableGitLfs(
   // Installing writes the clone's LFS hooks and needs no sign-in: run it without the credentials,
   // so git keeps the hooks path (a call carrying credentials runs with hooks disabled).
   const install = git(gitRoot, ['lfs', 'install', '--local'], { env: withoutGitAuth(env) });
-  if (!install.ok) {
+  if (!install.ok && !lfsBesideCheck(gitRoot, install.stderr)) {
     if (!gitLfsInstalled()) throw gitLfsMissing('LFS was not turned on for this clone');
     throw new CliError(
       'git_failed',

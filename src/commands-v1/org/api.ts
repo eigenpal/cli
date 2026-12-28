@@ -25,7 +25,7 @@ export const api = defineCommand({
     { name: 'paginate', type: 'boolean', summary: 'Follow every page and print one array' },
   ],
   examples: [
-    'eigenpal api GET /v1/runs?limit=1',
+    "eigenpal api GET '/v1/runs?limit=1'",
     'eigenpal api GET /v1/runs --query state=failed --paginate',
     'eigenpal api POST /v1/runs/exec_8f2a/cancel --yes',
     'eigenpal api PATCH /v1/projects/finance-ops --data @patch.json --yes',

@@ -13,6 +13,13 @@
  */
 import { datasetExampleFileS3Path, lfsObjectS3Path, rootS3Path } from '../storage/s3-paths';
 import { folderExampleToStored, type DatasetExampleTree, type DatasetProblem } from './folder';
+import { mapInOrder } from './pool';
+
+/**
+ * Examples of a working copy written or removed at once. More than `DATASET_CONCURRENCY`, because most files are
+ * copied inside the object storage and the rest is already in memory. The caller's store keeps large files apart.
+ */
+const WRITE_CONCURRENCY = 16;
 
 /** The part of `@eigenpal/blob-adapter`'s `Storage` the sync uses. */
 export interface WorkingCopyStorage {
@@ -53,6 +60,17 @@ export interface WorkingCopyOrigin {
    * path is copied again. Absent on examples written before it existed: those are copied in full. */
   files?: Record<string, string>;
 }
+
+/**
+ * What an example records while its files are being replaced: from Git, at no hash. If the process is stopped on the
+ * way, the next sync writes it in full, or removes it when Git no longer has it. Without `files`: which ones are
+ * there is not known.
+ */
+export const unfinishedOrigin = (commit: string): WorkingCopyOrigin => ({
+  source: 'git',
+  commit,
+  hash: '',
+});
 
 export interface WorkingCopyResult {
   written: string[];
@@ -108,9 +126,12 @@ export async function writeWorkingCopy(input: {
   restore?: ReadonlySet<string>;
   /**
    * Examples the caller found to be there at their hash already, so it did not read them: they have no
-   * content in `examples`. When one is not there any more (another sync wrote it), this throws.
+   * content in `examples`. They are not read again: a caller whose sync can overlap with another one compares
+   * the hashes at the end. When one is not there any more, this throws.
    */
   kept?: ReadonlySet<string>;
+  /** Asked right before each example is written or removed. Throws when this sync must not write any more. */
+  beforeWrite?(): Promise<void>;
 }): Promise<WorkingCopyResult> {
   const { storage, tenantId, automationId, commit } = input;
   const prefix = datasetPrefix(tenantId, automationId);
@@ -119,12 +140,17 @@ export async function writeWorkingCopy(input: {
   for (const key of keys) {
     const rest = key.slice(key.indexOf(prefix) + prefix.length);
     const name = rest.split('/')[0];
-    if (name) keysOf.set(name, [...(keysOf.get(name) ?? []), key]);
+    if (!name) continue;
+    const list = keysOf.get(name);
+    if (list) list.push(key);
+    else keysOf.set(name, [key]);
   }
   const remove = (key: string) =>
     input.restore ? storage.delete(key) : storage.delete(key).catch(() => undefined);
+  const metadataKey = (name: string) =>
+    `${examplePrefix(tenantId, automationId, name)}${WORKING_COPY_METADATA}`;
   const metadataOf = async (name: string): Promise<Record<string, unknown> | null> => {
-    const key = `${examplePrefix(tenantId, automationId, name)}${WORKING_COPY_METADATA}`;
+    const key = metadataKey(name);
     if (!keysOf.get(name)?.includes(key)) return null;
     try {
       const text = (await storage.download(key)).toString('utf8');
@@ -145,47 +171,56 @@ export async function writeWorkingCopy(input: {
     bytes: 0,
   };
   const inGit = new Set(input.examples.map((e) => e.name));
-  for (const example of input.examples) {
-    for (const f of example.files) {
-      result.files++;
-      result.bytes += f.size;
+  /** Whether the example was written, kept as it is, or left out with these problems. */
+  const writeOne = async (
+    example: DatasetExampleTree
+  ): Promise<'written' | 'unchanged' | DatasetProblem[]> => {
+    if (input.kept?.has(example.name)) {
+      if (!keysOf.get(example.name)?.includes(metadataKey(example.name)))
+        throw new Error(`The example ${example.name} was changed by another sync.`);
+      return 'unchanged';
     }
     const before = await metadataOf(example.name);
     // An example the sync does not own (imported by the CLI, from a release) is never overwritten by Git.
-    if (before && !workingCopyOrigin(before) && (before.eigenpalSuite || before.release)) {
-      result.problems.push({
-        code: 'dataset_example_name_invalid',
-        example: example.name,
-        message: `The name ${example.name} is taken by an example that does not come from Git.`,
-        severity: 'warning',
-      });
-      continue;
-    }
-    if (!input.restore && workingCopyOrigin(before)?.hash === example.hash) {
-      result.unchanged++;
-      continue;
-    }
-    if (input.kept?.has(example.name))
-      throw new Error(`The example ${example.name} was changed by another sync.`);
+    if (before && !workingCopyOrigin(before) && (before.eigenpalSuite || before.release))
+      return [
+        {
+          code: 'dataset_example_name_invalid',
+          example: example.name,
+          message: `The name ${example.name} is taken by an example that does not come from Git.`,
+          severity: 'warning',
+        },
+      ];
+    if (!input.restore && workingCopyOrigin(before)?.hash === example.hash) return 'unchanged';
     const missing = [];
     for (const f of example.files) if (!(await input.hasObject(f.oid, f.size))) missing.push(f);
     if (missing.length) {
-      for (const f of missing)
-        result.problems.push({
-          code: 'dataset_file_missing',
-          example: example.name,
-          path: `${example.name}/${f.role}/${f.path}`,
-          message: `${f.role}/${f.path} is an LFS pointer whose object is not in the repository's LFS storage.`,
-          severity: 'error',
-        });
-      if (input.restore) for (const key of keysOf.get(example.name) ?? []) await remove(key);
-      continue;
+      // Also when an earlier sync stopped half way: what is there is a mix of two versions.
+      if (input.restore || workingCopyOrigin(before)?.hash === '') {
+        // Or a newer sync is writing it right now.
+        await input.beforeWrite?.();
+        for (const key of keysOf.get(example.name) ?? []) await remove(key);
+      }
+      return missing.map((f) => ({
+        code: 'dataset_file_missing',
+        example: example.name,
+        path: `${example.name}/${f.role}/${f.path}`,
+        message: `${f.role}/${f.path} is an LFS pointer whose object is not in the repository's LFS storage.`,
+        severity: 'error',
+      }));
     }
     const stored = folderExampleToStored(example);
     const base = examplePrefix(tenantId, automationId, example.name);
+    await input.beforeWrite?.();
+    // Before its first file changes: a hash is recorded only while the files are the ones it stands for.
+    await storage.upload(
+      metadataKey(example.name),
+      json({ ...before, origin: unfinishedOrigin(commit) }),
+      'application/json'
+    );
     // Listed again: another sync may have written files of it since the first listing.
     const present = storage.list ? await storage.list(base) : [];
-    const keep = new Set<string>();
+    const keep = new Set([metadataKey(example.name)]);
     // A repair copies every file again: the failed edit may have replaced any of them.
     const recordedOids = input.restore ? {} : (workingCopyOrigin(before)?.files ?? {});
     const fileOids: Record<string, string> = {};
@@ -211,6 +246,8 @@ export async function writeWorkingCopy(input: {
     await write('input.json', stored.input ?? {});
     if (stored.expected !== undefined && stored.expected !== null)
       await write('expected.json', stored.expected);
+    // The rest of an older version goes before the hash is recorded.
+    for (const key of present) if (!keep.has(key)) await remove(key);
     const latestRunId = before?.latestRunId;
     await write(WORKING_COPY_METADATA, {
       ...(stored.meta ?? {}),
@@ -222,22 +259,34 @@ export async function writeWorkingCopy(input: {
         files: fileOids,
       } satisfies WorkingCopyOrigin,
     });
-    for (const key of present) if (!keep.has(key)) await remove(key);
-    result.written.push(example.name);
-  }
+    return 'written';
+  };
+  const outcomes = await mapInOrder(input.examples, WRITE_CONCURRENCY, writeOne);
+  input.examples.forEach((example, i) => {
+    for (const f of example.files) {
+      result.files++;
+      result.bytes += f.size;
+    }
+    const outcome = outcomes[i]!;
+    if (outcome === 'written') result.written.push(example.name);
+    else if (outcome === 'unchanged') result.unchanged++;
+    else result.problems.push(...outcome);
+  });
   // Examples that came from Git and are gone from it.
-  for (const [name, list] of keysOf) {
-    if (inGit.has(name)) continue;
-    if (input.restore && !input.restore.has(name)) continue;
+  const gone = [...keysOf].filter(
+    ([name]) => !inGit.has(name) && (!input.restore || input.restore.has(name))
+  );
+  await mapInOrder(gone, WRITE_CONCURRENCY, async ([name, list]) => {
     const metadata = await metadataOf(name);
     if (
       input.restore
         ? metadata?.eigenpalSuite || metadata?.release || metadata?.setAside
         : !workingCopyOrigin(metadata)
     )
-      continue;
+      return;
+    await input.beforeWrite?.();
     for (const key of list) await remove(key);
     result.removed.push(name);
-  }
+  });
   return result;
 }

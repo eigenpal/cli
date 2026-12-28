@@ -4,14 +4,23 @@ import { CompiledAgentSnapshotSchema, type CompiledAgentSnapshot } from './agent
 import {
   DottedPackageNameSchema,
   SOURCE_COMMIT_SHA_PATTERN,
+  SOURCE_PACKAGE_SEGMENT_PATTERN,
   SourcePackagePathSchema,
   SourceVersionRefSchema,
   dottedPackageNameToPath,
 } from './grammar';
 
+/** An agent's folder in its project, such as `finance/triage`. Its last segment is the agent's name. */
+export const AgentFolderSchema = z
+  .string()
+  .refine((folder) =>
+    folder.split('/').every((segment) => SOURCE_PACKAGE_SEGMENT_PATTERN.test(segment))
+  );
+
 export const SourceLockPackageSchema: z.ZodType<SourceLockPackage> = z.lazy(() =>
   z.object({
     packagePath: SourcePackagePathSchema,
+    folder: AgentFolderSchema.optional(),
     requestedRef: SourceVersionRefSchema,
     resolvedRef: z.string().min(1),
     resolvedTag: z.string().min(1).optional(),
@@ -24,7 +33,10 @@ export const SourceLockPackageSchema: z.ZodType<SourceLockPackage> = z.lazy(() =
 );
 
 export type SourceLockPackage = {
+  /** The identity: an agent is `agents/<name>` here wherever its folder is. */
   packagePath: z.infer<typeof SourcePackagePathSchema>;
+  /** The agent's folder, when it is not `packagePath`. */
+  folder?: string;
   requestedRef: z.infer<typeof SourceVersionRefSchema>;
   resolvedRef: string;
   resolvedTag?: string;
@@ -33,6 +45,10 @@ export type SourceLockPackage = {
   compiledAgent?: CompiledAgentSnapshot;
   maxTurns?: number;
 };
+
+/** Where a locked agent is in its project's source. */
+export const agentFolderOf = (root: Pick<SourceLockPackage, 'packagePath' | 'folder'>): string =>
+  root.folder ?? root.packagePath;
 
 export const SourceLockfileSchema = z.object({
   lockfileVersion: z.literal(1),

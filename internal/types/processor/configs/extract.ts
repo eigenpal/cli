@@ -71,7 +71,7 @@ export const ExtractConfigSchema = z.object({
     .int()
     .optional()
     .describe(
-      'Max input tokens. Truncates input text and logs a warning when exceeded. Omit for no limit.'
+      'Max input tokens. A longer text is cut at this limit, and the step keeps a warning that says how much of it the model read. Omit for no limit.'
     ),
   // --- Grounding (on by default) ---
   grounded: z

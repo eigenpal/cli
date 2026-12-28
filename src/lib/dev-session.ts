@@ -29,6 +29,7 @@ import type { CliConfig } from './config';
 import { draftLabel, uploadWorkflowDraft } from './dev-draft';
 import {
   agentDetails,
+  AgentNotRunnableError,
   ensureAgentDraftRunnable,
   localAgentsInvoked,
   localDetails,
@@ -314,11 +315,17 @@ export class DevSession {
             this.agentDraft,
             workflowDirs
           );
-          for (const agent of agents)
-            this.agentIds.set(
-              agent.name,
-              await ensureAgentDraftRunnable(this.deps.client, agent.name, draft)
-            );
+          for (const agent of agents) {
+            // Its id stays the same, and asking again can wait for a server build.
+            if (this.agentIds.has(agent.name)) continue;
+            try {
+              const id = await ensureAgentDraftRunnable(this.deps.client, agent.name, draft);
+              this.agentIds.set(agent.name, id);
+            } catch (err) {
+              if (!(err instanceof AgentNotRunnableError)) throw err;
+              this.agentErrors.set(agent.name, err.message);
+            }
+          }
           this.agentError = null;
           if (!draft.reused) {
             uploaded.push(`agents at ${draft.commit.slice(0, 12)}`);

@@ -161,6 +161,19 @@ describe('dataset checks (eigenpal check)', () => {
     for (const d of found) expect(typeof d.hint).toBe('string');
   });
 
+  test('says that Git LFS is missing also for a dataset of 10,000 files', async () => {
+    const { root, automation } = project();
+    writeFileSync(join(root, automation.dir, 'dataset/.gitattributes'), ATTRIBUTES);
+    // Together longer than what one command line holds.
+    const files = Array.from(
+      { length: 10_000 },
+      (_, n) => [`input/document/${'scan-'.repeat(32)}${n}.pdf`, 'x'] as const
+    );
+    example(root, 'good', { 'input.json': '{"amount":1}\n', ...Object.fromEntries(files) });
+    const codes = (await check(root, automation, false)).map((found) => found.code);
+    expect(codes).toContain('git_lfs_missing');
+  }, 60_000);
+
   test('a field only a judge grades (judgedOnly) may be left out of expected.json, but not given wrong', async () => {
     const { root, automation } = project({ git: false });
     example(root, 'good', {
@@ -270,6 +283,32 @@ describe('dataset checks (eigenpal check)', () => {
     expect(missingQuote).toContain('issues[].quote: field is required');
     expect(missingQuote).toContain("judgedOnly: ['issues[].quote']");
     expect(missingQuote).not.toContain("'issues.quote'");
+  });
+
+  test('examples without expected.json are named when an exactDiff compares them', async () => {
+    const { root, automation } = project({ git: false });
+    for (const name of ['r-01', 'r-02', 'r-03'])
+      example(root, name, {
+        'input.json': '{"amount":1}\n',
+        ...(name === 'r-02' ? { 'expected.json': '{"route":"accept"}\n' } : {}),
+      });
+    const run = async (kind: string) =>
+      (
+        await checkDataset({
+          root,
+          automation,
+          examples: ['r-01', 'r-02', 'r-03'],
+          inputSchema: INPUT_SCHEMA,
+          outputSchema: { type: 'object', properties: { route: { type: 'string' } } },
+          evaluation: { evaluators: { fields: { kind } }, pass: { kind: 'callback' } },
+          lfsReady: true,
+        })
+      ).map((d) => `${d.severity} ${d.code}: ${d.message}`);
+    expect(await run('exact_diff')).toEqual([
+      'warning dataset_expected_missing: 2 examples have no expected.json (r-01, r-03): the exactDiff of payment-review has nothing to compare, so no eval can score them.',
+    ]);
+    // A judge can grade an output without an expected one.
+    expect(await run('llm_judge')).toEqual([]);
   });
 
   // Dogfood, 4 Dec (c-haiku, b-sonnet): the warning repeated for every example (8 times per field), and it
