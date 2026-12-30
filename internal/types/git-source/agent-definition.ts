@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ExactDiffConfigSchema } from '../eval/evaluator-config';
+import { ExactDiffConfigSchema } from '../eval/exact-diff-config';
 import { AgentPackageManifestSchema } from './manifests';
 import { INSTRUCTIONS_MAX_CHARS } from './project-files';
 import { AgentResourcesSchema } from './resources';

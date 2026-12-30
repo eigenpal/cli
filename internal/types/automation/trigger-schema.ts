@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseCron } from './cron';
 
 /**
  * How an automation starts, as a manifest holds it: one shape for agents and workflows, with `manual` and
@@ -29,10 +30,29 @@ export const EmailTriggerSchema = z.strictObject({
   inputMapping: InputMappingSchema.optional(),
 });
 export type EmailTrigger = z.infer<typeof EmailTriggerSchema>;
+export const CronTriggerSchema = z.strictObject({
+  /** Five-field cron strings, in UTC. A time that several of them name starts one run. */
+  schedule: z
+    .array(
+      z.string().superRefine((schedule, context) => {
+        try {
+          parseCron(schedule);
+        } catch (error) {
+          context.addIssue({ code: 'custom', message: (error as Error).message });
+        }
+      })
+    )
+    .min(1)
+    .max(10),
+  /** false keeps the schedule and starts nothing. */
+  enabled: z.boolean(),
+});
+export type CronTrigger = z.infer<typeof CronTriggerSchema>;
 export const AutomationTriggersSchema = z.strictObject({
   manual: z.boolean(),
   api: z.boolean(),
   email: EmailTriggerSchema.optional(),
   webhook: z.record(z.string(), z.unknown()).optional(),
+  cron: CronTriggerSchema.optional(),
 });
 export type AutomationTriggers = z.infer<typeof AutomationTriggersSchema>;

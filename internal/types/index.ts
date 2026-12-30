@@ -678,6 +678,8 @@ export * from './eval';
 export * from './git-source';
 
 // Automation runtime trigger projection
+export { parseCron } from './automation/cron';
+export { lastCronTime, nextCronTime } from './automation/cron-times';
 export * from './automation/trigger-schema';
 export * from './automation/triggers';
 

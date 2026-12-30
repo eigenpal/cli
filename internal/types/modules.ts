@@ -409,6 +409,23 @@ export function moduleDisabledError(
   };
 }
 
+/** What a run needs from a module, in the words of the person who starts it. */
+const RUN_NEEDS: Partial<Record<TenantModule, string>> = {
+  verification: 'a review by a person',
+  parse: 'document parsing',
+  extract: 'data extraction',
+};
+
+/** Why a run cannot start: the person who starts it knows the automation, not the installation's modules. */
+export function runModuleOffMessage(
+  module: TenantModule,
+  scope: 'deployment' | 'organization'
+): string {
+  const { label } = MODULES[module];
+  const where = scope === 'deployment' ? 'on this EigenPal deployment' : 'for this organization';
+  return `This automation needs ${RUN_NEEDS[module] ?? label.toLowerCase()}, but the ${label} module is off ${where}. Ask an administrator to turn it on.`;
+}
+
 export interface ModuleDisabledBody {
   code: ModuleDisabledCode;
   message: string;

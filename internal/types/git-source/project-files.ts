@@ -9,7 +9,6 @@
  * The build stores every imported file with the build, keyed by path ({@link StoredProjectFiles}); a run
  * reads it by path from its own build.
  */
-import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
 
@@ -163,23 +162,3 @@ export const StoredProjectFilesSchema = z.strictObject({
 });
 export type StoredProjectFiles = z.infer<typeof StoredProjectFilesSchema>;
 export type StoredProjectFile = StoredProjectFiles['files'][number];
-
-/** The SHA-256 of bytes, hex. */
-export function sha256Hex(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
-/**
- * The digest of a set of imported project files (`path` and content SHA-256, sorted by path), or undefined
- * for none. A workflow definition carries it (`filesDigest`): a version is written only when the definition
- * changes, so a commit that changes only a .docx or .md must change the definitions that import it.
- */
-export function projectFilesDigest(
-  files: ReadonlyArray<{ path: string; sha256: string }>
-): string | undefined {
-  if (!files.length) return undefined;
-  const hash = createHash('sha256');
-  for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)))
-    hash.update(`${file.path}\0${file.sha256}\n`);
-  return hash.digest('hex');
-}

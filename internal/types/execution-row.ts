@@ -50,15 +50,16 @@ export type RunState = (typeof RUN_STATES)[number];
 
 /**
  * How a run was started: the one list the platform writes on a run, the API
- * (`trigger.type`), webhooks and the docs use. There is no schedule trigger.
+ * (`trigger.type`), webhooks and the docs use. `cron`: its schedule.
+ * `workflow`: a step of another run (an agent or a sub-workflow it invoked).
  */
-/** What started a run. `workflow`: a step of another run (an agent or a sub-workflow it invoked). */
 export const RUN_TRIGGER_TYPES = [
   'api',
   'cli',
   'manual',
   'webhook',
   'email',
+  'cron',
   'eval',
   'workflow',
 ] as const;
@@ -171,6 +172,8 @@ export interface InternalExecutionFailure {
   userMessage: string;
   operatorMessage: string;
   rawMessage?: string;
+  /** The whole error for the person who reads the run: every message with its stack and output, secrets masked. */
+  trace?: string;
   occurredAt: string;
   metadata?: Record<string, unknown>;
   /** Authored input location and run id only; never document text or storage URLs. */
@@ -188,6 +191,7 @@ export type PublicExecutionFailure = Pick<
   | 'reason'
   | 'step'
   | 'userMessage'
+  | 'trace'
   | 'occurredAt'
   | 'diagnostic'
 >;
@@ -234,6 +238,7 @@ export function publicExecutionFailure(
     ...(failure.statusCode !== undefined ? { statusCode: failure.statusCode } : {}),
     ...(failure.reason ? { reason: failure.reason } : {}),
     ...(failure.step ? { step: failure.step } : {}),
+    ...(failure.trace ? { trace: failure.trace } : {}),
     occurredAt,
     ...(failure.diagnostic ? { diagnostic: failure.diagnostic } : {}),
   };

@@ -65,6 +65,7 @@ export const TriggerTypeValue = {
   API: 'api',
   WEBHOOK: 'webhook',
   EMAIL: 'email',
+  CRON: 'cron',
   EVAL: 'eval',
   CLI: 'cli',
 } as const satisfies Record<string, RunTriggerKind>;

@@ -575,7 +575,9 @@ export const HumanReviewTaskSummarySchema = z
         trigger: z
           .string()
           .nullable()
-          .describe('How the run started (`api`, `cli`, `manual`, `email`, `webhook`, ...).'),
+          .describe(
+            'How the run started (`api`, `cli`, `manual`, `email`, `webhook`, `cron`, ...).'
+          ),
         startedAt: z.string().describe('When the run was started.'),
       })
       .nullable()
@@ -1278,7 +1280,7 @@ function sameRuntimeScalarType(
 /** The texts in `value` that hold a masked secret, `[secret:NAME]`. */
 function maskedTexts(value: unknown): string[] {
   if (typeof value === 'string')
-    return /\[secret:[A-Z][A-Z0-9_]*(:json)?\]/.test(value) ? [value] : [];
+    return /\[secret:[A-Z][A-Z0-9_]*(:trimmed)?(:json)*\]/.test(value) ? [value] : [];
   if (!value || typeof value !== 'object') return [];
   return Object.values(value).flatMap(maskedTexts);
 }

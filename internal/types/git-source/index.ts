@@ -107,8 +107,6 @@ export {
   isSkillEntry,
   joinInstructions,
   projectFileReferenceOf,
-  projectFilesDigest,
-  sha256Hex,
 } from './project-files';
 export type {
   InstructionsPart,
@@ -117,6 +115,7 @@ export type {
   StoredProjectFile,
   StoredProjectFiles,
 } from './project-files';
+export { projectFilesDigest, sha256Hex } from './project-files-digest';
 
 export {
   DEFINITION_ASSET_EXTENSION,
@@ -141,10 +140,14 @@ export type { CapturedSourceFile } from './definition-imports';
 export {
   AUTOMATION_KINDS,
   AUTOMATION_KIND_NAMES,
-  AUTOMATION_NAME_PATTERN,
   DOCUMENT_ENTRIES,
-  LEGACY_SOURCE_DIR,
   QUEUE_ENTRY,
+  type AutomationKind,
+} from './automation-kinds';
+
+export {
+  AUTOMATION_NAME_PATTERN,
+  LEGACY_SOURCE_DIR,
   ROOT_CONFIG_FILE,
   ROOT_CONFIG_TEMPLATE,
   automationFolder,
@@ -156,7 +159,6 @@ export {
   isDefinitionSource,
   parseRootConfig,
   queueOfEntry,
-  type AutomationKind,
   type DiscoverOptions,
   type DiscoveredAutomation,
   type DiscoveredQueue,

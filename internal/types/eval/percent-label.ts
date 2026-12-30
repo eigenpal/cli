@@ -6,7 +6,8 @@
 export function percentLabel(fraction: number): string {
   const pct = fraction * 100;
   const whole = Math.round(pct);
-  if (whole >= 100 && fraction < 1) return `${(Math.floor(pct * 10) / 10).toFixed(1)}%`;
+  // A weighted mean of ones can add up to 0.9999999999999999.
+  if (whole >= 100 && fraction < 1 - 1e-9) return `${(Math.floor(pct * 10) / 10).toFixed(1)}%`;
   if (whole <= 0 && fraction > 0) return `${(Math.ceil(pct * 10) / 10).toFixed(1)}%`;
   return `${whole}%`;
 }

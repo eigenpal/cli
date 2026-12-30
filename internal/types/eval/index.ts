@@ -1,10 +1,12 @@
 export * from './compare-output';
 export * from './dataset-archive';
 export * from './evaluator-config';
+export * from './exact-diff-config';
 export * from './expected-error';
 export * from './experiment-compare';
 export { fieldOf, type ComparedField, type ComparedFieldSummary } from './experiment-field-changes';
 export * from './judge';
+export { DEFAULT_PASS_THRESHOLD, resolveWorkflowPassThreshold } from './pass-threshold';
 export * from './percent-label';
 export * from './score-function';
 export * from './suite-results';

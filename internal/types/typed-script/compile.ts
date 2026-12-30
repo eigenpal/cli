@@ -19,6 +19,7 @@ import type {
   File,
   FunctionDeclaration,
   Identifier,
+  Node,
   Statement,
   TSType,
   TSTypeAliasDeclaration,
@@ -209,10 +210,10 @@ export function compileTypedScript(opts: CompileOptions): CompileSuccess | Compi
     });
   }
 
-  // ---- Reject async/import/require inside the body via lightweight source scan ----
+  // ---- Reject async/import/require inside the body ----
   // The QuickJS sandbox can't honor these and the user gets a confusing
   // runtime error otherwise. Sucrase doesn't validate this, so do it here.
-  const bodyIssue = scanBodyForUnsupported(opts.source);
+  const bodyIssue = readCode(ast.program).unsupported;
   if (bodyIssue) {
     return failWith({
       kind: 'unsupported-feature',
@@ -249,13 +250,8 @@ export function compileTypedScript(opts: CompileOptions): CompileSuccess | Compi
   // ---- Body must `return` or `throw` ----
   // A function with a non-void return annotation that never returns is a
   // mistake (the step's output would be `undefined` and fail the runtime
-  // schema check). Cheap token scan over the function's `{ ... }` block
-  // with comments/strings stripped so a `return` inside a comment doesn't
-  // count.
-  const bodyStart = fn.body.start ?? 0;
-  const bodyEnd = fn.body.end ?? opts.source.length;
-  const bodyText = stripCommentsAndStrings(opts.source.slice(bodyStart, bodyEnd));
-  if (!/\b(return|throw)\b/.test(bodyText)) {
+  // schema check).
+  if (!readCode(fn.body).returnsOrThrows) {
     return failWith({
       kind: 'wrong-shape',
       message:
@@ -391,32 +387,53 @@ function describeTsType(t: TSType): string {
   }
 }
 
-/** Lightweight regex scan for sandbox-incompatible patterns inside the
- *  function body. Babel could detect these via AST walk too, but a regex
- *  pass is faster and the false-positive surface is tiny (these are
- *  identifiers we don't expect anyone to use as variables). */
-function scanBodyForUnsupported(source: string): string | null {
-  // Strip line + block comments + string literals before scanning so we
-  // don't false-positive on text inside them.
-  const cleaned = stripCommentsAndStrings(source);
-  if (/\bawait\b/.test(cleaned)) return '`await` is not supported in the sandbox.';
-  if (/\bimport\s*\(/.test(cleaned)) return 'Dynamic `import()` is not supported in the sandbox.';
-  if (/\brequire\s*\(/.test(cleaned)) return '`require()` is not supported in the sandbox.';
-  return null;
+/** What the body does, read from the parsed code, so text, comments and patterns never count as code. */
+interface CodeUse {
+  /** The first construct the sandbox cannot run, as a message. */
+  unsupported: string | null;
+  /** The code has a `return` or a `throw`. */
+  returnsOrThrows: boolean;
 }
 
-function stripCommentsAndStrings(s: string): string {
-  // Remove block comments
-  let out = s.replace(/\/\*[\s\S]*?\*\//g, '');
-  // Remove line comments
-  out = out.replace(/\/\/[^\n]*/g, '');
-  // Remove single-quoted strings
-  out = out.replace(/'(\\.|[^'\\])*'/g, "''");
-  // Remove double-quoted strings
-  out = out.replace(/"(\\.|[^"\\])*"/g, '""');
-  // Remove template literals (naïve; doesn't handle nested ${`...`} but
-  // good enough; we only care about `await`/`import(`/`require(` keywords
-  // outside strings, which is conservative).
-  out = out.replace(/`(\\.|[^`\\])*`/g, '``');
-  return out;
+function readCode(root: Node): CodeUse {
+  const use: CodeUse = { unsupported: null, returnsOrThrows: false };
+  const pending: unknown[] = [root];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (Array.isArray(value)) {
+      for (const item of value) pending.push(item);
+      continue;
+    }
+    if (!isNode(value)) continue;
+    if (value.type === 'ReturnStatement' || value.type === 'ThrowStatement') {
+      use.returnsOrThrows = true;
+    }
+    use.unsupported ??= unsupportedInSandbox(value);
+    for (const [key, child] of Object.entries(value)) {
+      if (!key.endsWith('Comments')) pending.push(child);
+    }
+  }
+  return use;
 }
+
+function isNode(value: unknown): value is Node {
+  return typeof (value as { type?: unknown } | null | undefined)?.type === 'string';
+}
+
+function unsupportedInSandbox(node: Node): string | null {
+  if (
+    node.type === 'AwaitExpression' ||
+    (node.type === 'ForOfStatement' && node.await) ||
+    (node.type === 'VariableDeclaration' && node.kind === 'await using')
+  ) {
+    return '`await` is not supported in the sandbox.';
+  }
+  if (node.type === 'ImportExpression') return DYNAMIC_IMPORT;
+  if (node.type !== 'CallExpression') return null;
+  if (node.callee.type === 'Import') return DYNAMIC_IMPORT;
+  return node.callee.type === 'Identifier' && node.callee.name === 'require'
+    ? '`require()` is not supported in the sandbox.'
+    : null;
+}
+
+const DYNAMIC_IMPORT = 'Dynamic `import()` is not supported in the sandbox.';

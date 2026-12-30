@@ -9,6 +9,7 @@
  * schema.
  */
 import type {
+  TSLiteralType,
   TSPropertySignature,
   TSType,
   TSTypeAliasDeclaration,
@@ -123,20 +124,10 @@ export function convertTsTypeToJsonSchema(node: TSType, ctx: ConvertContext): Js
 
     case 'TSUnionType': {
       // Special-case literal-union of primitives → enum (cleaner JSON Schema).
-      const allLiterals = node.types.every(
-        (t) =>
-          t.type === 'TSLiteralType' &&
-          (t.literal.type === 'StringLiteral' ||
-            t.literal.type === 'NumericLiteral' ||
-            t.literal.type === 'BooleanLiteral')
+      const values = node.types.map((t) =>
+        t.type === 'TSLiteralType' ? literalValue(t) : undefined
       );
-      if (allLiterals) {
-        const values = node.types.map((t) => {
-          const lit = (t as { literal: { value: unknown } }).literal;
-          return lit.value;
-        });
-        return { enum: values };
-      }
+      if (values.every((value) => value !== undefined)) return { enum: [...new Set(values)] };
       return { anyOf: node.types.map((t) => convertTsTypeToJsonSchema(t, ctx)) };
     }
 
@@ -144,12 +135,10 @@ export function convertTsTypeToJsonSchema(node: TSType, ctx: ConvertContext): Js
       return { allOf: node.types.map((t) => convertTsTypeToJsonSchema(t, ctx)) };
 
     case 'TSLiteralType': {
-      const lit = node.literal;
-      if (lit.type === 'StringLiteral') return { const: lit.value };
-      if (lit.type === 'NumericLiteral') return { const: lit.value };
-      if (lit.type === 'BooleanLiteral') return { const: lit.value };
+      const value = literalValue(node);
+      if (value !== undefined) return { const: value };
       ctx.issues.push({
-        message: `unsupported literal type \`${lit.type}\`; degraded to \`unknown\``,
+        message: `unsupported literal type \`${node.literal.type}\`; degraded to \`unknown\``,
         start: node.start ?? undefined,
         end: node.end ?? undefined,
       });
@@ -274,13 +263,51 @@ function convertTypeLiteral(node: TSTypeLiteral, ctx: ConvertContext): JsonSchem
     if (name === null) continue;
     const ann = member.typeAnnotation?.typeAnnotation;
     properties[name] = ann ? convertTsTypeToJsonSchema(ann, ctx) : {};
-    if (!member.optional) required.push(name);
+    // A field returned as `undefined` is left out of the JSON copy, so it cannot be required.
+    if (!member.optional && !(ann && mayBeUndefined(ann, ctx))) required.push(name);
   }
 
   const schema: JsonSchema = { type: 'object', properties };
   if (required.length > 0) schema.required = required;
   if (additionalProperties !== undefined) schema.additionalProperties = additionalProperties;
   return schema;
+}
+
+/** The value of a literal type (`'a'`, `true`, `-1`); undefined for the ones JSON Schema cannot hold. */
+function literalValue(node: TSLiteralType): string | number | boolean | undefined {
+  const lit = node.literal;
+  if (lit.type === 'UnaryExpression') {
+    return lit.operator === '-' && lit.argument.type === 'NumericLiteral'
+      ? -lit.argument.value
+      : undefined;
+  }
+  return lit.type === 'StringLiteral' ||
+    lit.type === 'NumericLiteral' ||
+    lit.type === 'BooleanLiteral'
+    ? lit.value
+    : undefined;
+}
+
+/** The annotation names `undefined` itself: alone, in a union, or through a local alias. */
+function mayBeUndefined(node: TSType, ctx: ConvertContext, seen = new Set<string>()): boolean {
+  switch (node.type) {
+    case 'TSUndefinedKeyword':
+    case 'TSVoidKeyword':
+      return true;
+    case 'TSParenthesizedType':
+      return mayBeUndefined(node.typeAnnotation, ctx, seen);
+    case 'TSUnionType':
+      return node.types.some((type) => mayBeUndefined(type, ctx, seen));
+    case 'TSTypeReference': {
+      if (node.typeName.type !== 'Identifier') return false;
+      const { name } = node.typeName;
+      const local = ctx.localAliases.get(name);
+      if (!local || seen.has(name) || ctx.inScopeSchemas.has(name)) return false;
+      return mayBeUndefined(local, ctx, seen.add(name));
+    }
+    default:
+      return false;
+  }
 }
 
 function propertyName(member: TSPropertySignature, ctx: ConvertContext): string | null {

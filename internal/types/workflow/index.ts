@@ -104,13 +104,11 @@ export {
   isLocalTemplatePath,
   isOutputSchemaUnknown,
   listStepTypes,
-  parseFileTemplateReference,
   // Types
   type AiSearchFilesCitation,
   type AiSearchFilesOutput,
   type CropRegionSpec,
   type CropRegionsProcessorConfig,
-  type FileTemplateReference,
   type StepCategory,
   type StepSchemaDefinition,
   type TransformArchiveExtractConfig,
@@ -125,6 +123,8 @@ export {
   type TransformTextChunkerConfig,
   type TransformTextChunkerOutput,
 } from './step-configs';
+
+export { parseFileTemplateReference, type FileTemplateReference } from './file-template-reference';
 
 export {
   ACTION_EMAIL_RECIPIENT_LIMIT_MESSAGE,

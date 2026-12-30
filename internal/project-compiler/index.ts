@@ -112,6 +112,14 @@ export {
   type OrganizationRegistry,
 } from './registry';
 export {
+  MAX_STEP_TYPES_BYTES,
+  parseStepTypes,
+  stepTypesProgram,
+  type ProjectTypes,
+  type StepTypes,
+  type WorkflowTypes,
+} from './step-types';
+export {
   NEEDS_TYPESCRIPT,
   TYPESCRIPT_FILE,
   fallbackTsconfig,

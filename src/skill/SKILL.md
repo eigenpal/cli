@@ -147,7 +147,10 @@ For both kinds `timeout` limits the whole run. The same `triggers` settings
 apply to workflows and agents. Studio (`manual`) and `api` default to on.
 For inbound mail, declare `email.aliases` with an address and an explicit
 allowlist. Use `emailInputSchema` for the whole message or `email.inputMapping`
-for an existing schema. Only live automations receive email and webhooks.
+for an existing schema. For set times, declare `cron: '0 6 * * *'` (UTC), or
+`cron: { schedule, enabled: false }` to keep it off; no input field may be
+required. Only live automations receive email and webhooks or
+run on schedule.
 
 ## More on demand
 
@@ -157,7 +160,7 @@ Read the topic before doing the task:
 | --- | --- |
 | Step types, blocks, agents, variables, document parsing | `eigenpal docs read cli/add-an-automation` |
 | Files: templates, instructions, documents, skills (import to use) | `eigenpal docs read sdks/automations/files` |
-| Manual, API and email triggers, sender lists and file mapping | `eigenpal docs read guides/triggers` |
+| Manual, API, email and schedule triggers, sender lists and file mapping | `eigenpal docs read guides/triggers` |
 | Inbound webhooks, signing secrets and test events | `eigenpal docs read guides/webhook-triggers` |
 | Change an automation without touching live | `eigenpal docs read cli/change-an-automation` |
 | Datasets, evaluators, ground truth, PDFs as text input, proving a rule change | `eigenpal docs read cli/datasets-and-evaluators` |

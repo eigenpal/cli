@@ -5,7 +5,8 @@ import { stableJson } from '../util/stable-json';
 import { findCodeBundleIssues } from '../workflow/code-bundles';
 import { SdkWorkflowManifestSchema } from '../workflow/sdk-definition';
 import { CompiledAgentSnapshotSchema, type CompiledAgentSnapshot } from './agent-definition';
-import { AUTOMATION_KIND_NAMES, definitionOfEntry, queueOfEntry } from './discovery';
+import { AUTOMATION_KIND_NAMES } from './automation-kinds';
+import { definitionOfEntry, queueOfEntry } from './discovery';
 import { SOURCE_PACKAGE_SEGMENT_PATTERN } from './grammar';
 import { VerificationQueueDefinitionSchema } from './verification-queue';
 

@@ -6,7 +6,7 @@ import {
 } from '../workflow/workflow';
 import type { AutomationTriggers } from './trigger-schema';
 
-export const AUTOMATION_TRIGGER_TYPES = ['api', 'email', 'manual', 'webhook'] as const;
+export const AUTOMATION_TRIGGER_TYPES = ['api', 'email', 'manual', 'webhook', 'cron'] as const;
 export type AutomationTriggerType = (typeof AUTOMATION_TRIGGER_TYPES)[number];
 
 export type AutomationTriggerProjection = {
@@ -25,6 +25,15 @@ export function emailIsOn(email: AutomationTriggers['email']): boolean {
     email.enabled !== false &&
     (email.aliases ?? []).some((alias) => alias.enabled !== false)
   );
+}
+
+/** The row of a schedule. A schedule that is off keeps its times. */
+export function cronRow(cron: AutomationTriggers['cron']): AutomationTriggerProjection {
+  return {
+    type: 'cron',
+    enabled: cron?.enabled === true,
+    ...(cron ? { config: { schedule: cron.schedule } } : {}),
+  };
 }
 
 /** The trigger rows of an automation, agent or workflow. */
@@ -47,6 +56,7 @@ export function triggerRows(
       enabled: !!triggers?.webhook,
       ...(triggers?.webhook ? { config: triggers.webhook } : {}),
     },
+    cronRow(triggers?.cron),
   ];
 }
 
@@ -54,7 +64,10 @@ function workflowMethodEnabled(methods: TriggerMethod[], type: TriggerMethod['ty
   return methods.some((method) => method.type === type);
 }
 
-/** Project workflow definition triggerMethods → runtime trigger rows. */
+/**
+ * Project workflow definition triggerMethods → runtime trigger rows. Always without a schedule: only the
+ * manifest of SDK code declares one ({@link cronRow}).
+ */
 export function triggersFromWorkflowDefinition(
   definition: WorkflowDefinition
 ): AutomationTriggerProjection[] {
@@ -67,6 +80,7 @@ export function triggersFromWorkflowDefinition(
     { type: 'manual', enabled: isManualTriggerEnabled(definition) },
     { type: 'email', enabled: workflowMethodEnabled(methods, 'email') },
     { type: 'webhook', enabled: workflowMethodEnabled(methods, 'webhook') },
+    cronRow(undefined),
   ];
 }
 

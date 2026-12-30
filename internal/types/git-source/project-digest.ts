@@ -1,6 +1,7 @@
 // Keep Node crypto and automation discovery out of the browser's branch picker.
 import { createHash } from 'node:crypto';
-import { discoverAutomations, DOCUMENT_ENTRIES, isDefinitionSource } from './discovery';
+import { DOCUMENT_ENTRIES } from './automation-kinds';
+import { discoverAutomations, isDefinitionSource } from './discovery';
 import { folderPrefix } from './project-branches';
 
 /**
